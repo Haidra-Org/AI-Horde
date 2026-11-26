@@ -674,7 +674,13 @@ class Models:
                 "id": fields.String(
                     description="The UUID of the request. Use this to retrieve the request status in the future.",
                 ),
-                "kudos": fields.Float(description="The expected kudos consumption for this request."),
+                "kudos": fields.Float(
+                    description=(
+                        "The expected kudos consumption for this request. For a text or chat request, this is the most "
+                        "the request can be charged, which is also the amount held upfront when the request needs kudos "
+                        "upfront."
+                    ),
+                ),
                 "message": fields.String(
                     default=None,
                     description="Any extra information from the horde about this request.",

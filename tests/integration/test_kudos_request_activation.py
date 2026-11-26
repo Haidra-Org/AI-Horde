@@ -311,6 +311,7 @@ class TestTextChargeWithinHold:
         assert dry_run.status_code == 200, dry_run.get_data(as_text=True)
         resp = client.post("/api/v2/generate/text/async", json=request_body, headers=_headers(requester.api_key))
         assert resp.status_code == 202, resp.get_data(as_text=True)
+        assert resp.get_json()["kudos"] == dry_run.get_json()["kudos"]
         request_id = resp.get_json()["id"]
         for _generation in range(n):
             pop = client.post(
