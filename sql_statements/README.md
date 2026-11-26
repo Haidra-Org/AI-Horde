@@ -13,6 +13,7 @@ their ongoing maintenance.
 - postgresql >=15
 - [pg_cron](https://github.com/citusdata/pg_cron)
 - `5.1.16.txt` requires the `psql` client, because it uses `\gexec`. Apply it in one session with `-v ON_ERROR_STOP=1` and without `--single-transaction`, as described in [Kudos ledger operations](../docs/how-to/kudos_ledger_operations.md#converting-the-event-tables-to-partitions).
+- `6.1.1.txt` is applied after deploying the application that includes it, unlike the other files. It rewrites `waiting_prompts` under an exclusive lock, which blocks submissions and pops until it finishes.
 
 
 ## `pg_cron` config

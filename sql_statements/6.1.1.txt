@@ -1,0 +1,23 @@
+-- Run with psql -v ON_ERROR_STOP=1. The statement is idempotent: a rerun finds the column already numeric and does
+-- nothing.
+--
+-- Apply AFTER deploying the application that maps waiting_prompts.consumed_kudos as Numeric(20, 2, asdecimal=False).
+-- An older application reads a numeric column as Decimal and adds a float to it when it records usage, which raises.
+-- The newer application works against the integer column as well, so it can be deployed first.
+--
+-- consumed_kudos holds the kudos debited for a request. The ledger records each debit in cents, and the integer
+-- column rounded the total to whole kudos, so a request's recorded charge could exceed its upfront hold by rounding
+-- alone. ALTER COLUMN TYPE rewrites waiting_prompts under an ACCESS EXCLUSIVE lock, which blocks request submission
+-- and worker pops until it finishes.
+
+DO $$
+BEGIN
+    IF (
+        SELECT data_type
+        FROM information_schema.columns
+        WHERE table_name = 'waiting_prompts' AND column_name = 'consumed_kudos'
+    ) = 'integer' THEN
+        ALTER TABLE waiting_prompts ALTER COLUMN consumed_kudos TYPE NUMERIC(20, 2);
+    END IF;
+END
+$$;
