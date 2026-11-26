@@ -552,15 +552,18 @@ class TextProcessingGeneration(ProcessingGeneration):
         [`price`][horde.classes.kobold.pricing.price].
 
         The prompt is counted up to ``max_length`` tokens for the context factor, by the same estimate as the output.
+        The owner's trust and the request's worker list each cost a query on the submit path, so each is read only
+        when it can change the price: trust for an unknown model, and the worker list under matched targeting.
         """
+        model_multiplier = pricing.model_multiplier(self.model)
         return pricing.price(
             pricing.TextWork(
                 output_tokens=self.get_things_count(),
                 context_tokens=self.get_things_count(self.wp.prompt),
-                model_multiplier=pricing.model_multiplier(self.model),
-                trusted_worker=bool(self.worker.user.trusted),
+                model_multiplier=model_multiplier,
+                trusted_worker=model_multiplier is None and bool(self.worker.user.trusted),
                 validated_backend=is_backed_validated(self.worker.bridge_agent),
-                matched_targeting=pricing.matched_targeting_applies(len(self.wp.workers)),
+                matched_targeting=pricing.matched_targeting_enabled() and len(self.wp.workers) > 0,
             ),
         )
 

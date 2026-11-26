@@ -59,7 +59,8 @@ class TextWork:
     model_multiplier: float | None
     """The model's parameter count in billions, or None for a model missing from the model reference."""
     trusted_worker: bool
-    """Whether the worker's owner is trusted, which sets the price of an unknown model."""
+    """Whether the worker's owner is trusted, which sets the price of an unknown model and does not affect the price of
+    a known one."""
     validated_backend: bool
     """Whether the worker runs one of the validated LLM backends."""
     matched_targeting: bool = False
@@ -98,10 +99,16 @@ def serves_only_commodity_models(model_names: Collection[str]) -> bool:
     return True
 
 
+def matched_targeting_enabled() -> bool:
+    """Return whether ``HORDE_REQUIRE_MATCHED_TARGETING`` is on, so a request that lists workers is priced at
+    ``MATCHED_TARGETING_PRICE``."""
+    return os.getenv("HORDE_REQUIRE_MATCHED_TARGETING", "0") == "1"
+
+
 def matched_targeting_applies(targeted_worker_count: int) -> bool:
     """Return whether a request that lists ``targeted_worker_count`` workers is priced at
     ``MATCHED_TARGETING_PRICE``."""
-    return os.getenv("HORDE_REQUIRE_MATCHED_TARGETING", "0") == "1" and targeted_worker_count > 0
+    return matched_targeting_enabled() and targeted_worker_count > 0
 
 
 def price(work: TextWork) -> float:
