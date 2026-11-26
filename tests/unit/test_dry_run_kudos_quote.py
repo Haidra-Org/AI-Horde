@@ -367,3 +367,28 @@ class TestTextDryRunCacheBypass:
         ).dry_run_admission_dependent()
 
         assert admission_dependent is metrics.DryRunAdmissionDependent.UPFRONT_KUDOS
+
+
+class TestChatKudosCap:
+    """``horde.max_kudos`` is compared with the quote, which is also the request's hold (ADR 0045)."""
+
+    def test_a_quote_within_the_cap_is_admitted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        resource = _chat_dry_run(max_kudos=50)
+        deleted: list[bool] = []
+        resource.wp = SimpleNamespace(delete=lambda: deleted.append(True))
+        monkeypatch.setattr(resource, "quote_kudos", lambda: 50.4)
+
+        resource.refuse_over_kudos_cap()
+
+        assert deleted == []
+
+    def test_a_quote_over_the_cap_deletes_the_request_and_refuses_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        resource = _chat_dry_run(max_kudos=50)
+        deleted: list[bool] = []
+        resource.wp = SimpleNamespace(delete=lambda: deleted.append(True))
+        monkeypatch.setattr(resource, "quote_kudos", lambda: 50.6)
+
+        with pytest.raises(e.ChatKudosCapExceeded):
+            resource.refuse_over_kudos_cap()
+
+        assert deleted == [True]
