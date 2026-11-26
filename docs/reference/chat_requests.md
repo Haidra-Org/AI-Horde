@@ -1108,10 +1108,11 @@ submitted them), `finish_reason` (normalized for a forced function choice as des
 `reasoning_tokens`, `charge_basis` and `queue_wait_seconds`, the seconds from the request's creation to the
 generation's assignment. The text status route does not return any of them.
 
-A request listing several `models` is priced as a text request with the same list. The upfront kudos and shared key
-checks use the highest multiplier across the list, so a cheap model listed beside an expensive one does not lower
-them. A dry run's quote, which is checked against `horde.max_kudos`, comes from `TextWaitingPrompt.calculate_kudos`.
-Like the text path, it uses the first listed model. The generation is charged at the model that served it.
+A request listing several `models` is priced as a text request with the same list. The quote, the upfront hold and
+the shared key check use the costliest model in the list, so a cheap model listed beside an expensive one does not
+lower them. The quote is also the value checked against `horde.max_kudos`
+([ADR 0045](../decisions/0045-quote-hold-and-charge-text-requests-from-one-price.md)). The generation is charged at
+the model that served it, and the charge is never more than the quote.
 
 ### Settlement on cancellation
 
@@ -1425,8 +1426,8 @@ These instruments show the effect of the [free output and input allowances](#fre
 | --- | --- | --- |
 | `horde.text.free_allowance.decisions` (counter) | `horde.requester` (`anonymous`, `registered`, `shared_key`), `horde.outcome` (`free`, `funded`, `refused`, `downgraded`), `horde.requested_bucket`, `horde.allowance_bucket`, `horde.prompt_bucket`, `horde.exceeded` (`none`, `output`, `input`, `both`), `horde.context_lowered`, `horde.chat` | Each request creation: admitted without a hold, admitted with kudos reserved, refused with `KudosUpfront` (including `SharedKeyInsufficientKudos`) or with `NoEligibleWorker` in their place, or lowered to the allowances |
 | `horde.text.free_allowance.estimated_wait_seconds` (histogram) | `horde.chat`, `horde.requester` | The wait used to size the allowances. Not recorded when an eligible worker is not available |
-| `horde.generate.dry_run_cache_lookups` (counter) | `horde.gentype`, `horde.chat`, `horde.outcome` (`hit`, `miss`, `bypassed`), `horde.quote_unknown` (`none`, `style`, `context_fit`), `horde.admission_dependent` (`none`, `upfront_kudos`, `kudos_cap`) | Each dry run's quote cache lookup. A dry run is bypassed when either of the two attributes is not `none`, and it then takes the full admission path. `horde.quote_unknown` gives why the params changed after the lookup. `horde.admission_dependent` gives why the answer can depend on the requester, so `upfront_kudos` with `horde.quote_unknown` `none` counts the dry runs kept off the cache by the allowances alone |
-| `horde.text.upfront_hold.charge_ratio` (histogram) | `horde.chat`, `horde.requested_bucket` | At a request's completion, the total kudos charged to it divided by the kudos it held upfront. Recorded only for a request that held kudos. The hold is computed from `max_length` and the charge from the delivered output and the prompt up to `max_length`, so the ratio shows how far apart they are |
+| `horde.generate.dry_run_cache_lookups` (counter) | `horde.gentype`, `horde.chat`, `horde.outcome` (`hit`, `miss`, `bypassed`), `horde.quote_unknown` (`none`, `style`), `horde.admission_dependent` (`none`, `upfront_kudos`, `context_fit`) | Each dry run's quote cache lookup. A dry run is bypassed when either of the two attributes is not `none`, and it then takes the full admission path. `horde.quote_unknown` gives why the params changed after the lookup. `horde.admission_dependent` gives why the answer can depend on more than the quote: `upfront_kudos` for a request that could need kudos upfront, and `context_fit` for a prompt that does not fit the requested context under `grow`, `reject` or `truncate_oldest`. `upfront_kudos` with `horde.quote_unknown` `none` counts the dry runs kept off the cache by the allowances alone. A cached chat quote is checked against `horde.max_kudos` |
+| `horde.text.upfront_hold.charge_ratio` (histogram) | `horde.chat`, `horde.requested_bucket` | At a request's completion, the total kudos charged to it divided by the kudos it held upfront. Recorded only for a request that held kudos. The hold is the request's quote, the most it can be charged, so the ratio is at most 1. A value above 1 is a charge that the hold did not cover |
 | `horde.text.queue_wait_seconds` (histogram) | `horde.requester`, `horde.chat`, `horde.requested_bucket` | Each assignment's time from request creation to pop. A fake generation is not recorded |
 
 The size buckets are those of `horde.size_bucket` under [Lease metrics](#lease-metrics): `<=512` (at most the

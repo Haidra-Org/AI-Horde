@@ -122,5 +122,8 @@ a funded long prompt, the downgrade under `ignore`, the refusal under `grow` and
 curve, which this record extends to input. [ADR 0040](0040-estimate-text-queue-wait-from-the-eligible-workers.md)
 defines the wait estimate.
 
+[ADR 0045](0045-quote-hold-and-charge-text-requests-from-one-price.md) amends the amount held. A request over either
+allowance holds its quote, which prices the prompt at `max_length` tokens.
+
 For the current implementation's [free allowance settings](../reference/service_limits.md#free-output-and-image-work),
 see the constants reference.

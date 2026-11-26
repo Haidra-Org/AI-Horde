@@ -55,6 +55,8 @@ One decision per record: what was chosen, what was rejected, and what it cost.
 | [Keep 30 days of exact kudos history online, roll statistics up by day, and archive currency rows](0042-roll-up-statistics-and-archive-currency-after-the-online-window.md) | accepted | 2026-11-04 |
 | [Bound free input by a wait-sized allowance](0043-bound-free-input-by-a-wait-sized-allowance.md) | accepted | 2026-11-23 |
 | [Shared key policies and network-based account links](0044-shared-key-policies-and-account-links.md) | proposed | 2026-11-25 |
+| [Quote, hold and charge text requests from one price](0045-quote-hold-and-charge-text-requests-from-one-price.md) | accepted | 2026-11-26 |
+| [Route text requests without a model to commodity workers](0046-route-text-requests-without-a-model-to-commodity-workers.md) | accepted | 2026-11-26 |
 | [List every registered worker in pages with a keyset cursor](0047-paginate-the-worker-list-with-a-keyset-cursor.md) | proposed | 2026-11-27 |
 
 ## Relationships
@@ -106,6 +108,8 @@ flowchart TD
     r0042["0042: Keep 30 days of exact kudos history o…"]
     r0043["0043: Bound free input by a wait-sized allo…"]
     r0044["0044: Shared key policies and network-based…"]
+    r0045["0045: Quote, hold and charge text requests…"]
+    r0046["0046: Route text requests without a model t…"]
     r0047["0047: List every registered worker in pages…"]
     r0001 --> r0003
     r0001 --> r0004
@@ -153,6 +157,7 @@ flowchart TD
     r0025 --> r0024
     r0027 --> r0024
     r0027 --> r0028
+    r0027 --> r0045
     r0028 --> r0027
     r0029 --> r0022
     r0029 --> r0030
@@ -166,6 +171,7 @@ flowchart TD
     r0036 --> r0029
     r0036 --> r0033
     r0037 --> r0043
+    r0037 --> r0045
     r0042 --> r0002
     r0042 --> r0003
     r0042 --> r0006
@@ -177,4 +183,10 @@ flowchart TD
     r0042 --> r0039
     r0043 --> r0037
     r0043 --> r0040
+    r0043 --> r0045
+    r0045 --> r0027
+    r0045 --> r0037
+    r0045 --> r0043
+    r0045 --> r0046
+    r0046 --> r0045
 ```

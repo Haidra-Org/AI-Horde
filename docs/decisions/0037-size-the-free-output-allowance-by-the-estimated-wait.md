@@ -134,4 +134,7 @@ depends on this allowance.
 [ADR 0043](0043-bound-free-input-by-a-wait-sized-allowance.md) extends this rule with a free input allowance on the
 same wait curve.
 
+[ADR 0045](0045-quote-hold-and-charge-text-requests-from-one-price.md) amends the amount held and the quote cache. A
+chat dry run whose prompt fits its context can use the quote cache.
+
 For the current implementation's [free-output thresholds and image admission budgets](../reference/service_limits.md#free-output-and-image-work), see the constants reference.
