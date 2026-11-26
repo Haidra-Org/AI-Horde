@@ -283,18 +283,21 @@ A null inside `resolved` is part of the response. The queued 202 response does n
 
 ## What a request costs
 
-A text request is priced from the two sizes that this contract can change, `max_context_length` and
-`max_length`. The context multiplier is `1.2 + 2.2 ** log2(max_context_length / 1024)`, clamped to
-between 0.1 and 30, so each doubling of the context multiplies the factor by roughly 2.2. The rest is
-linear in `max_length`.
+A text request's quote is also its upfront hold and the most it can be charged
+([ADR 0045](../decisions/0045-quote-hold-and-charge-text-requests-from-one-price.md)). `horde/classes/kobold/pricing.py`
+computes it from `max_length`, `n` and the models, which a style can change. The context factor is
+`1.2 + 2.2 ** log2(max_length / 1024)`, clamped to between 0.1 and 30, so each doubling of `max_length` multiplies the
+factor by roughly 2.2.
 
-A known model charges
-`max_length * parameter_bonus * model_multiplier * context_multiplier / 100`, where `parameter_bonus`
-is `(max(model_multiplier, 13) / 13) ** 0.20`. An unknown model charges
-`max_length * 0.027 * context_multiplier`. An empty model list is priced as a 13B model.
+For one generation, a known model costs `max_length * parameter_bonus * model_multiplier / 125 * context_factor`, where
+`parameter_bonus` is `(max(model_multiplier, 13) / 13) ** 0.20`. An unknown model costs the larger of
+`max_length * 0.027 * context_factor` and `context_factor`. The quote uses the costliest requested model. A request
+without a model is priced at `HORDE_TEXT_COMMODITY_MULTIPLIER_CEILING`, 32 by default, or at the unknown-model price
+when that is larger ([ADR 0046](../decisions/0046-route-text-requests-without-a-model-to-commodity-workers.md)). The
+quote is `n * (price + 1)`, where 1 is the burn of each generation, plus the activation tax and any style surcharge.
 
-Growing a context therefore costs more kudos. This is why growth is bounded, and why a value above a ceiling is
-rejected and not trimmed.
+The quote does not depend on `max_context_length`, so growing the context to fit the prompt does not change it. The
+charge at completion uses the same formula on the delivered output and the prompt, each counted up to `max_length`.
 
 An image request is priced from its resolution, its sampler work and its post-processing, so the
 params that an image policy may cap (`width`, `height`, `steps`) are the ones that change the price.
@@ -526,19 +529,21 @@ returns `MAX_CONTEXT_LENGTH_LIMIT` for any mode other than `grow`.
 does not skip nulls. The queued 202 response is marshalled through the same model with `resolved`
 unset, and the endpoint's `skip_none` drops it.
 
-Dry-run quotes are cached in Redis against a hash of the params, the model list, the extra-source-image
-count and whether the request specifies a style (`get_hashed_params_dict`). The hash is computed twice,
-at the cache lookup before validation and at the store after it, so its keys use only the values sent
-in the request. The `styled` key comes from the `style` argument, since the surcharge flag is only set
-during validation. The text and image overrides take the model list from the request arguments, since
-applying a style replaces the resolved models.
+Dry-run quotes are cached in Redis against a hash (`get_hashed_params_dict`). For an image request, the hash covers the
+params, the model list, the extra-source-image count and whether the request specifies a style. For a text request, it
+covers only the inputs of the quote: `max_length`, `n`, the sorted model list, the extra-source-image count, whether the
+request specifies a style and whether matched targeting applies. The hash is computed twice, at the cache lookup before
+validation and at the store after it, so its keys use only the values sent in the request. The `styled` key comes from
+the `style` argument, since the surcharge flag is only set during validation. The text and image overrides take the
+model list from the request arguments, since applying a style replaces the resolved models.
 
-`GenerateTemplate.dry_run_quote_unknown` bypasses that cache whenever the request specifies a
-style or supplies template fields, since the quote and the resolved body then depend on the prompt and
-on the outcome of resolution. The text override also bypasses it for a `context_fit` other than
-`ignore`. `TextAsyncGenerate.dry_run_admission_dependent` bypasses it for a request that could be refused for want
-of upfront kudos (`TextAsyncGenerate.may_require_upfront_kudos`). The `horde.generate.dry_run_cache_lookups`
-counter records each dry run's lookup with both reasons.
+`GenerateTemplate.dry_run_quote_unknown` bypasses that cache whenever the request specifies a style or supplies template
+fields, since the quote and the resolved body then depend on the prompt and on the outcome of resolution.
+`TextAsyncGenerate.dry_run_admission_dependent` bypasses it for a request that could be refused for want of upfront
+kudos (`TextAsyncGenerate.may_require_upfront_kudos`). It also bypasses it for a request whose estimated prompt does not
+fit the requested context when `context_fit` is not `ignore`, because context fitting can then refuse the request. A
+cached chat quote is checked against `horde.max_kudos` (`ChatAsyncGenerate.check_kudos_cap`). The
+`horde.generate.dry_run_cache_lookups` counter records each dry run's lookup with both reasons.
 
 ### Served styles
 
@@ -625,7 +630,7 @@ The span that validates a styled generate request includes `horde.style.id`, `ho
 | Shared request and response shapes | `horde/apis/models/v2.py` | `model_style_parameter_policy`, `model_style_template_field`, `response_model_resolved_request` |
 | Per-type response shapes | `horde/apis/models/kobold_v2.py`, `horde/apis/models/stable_v2.py` | `response_model_async`, `response_model_resolved_request` |
 | Worker context ceiling | `horde/database/functions.py` | `get_highest_text_worker_limits`, `TextWorkerLimits` |
-| Text pricing | `horde/classes/kobold/waiting_prompt.py` | `TextWaitingPrompt.calculate_kudos` |
+| Text pricing | `horde/classes/kobold/pricing.py` | `price`, `generation_bound` |
 | Style columns | `horde/classes/base/style.py` | `Style.parameter_policy`, `Style.template_fields` |
 | The style a generation ran under | `horde/classes/base/waiting_prompt.py`, `horde/classes/stable/genstats.py`, `horde/classes/kobold/genstats.py` | `WaitingPrompt.style_id`, `ImageGenerationStatistic.style_id`, `TextGenerationStatistic.style_id` |
 | The owner-only `shared_key` on a served style | `horde/apis/v2/styles.py`, `horde/classes/base/style.py` | `SingleStyleTemplateGet.get_existing_style`, `Style.get_details` |

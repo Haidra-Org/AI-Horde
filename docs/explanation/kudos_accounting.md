@@ -312,10 +312,13 @@ tokens of output and 16384 prompt tokens. At five minutes, the allowances have f
 therefore generous while those workers keep up with their queue, however deep it is, and modest when they fall behind
 ([free output and input allowances](../reference/chat_requests.md#free-output-allowance)).
 
-The input allowance exists because a long prompt occupies a worker before it generates anything. Without it, a
-request with a short output and a very long prompt would pass as free. A request over the input allowance needs a
-hold. The amount held is computed from the requested output and models as for any text request, so prompt length
-does not change it.
+The input allowance exists because a long prompt occupies a worker before it generates anything. Without it, a request
+with a short output and a very long prompt would pass as free. A request over the input allowance needs a hold. The
+amount held is the request's quote, the most it can be charged
+([ADR 0045](../decisions/0045-quote-hold-and-charge-text-requests-from-one-price.md)). It prices every generation at
+`max_length` output tokens and a prompt of `max_length` tokens on the costliest requested model, and adds the burns and
+the activation tax. Prompt length does not change it, because the price counts the prompt only up to `max_length`. A
+settled request is never debited more than its hold.
 
 A free request's charge can take the requester below the account floor. Projection then forgives the shortfall with a
 `FLOOR_ADJUSTMENT`, which is how free use is paid for.
