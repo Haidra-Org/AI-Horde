@@ -14,8 +14,9 @@ because activation charges it flat.
 by binding the methods to lightweight stubs rather than building an ORM graph.
 
 The quote is cached under a hash of the request, computed once before validation to look a cached
-quote up and once after to store it. The hash cases check that a style changes it and that validation
-does not. The lookup cases check when a cached quote answers a dry run and how each lookup is counted.
+quote up and once after to store it. The hash cases check that a style changes it, that validation
+does not, and that a text hash reads only the inputs of the quote. The lookup cases check when a cached quote
+answers a dry run and how each lookup is counted.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from flask_restx.reqparse import ParseResult
 
+from horde import exceptions as e
 from horde import metrics
 from horde.apis.v2.base import GenerateTemplate
 from horde.apis.v2.kobold import ChatAsyncGenerate, TextAsyncGenerate
@@ -103,13 +105,14 @@ class TestImageQuote:
 
 def _generate_request(style=None, models=("a-model",)):
     """Build a stand-in for a generate resource as it stands at the pre-validate cache lookup."""
-    request_args = SimpleNamespace(
+    request_args = ParseResult(
         models=list(models),
         style=style,
         extra_source_images=None,
         source_processing="img2img",
         source_image=None,
         source_mask=None,
+        workers=[],
     )
     generate_request = SimpleNamespace(
         args=request_args,
@@ -158,6 +161,39 @@ class TestTextQuoteCacheKey:
 
         assert TextAsyncGenerate.get_hashed_params_dict(with_extras) != TextAsyncGenerate.get_hashed_params_dict(without_extras)
 
+    def test_params_outside_the_quote_do_not_change_the_hash(self):
+        """The quote reads ``max_length``, ``n`` and the models, so other params share one cached quote."""
+        plain = _generate_request()
+        tuned = _generate_request()
+        tuned.params = {**tuned.params, "max_context_length": 8192, "temperature": 0.7}
+
+        assert TextAsyncGenerate.get_hashed_params_dict(tuned) == TextAsyncGenerate.get_hashed_params_dict(plain)
+
+    def test_the_order_of_the_models_does_not_change_the_hash(self):
+        assert TextAsyncGenerate.get_hashed_params_dict(
+            _generate_request(models=("model-a", "model-b")),
+        ) == TextAsyncGenerate.get_hashed_params_dict(_generate_request(models=("model-b", "model-a")))
+
+    def test_a_default_sent_explicitly_hashes_like_one_left_out(self):
+        explicit = _generate_request()
+        omitted = _generate_request()
+        omitted.params = {}
+
+        assert TextAsyncGenerate.get_hashed_params_dict(explicit) == TextAsyncGenerate.get_hashed_params_dict(omitted)
+
+    @pytest.mark.parametrize(
+        "changed_params",
+        [
+            pytest.param({"max_length": 512}, id="max_length"),
+            pytest.param({"n": 2}, id="n"),
+        ],
+    )
+    def test_an_input_of_the_quote_changes_the_hash(self, changed_params):
+        changed = _generate_request()
+        changed.params = {**changed.params, **changed_params}
+
+        assert TextAsyncGenerate.get_hashed_params_dict(changed) != TextAsyncGenerate.get_hashed_params_dict(_generate_request())
+
 
 class _CounterRecorder:
     """Stands in for a metric counter and keeps the attributes of every increment."""
@@ -198,17 +234,18 @@ def _text_dry_run(
         "max_length": max_length,
         "max_context_length": max_context_length,
     }
+    resource.prompt = prompt
     resource.context_fit = context_fit
     return resource
 
 
-def _chat_dry_run(*, max_kudos: int | None = None) -> ChatAsyncGenerate:
+def _chat_dry_run(*, max_kudos: int | None = None, prompt: str = "a short prompt") -> ChatAsyncGenerate:
     """Build a chat dry run as it stands at the pre-validate cache lookup. A chat request sizes its context by
     default."""
     resource = ChatAsyncGenerate()
     resource.args = ParseResult(
         dry_run=True,
-        prompt="a short prompt",
+        prompt=prompt,
         style=None,
         template_fields=None,
         slow_workers=True,
@@ -218,6 +255,8 @@ def _chat_dry_run(*, max_kudos: int | None = None) -> ChatAsyncGenerate:
         "max_length": 80,
         "max_context_length": 2048,
     }
+    resource.prompt = prompt
+    resource.messages = [{"role": "user", "content": prompt}]
     resource.context_fit = ContextFit.GROW
     resource.chat_request = cast("ChatCompletionRequest", SimpleNamespace(horde=SimpleNamespace(max_kudos=max_kudos)))
     return resource
@@ -255,24 +294,31 @@ class TestDryRunCacheLookup:
         ]
 
     def test_a_lookup_records_both_reasons_when_both_apply(self, lookups: _CounterRecorder) -> None:
-        """A context-fitted request that may need kudos upfront is counted under both attributes."""
-        resource = _text_dry_run(context_fit=ContextFit.GROW, max_length=Config.text_free_output_floor + 1)
+        """A styled request that may need kudos upfront is counted under both attributes."""
+        resource = _text_dry_run(style="a-style", max_length=Config.text_free_output_floor + 1)
 
         assert resource.answer_dry_run_from_cache(b"12.5") is False
         assert [(attributes["horde.quote_unknown"], attributes["horde.admission_dependent"]) for attributes in lookups.attributes] == [
-            ("context_fit", "upfront_kudos"),
+            ("style", "upfront_kudos"),
         ]
 
-    def test_a_chat_dry_run_with_a_kudos_cap_is_counted_as_chat_and_capped(self, lookups: _CounterRecorder) -> None:
+    def test_a_chat_dry_run_within_its_kudos_cap_is_answered_from_the_cache(self, lookups: _CounterRecorder) -> None:
         resource = _chat_dry_run(max_kudos=50)
 
-        assert resource.answer_dry_run_from_cache(b"12.5") is False
+        assert resource.answer_dry_run_from_cache(b"12.5") is True
+        assert resource.kudos == 12.5
         assert [
-            (attributes["horde.chat"], attributes["horde.quote_unknown"], attributes["horde.admission_dependent"])
+            (attributes["horde.chat"], attributes["horde.outcome"], attributes["horde.admission_dependent"])
             for attributes in lookups.attributes
         ] == [
-            (True, "context_fit", "kudos_cap"),
+            (True, "hit", "none"),
         ]
+
+    def test_a_cached_chat_quote_over_the_kudos_cap_refuses_the_dry_run(self, lookups: _CounterRecorder) -> None:
+        resource = _chat_dry_run(max_kudos=50)
+
+        with pytest.raises(e.ChatKudosCapExceeded):
+            resource.answer_dry_run_from_cache(b"80.4")
 
 
 class TestTextDryRunCacheBypass:
@@ -285,10 +331,27 @@ class TestTextDryRunCacheBypass:
     def test_a_style_leaves_the_quote_key_unknown(self) -> None:
         assert _text_dry_run(style="a-style").dry_run_quote_unknown() is metrics.DryRunQuoteUnknown.STYLE
 
-    def test_context_sizing_leaves_the_quote_key_unknown(self) -> None:
-        quote_unknown = _text_dry_run(context_fit=ContextFit.GROW).dry_run_quote_unknown()
+    def test_context_sizing_of_a_prompt_that_fits_can_use_the_cache(self) -> None:
+        """A prompt that fits is neither grown nor refused, and the quote does not read ``max_context_length``."""
+        resource = _text_dry_run(context_fit=ContextFit.GROW)
 
-        assert quote_unknown is metrics.DryRunQuoteUnknown.CONTEXT_FIT
+        assert resource.dry_run_quote_unknown() is metrics.DryRunQuoteUnknown.NONE
+        assert resource.dry_run_admission_dependent() is metrics.DryRunAdmissionDependent.NONE
+
+    def test_context_sizing_of_a_prompt_that_does_not_fit_makes_admission_dependent(self) -> None:
+        """A prompt of 1000 tokens does not fit a 1024-token context beside 80 generated tokens."""
+        admission_dependent = _text_dry_run(
+            context_fit=ContextFit.REJECT,
+            max_context_length=1024,
+            prompt="x" * (1000 * CHARS_PER_TOKEN_ESTIMATE),
+        ).dry_run_admission_dependent()
+
+        assert admission_dependent is metrics.DryRunAdmissionDependent.CONTEXT_FIT
+
+    def test_an_overlong_prompt_sent_under_ignore_can_use_the_cache(self) -> None:
+        resource = _text_dry_run(max_context_length=1024, prompt="x" * (1000 * CHARS_PER_TOKEN_ESTIMATE))
+
+        assert resource.dry_run_admission_dependent() is metrics.DryRunAdmissionDependent.NONE
 
     def test_a_max_length_over_the_output_floor_makes_admission_dependent(self) -> None:
         admission_dependent = _text_dry_run(max_length=Config.text_free_output_floor + 1).dry_run_admission_dependent()

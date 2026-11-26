@@ -518,7 +518,20 @@ class GenerateTemplate(Resource):
         if outcome is not metrics.DryRunCacheOutcome.HIT:
             return False
         self.kudos = float(cached_quote)
+        self.check_kudos_cap(self.kudos)
         return True
+
+    def check_kudos_cap(self, kudos: float) -> None:
+        """Raise when ``kudos`` exceeds a cap set by the client on the request's kudos estimate.
+
+        A request type without a client cap does not raise.
+
+        Args:
+            kudos: The request's quote.
+
+        Subclass Integration:
+            Override where a request type accepts a client cap on its kudos estimate.
+        """
 
     def get_resolved_request(self):
         """Return the request as the horde resolved it, for the dry run response.

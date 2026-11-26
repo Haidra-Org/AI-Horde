@@ -68,6 +68,7 @@ from horde.classes.base.style_contract import (
 )
 from horde.classes.base.waiting_prompt import EXTRA_SOURCE_IMAGE_HORDE_TAX, estimate_queue_wait_seconds, upfront_hold_id
 from horde.classes.base.worker import StoredWorkerDeclaration
+from horde.classes.kobold import pricing
 from horde.classes.kobold.chat_request import (
     CHAT_WORKER_FAULT_RC,
     MAX_NATIVE_FINISH_REASON_LENGTH,
@@ -228,8 +229,8 @@ class TextAsyncGenerate(GenerateTemplate):
             tuple: The response body and status code.
         """
         self.args = self.parse_request_args()
-        # Parsed here rather than in validate(), which a dry run answered from the kudos cache never
-        # reaches: the cache cannot answer for a request that sizes its own context.
+        # Parsed here rather than in validate(), which a dry run answered from the kudos cache never reaches. The cache
+        # lookup uses it, because context fitting can refuse a request whose prompt does not fit.
         self.context_fit = parse_context_fit(self.args.context_fit)
         try:
             super().post()
@@ -531,26 +532,12 @@ class TextAsyncGenerate(GenerateTemplate):
             "Consider reducing the amount of tokens to generate."
         )
 
-    def dry_run_quote_unknown(self) -> metrics.DryRunQuoteUnknown:
-        """Return why the quote cache key of this dry run is not known at the cache lookup.
-
-        Context fitting sizes ``max_context_length`` against the prompt after the lookup, unless ``context_fit`` is
-        ``ignore``.
-
-        Returns:
-            The first reason found, or ``NONE`` when the params as sent are the params the quote is computed from.
-        """
-        quote_unknown = super().dry_run_quote_unknown()
-        if quote_unknown is not metrics.DryRunQuoteUnknown.NONE:
-            return quote_unknown
-        if self.context_fit is not ContextFit.IGNORE:
-            return metrics.DryRunQuoteUnknown.CONTEXT_FIT
-        return metrics.DryRunQuoteUnknown.NONE
-
     def dry_run_admission_dependent(self) -> metrics.DryRunAdmissionDependent:
         """Return why this dry run's answer can depend on more than its quote.
 
-        A requester without kudos could be refused a request that may need kudos upfront.
+        A requester without kudos could be refused a request that may need kudos upfront. Context fitting can refuse
+        a request whose prompt does not fit the requested context, unless ``context_fit`` is ``ignore``. The quote does
+        not depend on ``max_context_length``, so a context grown by fitting does not change it.
 
         Returns:
             The first reason found, or ``NONE`` when admission depends only on what the quote covers.
@@ -560,12 +547,23 @@ class TextAsyncGenerate(GenerateTemplate):
             return admission_dependent
         if self.may_require_upfront_kudos():
             return metrics.DryRunAdmissionDependent.UPFRONT_KUDOS
+        if self.context_fit is not ContextFit.IGNORE and not self.prompt_fits_requested_context():
+            return metrics.DryRunAdmissionDependent.CONTEXT_FIT
         return metrics.DryRunAdmissionDependent.NONE
+
+    def prompt_fits_requested_context(self) -> bool:
+        """Return whether the prompt, as estimated before validation, fits the requested context beside
+        ``max_length``."""
+        return prompt_fits_context(
+            estimated_prompt_tokens=self.estimate_request_prompt_tokens(),
+            max_length=self.params.get(MAX_LENGTH_PARAMETER, DEFAULT_MAX_LENGTH),
+            max_context_length=self.params.get(MAX_CONTEXT_LENGTH_PARAMETER, DEFAULT_MAX_CONTEXT_LENGTH),
+        )
 
     def may_require_upfront_kudos(self) -> bool:
         """Return whether a requester without kudos could be refused this request for want of upfront kudos.
 
-        The quote cache is keyed by the params and models alone, so a quote cached for a requester who holds kudos
+        The quote cache is keyed by the inputs of the quote alone, so a quote cached for a requester who holds kudos
         would otherwise be returned for a dry run from one who does not, whose submission is refused. The free output
         and input allowances never fall below ``Config.text_free_output_floor`` and ``Config.text_free_input_floor``,
         so a request at or under both floors that allows slow workers is never refused because of them. The
@@ -623,21 +621,28 @@ class TextAsyncGenerate(GenerateTemplate):
             raise e.BadRequest("This request type does not accept extra source images.", rc="InvalidExtraSourceImages")
 
     def get_hashed_params_dict(self):
-        gen_payload = self.params.copy()
-        # The quote is priced at the costliest requested model, so the model list is part of the key.
-        gen_payload["models"] = self.args.models
-        # The keys match GenerateTemplate.get_hashed_params_dict, except that the models are read
-        # from the request args: apply_style replaces self.models with the style's models after the
-        # pre-validate cache lookup, so hashing self.models would key the lookup and the store apart.
-        gen_payload["extra_source_images"] = self.get_extra_source_images_count()
-        # The style surcharge is in the quote too, and whether a style applied is not visible in
-        # the params themselves. The hash runs both at the pre-validate cache lookup and at the
-        # post-validate store, so it reads the request arg; style_kudos is still False at lookup
-        # time.
-        gen_payload["styled"] = self.args.style is not None
-        params_hash = hash_dictionary(gen_payload)
-        # logger.debug([params_hash,gen_payload])
-        return params_hash
+        """Return the quote cache key, a hash of the inputs of the request's quote.
+
+        The quote is [`generation_bound`][horde.classes.kobold.pricing.generation_bound] for every generation, plus
+        the burn and the activation tax. It depends on ``max_length``, ``n`` and the models, so other params, such as
+        ``max_context_length`` or the sampler settings, are left out and do not split the cache.
+
+        Returns:
+            The hash.
+        """
+        gen_payload = {
+            MAX_LENGTH_PARAMETER: self.params.get(MAX_LENGTH_PARAMETER, DEFAULT_MAX_LENGTH),
+            "n": self.params.get("n", 1),
+            # Read from the request args, because apply_style replaces self.models with the style's models after the
+            # cache lookup. The quote uses the costliest model, so the order of the models does not matter.
+            "models": sorted(self.args.models or []),
+            "extra_source_images": self.get_extra_source_images_count(),
+            # The style surcharge is in the quote. The hash is computed at the cache lookup and again when the quote is
+            # stored. style_kudos is still False at the lookup, so the hash uses the request arg.
+            "styled": self.args.style is not None,
+            "matched_targeting": pricing.matched_targeting_applies(len(self.args.get("workers") or [])),
+        }
+        return hash_dictionary(gen_payload)
 
     def style_contract_vocabulary(self) -> StyleContractVocabulary:
         """Return what a text style's parameter policy may talk about.
@@ -1685,20 +1690,25 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         )
         self.prompt = flatten_messages(self.messages, self.chat_extras)
 
-    def dry_run_admission_dependent(self) -> metrics.DryRunAdmissionDependent:
-        """Return why this dry run's answer can depend on more than its quote.
+    def check_kudos_cap(self, kudos: float) -> None:
+        """Raise when the quote, rounded as the response rounds it, exceeds ``horde.max_kudos``.
 
-        ``horde.max_kudos`` is checked where the quote is computed.
+        A cached quote is checked the same way as a computed one, so a dry run answered from the cache is refused
+        like its submission would be.
 
-        Returns:
-            The first reason found, or ``NONE`` when admission depends only on what the quote covers.
+        Args:
+            kudos: The request's quote.
+
+        Raises:
+            horde.exceptions.ChatKudosCapExceeded: The quote exceeds the cap. The message states both.
         """
-        admission_dependent = super().dry_run_admission_dependent()
-        if admission_dependent is not metrics.DryRunAdmissionDependent.NONE:
-            return admission_dependent
-        if self.chat_request.horde.max_kudos is not None:
-            return metrics.DryRunAdmissionDependent.KUDOS_CAP
-        return metrics.DryRunAdmissionDependent.NONE
+        max_kudos = self.chat_request.horde.max_kudos
+        if max_kudos is None:
+            return
+        kudos_estimate = round(kudos)
+        if kudos_estimate <= max_kudos:
+            return
+        raise e.ChatKudosCapExceeded(KudosCapExcess(kudos_estimate=kudos_estimate, max_kudos=max_kudos))
 
     def refuse_over_kudos_cap(self) -> None:
         """Refuse the request when its kudos estimate exceeds ``horde.max_kudos``, deleting its row first.
@@ -1708,16 +1718,15 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         run never returns a quote for a request that would be refused on submission.
 
         Raises:
-            horde.exceptions.ChatKudosCapExceeded: The estimate exceeds the cap; the message states both.
+            horde.exceptions.ChatKudosCapExceeded: The estimate exceeds the cap. The message states both.
         """
-        max_kudos = self.chat_request.horde.max_kudos
-        if max_kudos is None:
+        if self.chat_request.horde.max_kudos is None:
             return
-        kudos_estimate = round(self.quote_kudos())
-        if kudos_estimate <= max_kudos:
-            return
-        self.wp.delete()
-        raise e.ChatKudosCapExceeded(KudosCapExcess(kudos_estimate=kudos_estimate, max_kudos=max_kudos))
+        try:
+            self.check_kudos_cap(self.quote_kudos())
+        except e.ChatKudosCapExceeded:
+            self.wp.delete()
+            raise
 
     def get_waiting_prompt_arguments(self):
         """Return the arguments the chat request's TextWaitingPrompt is created with.
