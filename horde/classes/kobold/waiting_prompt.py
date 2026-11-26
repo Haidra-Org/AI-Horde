@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import base64
-import math
 import os
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from horde import vars as hv
 from horde.chat_signal import ChatEvent, publish_chat_event
 from horde.classes.base.kudos import StyleReward
 from horde.classes.base.waiting_prompt import RequestCompletionSnapshot, WaitingPrompt, json_column_type, uuid_column_type
+from horde.classes.kobold import pricing
 from horde.classes.kobold.chat_request import (
     CHAT_IMAGE_DATA_URL_PREFIX,
     MAX_CHAT_FAULT_REASON_LENGTH,
@@ -45,7 +45,6 @@ from horde.config import Config
 from horde.flask import SQLITE_MODE, db
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
-from horde.model_reference import model_reference
 from horde.r2 import delete_chat_images, download_chat_image, generate_chat_image_download_url
 
 MIN_CHAT_IMAGE_URL_SECONDS = 600
@@ -507,8 +506,7 @@ class TextWaitingPrompt(WaitingPrompt):
             publish_chat_event(str(self.id), ChatEvent.CANCELLED, self.count_stored_generations())
 
     def calculate_extra_kudos_burn(self, kudos):
-        # This represents the cost of using the resources of the horde
-        return kudos + 1
+        return kudos + pricing.GENERATION_BURN
 
     def log_faulted_prompt(self):
         logger.warning(
@@ -713,30 +711,17 @@ class TextWaitingPrompt(WaitingPrompt):
         db.session.commit()
 
     def calculate_kudos(self):
-        if os.getenv("HORDE_REQUIRE_MATCHED_TARGETING", "0") == "1" and len(self.workers) > 0:
-            self.kudos = 0.1
-            return self.kudos
-        # Slimmed down version of procgen.get_gen_kudos()
-        # As we don't know the worker's trusted status.
-        # It exists here in order to allow us to calculate dry_runs
-        context_multiplier = 1.2 + (2.2 ** (math.log2(self.max_context_length / 1024)))
-        # Prevent shenanigans
-        if context_multiplier > 30:
-            context_multiplier = 30
-        if context_multiplier < 0.1:
-            context_multiplier = 0.1
-        if len(self.models) > 0:
-            model_name = self.models[0].model
-        else:
-            # For empty model lists, we assume they're going to run into a 13B model
-            return round(self.max_length * 13 * context_multiplier / 100, 2)
-        if not model_reference.is_known_text_model(model_name):
-            return self.max_length * (2.7 / 100) * context_multiplier
-        model_multiplier = model_reference.get_text_model_multiplier(model_name)
-        parameter_bonus = (max(model_multiplier, 13) / 13) ** 0.20
-        self.kudos = round(
-            self.max_length * parameter_bonus * model_multiplier * context_multiplier / 100,
-            2,
+        """Return the most that one generation of this request can be charged, from
+        [`generation_bound`][horde.classes.kobold.pricing.generation_bound], and store it in ``kudos``.
+
+        [`extrapolate_dry_run_kudos`][horde.classes.base.waiting_prompt.WaitingPrompt.extrapolate_dry_run_kudos]
+        adds the burn of every generation and the activation tax. The result is the request's quote, which is also its
+        upfront hold.
+        """
+        self.kudos = pricing.generation_bound(
+            max_length=self.max_length,
+            model_names=[model.model for model in self.models],
+            targeted_worker_count=len(self.workers),
         )
         return self.kudos
 

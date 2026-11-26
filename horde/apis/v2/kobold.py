@@ -292,17 +292,8 @@ class TextAsyncGenerate(GenerateTemplate):
         self.creation_availability = database.get_worker_availability_for_request(self.wp)
         # Kept apart from creation_availability, which a downgrade discards, for the kudos refusals below.
         measured_availability = self.creation_availability
-        highest_multiplier = 0
-        if len(self.models) == 0:
-            required_kudos = 20 * self.wp.n
-        else:
-            # We find the highest multiplier to avoid someone gaming the system by requesting
-            # a small model along with a big model.
-            for model in self.models:
-                model_multiplier = model_reference.get_text_model_multiplier(model)
-                if model_multiplier > highest_multiplier:
-                    highest_multiplier = model_multiplier
-            required_kudos = round(self.wp.max_length * highest_multiplier / 21, 2) * self.wp.n
+        # The hold is the quote, so a request is never charged more than it holds (ADR 0045).
+        required_kudos = round(self.quote_kudos(), 2)
         estimated_wait_seconds = self.estimate_competing_wait_seconds()
         decision = self.wp.require_upfront_kudos(
             estimated_wait_seconds=estimated_wait_seconds,
@@ -368,14 +359,11 @@ class TextAsyncGenerate(GenerateTemplate):
                 else:
                     record_allowance_decision(metrics.FreeAllowanceOutcome.REFUSED)
                     self.refuse_when_no_worker_is_eligible(measured_availability)
-                    # The quote is computed on the row before it is deleted, and only on this path: the refusal
-                    # states the quoted cost beside the reservation so the two figures are not mistaken for one.
-                    quoted_kudos = self.quote_kudos()
                     self.wp.delete()
                     raise e.KudosUpfront(
                         required_kudos,
                         self.username,
-                        message=self.get_kudos_upfront_message(decision, required_kudos, quoted_kudos),
+                        message=self.get_kudos_upfront_message(decision, required_kudos),
                     )
             else:
                 record_allowance_decision(metrics.FreeAllowanceOutcome.FUNDED)
@@ -507,22 +495,17 @@ class TextAsyncGenerate(GenerateTemplate):
         self,
         decision: UpfrontKudosDecision,
         required_kudos: float,
-        quoted_kudos: float,
     ) -> str:
         """Return the ``KudosUpfront`` message for a request whose requester cannot cover its kudos hold.
 
-        The reservation is a flat rate on the requested length and the quote is the dry-run cost of the same
-        request, so the two differ for most requests. The message states both so neither is read as the other.
-
         Args:
             decision: The upfront decision, with the free allowances used to measure the request.
-            required_kudos: The kudos the request holds upfront.
-            quoted_kudos: The kudos a dry run of the same request quotes.
+            required_kudos: The kudos the request holds upfront, which is also its quote.
 
         Returns:
-            The message, stating the free allowance exceeded by the request, the reservation and the quoted cost.
+            The message, stating the free allowance exceeded by the request and the kudos it holds.
         """
-        cost = f"This request needs {required_kudos} kudos held upfront; its quoted cost is {quoted_kudos} kudos."
+        cost = f"This request needs {required_kudos} kudos held upfront, the most it can cost."
         if not self.wp.slow_workers:
             return (
                 "A request that does not allow slow workers needs the client to already have the required kudos. "
@@ -641,8 +624,7 @@ class TextAsyncGenerate(GenerateTemplate):
 
     def get_hashed_params_dict(self):
         gen_payload = self.params.copy()
-        ## IMPORTANT: When adjusting this, also adjust TextWaitingPrompt.calculate_kudos()
-        # We need to also use the model list into our hash, as our kudos calculation is based on whichever model is first
+        # The quote is priced at the costliest requested model, so the model list is part of the key.
         gen_payload["models"] = self.args.models
         # The keys match GenerateTemplate.get_hashed_params_dict, except that the models are read
         # from the request args: apply_style replaces self.models with the style's models after the
@@ -1721,9 +1703,9 @@ class ChatAsyncGenerate(TextAsyncGenerate):
     def refuse_over_kudos_cap(self) -> None:
         """Refuse the request when its kudos estimate exceeds ``horde.max_kudos``, deleting its row first.
 
-        The estimate is the quote a dry run returns, rounded as the response rounds it. It is computed from
-        ``max_length``, so the check is conservative: the charge, which is the output estimate, does not exceed it. A
-        dry run is refused the same way, so a quote never reports a request its submission would refuse.
+        The estimate is the quote returned by a dry run, rounded as the response rounds it. The quote is also the
+        request's upfront hold and the most it can be charged (ADR 0045). A dry run is refused the same way, so a dry
+        run never returns a quote for a request that would be refused on submission.
 
         Raises:
             horde.exceptions.ChatKudosCapExceeded: The estimate exceeds the cap; the message states both.
