@@ -256,14 +256,15 @@ class TestTextChargeWithinHold:
     """A text request that holds kudos upfront is never charged more than the hold."""
 
     @pytest.mark.parametrize(
-        ("model", "max_length", "max_context_length"),
+        ("model", "max_length", "max_context_length", "n"),
         [
-            pytest.param(KNOWN_TEXT_MODEL, 8192, 16384, id="known-model-long-context"),
-            pytest.param(UNKNOWN_TEXT_MODEL, 700, 2048, id="unknown-model-700"),
-            pytest.param(UNKNOWN_TEXT_MODEL, 800, 2048, id="unknown-model-800"),
+            pytest.param(KNOWN_TEXT_MODEL, 8192, 16384, 1, id="known-model-long-context"),
+            pytest.param(UNKNOWN_TEXT_MODEL, 700, 2048, 1, id="unknown-model-700"),
+            pytest.param(UNKNOWN_TEXT_MODEL, 800, 2048, 1, id="unknown-model-800"),
+            pytest.param(KNOWN_TEXT_MODEL, 2048, 4096, 2, id="known-model-two-generations"),
         ],
     )
-    def test_a_full_length_generation_on_a_long_prompt_is_charged_within_the_hold(
+    def test_full_length_generations_on_a_long_prompt_are_charged_within_the_hold(
         self,
         client: FlaskClient,
         app: Flask,
@@ -273,9 +274,11 @@ class TestTextChargeWithinHold:
         model: str,
         max_length: int,
         max_context_length: int,
+        n: int,
     ) -> None:
-        """A generation filling ``max_length`` on a prompt of at least ``max_length`` tokens is the costliest outcome
-        of a request, so its charge must fit in the hold."""
+        """Generations filling ``max_length`` on a prompt of at least ``max_length`` tokens are the costliest outcome
+        of a request, so their charge must fit in the hold. The hold is the quote returned by a dry run of the same
+        request."""
         from horde.classes.base.kudos import KudosReservation
         from horde.classes.base.waiting_prompt import upfront_hold_id
         from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
@@ -294,41 +297,47 @@ class TestTextChargeWithinHold:
         # The charge counts one token per 4 characters.
         full_length_text = "x" * (max_length * 4)
 
-        resp = client.post(
+        request_body = {
+            "prompt": full_length_text,
+            "models": [model],
+            "allow_downgrade": False,
+            "params": {"max_length": max_length, "max_context_length": max_context_length, "n": n},
+        }
+        dry_run = client.post(
             "/api/v2/generate/text/async",
-            json={
-                "prompt": full_length_text,
-                "models": [model],
-                "allow_downgrade": False,
-                "params": {"max_length": max_length, "max_context_length": max_context_length},
-            },
+            json={**request_body, "dry_run": True},
             headers=_headers(requester.api_key),
         )
+        assert dry_run.status_code == 200, dry_run.get_data(as_text=True)
+        resp = client.post("/api/v2/generate/text/async", json=request_body, headers=_headers(requester.api_key))
         assert resp.status_code == 202, resp.get_data(as_text=True)
         request_id = resp.get_json()["id"]
-        pop = client.post(
-            "/api/v2/generate/text/pop",
-            json={
-                "name": f"pricing test worker {worker_owner.username}",
-                "models": [model],
-                "bridge_agent": VALIDATED_TEXT_AGENT,
-                "amount": 1,
-                "max_length": max_length,
-                "max_context_length": max_context_length,
-            },
-            headers=_headers(worker_owner.api_key),
-        )
-        assert pop.status_code == 200, pop.get_data(as_text=True)
-        job_id = pop.get_json()["id"]
-        assert job_id is not None, pop.get_json()
-        submit = client.post(
-            "/api/v2/generate/text/submit",
-            json={"id": job_id, "generation": full_length_text, "state": "ok", "seed": 0},
-            headers=_headers(worker_owner.api_key),
-        )
-        assert submit.status_code == 200, submit.get_data(as_text=True)
+        for _generation in range(n):
+            pop = client.post(
+                "/api/v2/generate/text/pop",
+                json={
+                    "name": f"pricing test worker {worker_owner.username}",
+                    "models": [model],
+                    "bridge_agent": VALIDATED_TEXT_AGENT,
+                    "amount": 1,
+                    "max_length": max_length,
+                    "max_context_length": max_context_length,
+                },
+                headers=_headers(worker_owner.api_key),
+            )
+            assert pop.status_code == 200, pop.get_data(as_text=True)
+            job_id = pop.get_json()["id"]
+            assert job_id is not None, pop.get_json()
+            submit = client.post(
+                "/api/v2/generate/text/submit",
+                json={"id": job_id, "generation": full_length_text, "state": "ok", "seed": 0},
+                headers=_headers(worker_owner.api_key),
+            )
+            assert submit.status_code == 200, submit.get_data(as_text=True)
 
         with app.app_context():
             request = db.session.get(TextWaitingPrompt, request_id)
             hold = db.session.query(KudosReservation).filter_by(business_id=upfront_hold_id(request_id)).one()
+            # A dry run returns its quote rounded to whole kudos.
+            assert round(hold.original_amount) == dry_run.get_json()["kudos"]
             assert request.consumed_kudos <= hold.original_amount
