@@ -18,6 +18,7 @@ from horde.bridge_reference import (
 )
 from horde.classes.base.waiting_prompt import WPAllowedWorkers, WPModels
 from horde.classes.base.worker import WorkerPerformance
+from horde.classes.kobold import pricing
 from horde.classes.kobold.processing_generation import TextProcessingGeneration
 
 # FIXME: Renamed for backwards compat. To fix later
@@ -99,6 +100,11 @@ def text_wp_offer_clauses(worker, models_list):
     # duplicates of itself.
     wp_serves_model = db.session.query(WPModels.id).filter(WPModels.wp_id == TextWaitingPrompt.id, WPModels.model.in_(models_list)).exists()
     wp_names_any_model = db.session.query(WPModels.id).filter(WPModels.wp_id == TextWaitingPrompt.id).exists()
+    # A request without a model is offered only to a worker whose models are all commodity models (ADR 0046).
+    if pricing.serves_only_commodity_models(models_list):
+        wp_accepts_worker_models = or_(wp_serves_model, ~wp_names_any_model)
+    else:
+        wp_accepts_worker_models = wp_serves_model
     # Worker targeting is evaluated per WP, never per targeting row: joining
     # wp_allowed_workers admits a blacklisted worker whenever the blacklist
     # names anyone else, because the other rows satisfy a row-level
@@ -164,10 +170,7 @@ def text_wp_offer_clauses(worker, models_list):
             TextWaitingPrompt.trusted_workers.is_(False),
             worker.user.trusted is True,
         ),
-        or_(
-            wp_serves_model,
-            ~wp_names_any_model,
-        ),
+        wp_accepts_worker_models,
         or_(
             ~wp_has_worker_targets,
             and_(

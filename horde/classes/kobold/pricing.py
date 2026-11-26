@@ -83,6 +83,21 @@ def model_multiplier(model_name: str) -> float | None:
     return model_reference.get_text_model_multiplier(model_name)
 
 
+def serves_only_commodity_models(model_names: Collection[str]) -> bool:
+    """Return whether every model in ``model_names`` is a commodity model, so that a worker advertising them may serve
+    a text request without a model (ADR 0046).
+
+    A commodity model has a multiplier at or below ``Config.text_commodity_multiplier_ceiling``. A model missing from
+    the model reference counts as commodity, because its size is not known.
+    """
+    ceiling = Config.text_commodity_multiplier_ceiling
+    for model_name in model_names:
+        multiplier = model_multiplier(model_name)
+        if multiplier is not None and multiplier > ceiling:
+            return False
+    return True
+
+
 def matched_targeting_applies(targeted_worker_count: int) -> bool:
     """Return whether a request that lists ``targeted_worker_count`` workers is priced at
     ``MATCHED_TARGETING_PRICE``."""
@@ -124,7 +139,8 @@ def generation_bound(
     Output and prompt are both counted at ``max_length``, and the backend counts as validated. The model term is the
     highest price among the requested models, with an unknown model counted at the larger of its trusted and
     untrusted prices. A request without a model is counted at the larger of the price at
-    ``Config.text_commodity_multiplier_ceiling`` and the unknown-model prices.
+    ``Config.text_commodity_multiplier_ceiling`` and the unknown-model prices. Only a worker whose models are all at or
+    below the ceiling may serve such a request (ADR 0046), so the bound covers every worker that may serve it.
 
     Args:
         max_length: The number of tokens to generate.
