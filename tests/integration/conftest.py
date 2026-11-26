@@ -6,16 +6,19 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import sqlalchemy
+import sqlparse
 
 from tests.dependency_runtime import (
     EXTERNAL_DEPS_MODE,
@@ -28,7 +31,7 @@ from tests.dependency_runtime import (
     redis_reachable,
     start_managed_redis,
 )
-from tests.fixture_types import ApiUser, MakeApiUser
+from tests.fixture_types import ApiUser, MakeApiUser, RunSqlMigration
 from tests.integration._fake_chat_worker import OFFLOAD_THRESHOLD_BYTES
 from tests.integration._front_stack import (
     CHAT_SIGNAL_REDIS_DB,
@@ -569,3 +572,36 @@ def front_base_url(horde_api_root: str, signal_redis_url: str, fixed_reply_worke
         front_server.should_exit = True
         server_thread.join(timeout=SERVER_STOP_TIMEOUT_SECONDS)
         listening_socket.close()
+
+
+@pytest.fixture
+def migration_database(pg_dsn: str) -> Iterator[str]:
+    """Provide a disposable database, so a production migration can run unchanged against tables built by the test."""
+    database_name = f"migration_{uuid.uuid4().hex[:12]}"
+    if re.fullmatch(r"[a-z0-9_]+", database_name) is None:
+        raise RuntimeError(f"Unsafe generated test database name: {database_name!r}")
+
+    admin_engine = sqlalchemy.create_engine(pg_dsn, isolation_level="AUTOCOMMIT")
+    database_url = sqlalchemy.engine.make_url(pg_dsn).set(database=database_name)
+    try:
+        with admin_engine.connect() as connection:
+            connection.exec_driver_sql(f'CREATE DATABASE "{database_name}"')
+        yield database_url.render_as_string(hide_password=False)
+    finally:
+        try:
+            with admin_engine.connect() as connection:
+                connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{database_name}" WITH (FORCE)')
+        finally:
+            admin_engine.dispose()
+
+
+@pytest.fixture
+def run_sql_migration() -> RunSqlMigration:
+    """Return a runner for a versioned file in ``sql_statements/``, split into statements as psql would run them."""
+
+    def _run(connection: sqlalchemy.Connection, file_name: str) -> None:
+        migration = (Path(__file__).parents[2] / "sql_statements" / file_name).read_text(encoding="utf-8")
+        for statement in sqlparse.split(migration, strip_semicolon=True):
+            connection.exec_driver_sql(statement)
+
+    return _run
