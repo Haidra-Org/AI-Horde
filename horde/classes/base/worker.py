@@ -323,7 +323,8 @@ class EligibilitySkipReason(StrEnum):
     WORKER_ID = "worker_id"
     """The request's worker list excludes the worker."""
     MODELS = "models"
-    """The worker does not serve a model the request accepts."""
+    """The worker does not serve a model accepted by the request. A text request without a model accepts only workers
+    whose models are all commodity models (ADR 0046)."""
     MAX_PIXELS = "max_pixels"
     """The image is larger than the worker's pixel limit."""
     PERFORMANCE = "performance"

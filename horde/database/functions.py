@@ -50,6 +50,7 @@ from horde.classes.base.worker import (
     worker_blacklist_words_clause,
     worker_model_names_clause,
 )
+from horde.classes.kobold import pricing
 from horde.classes.kobold.processing_generation import TextProcessingGeneration
 from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
 from horde.classes.kobold.worker import (
@@ -2671,6 +2672,9 @@ class QueuedRequest:
             worker_profile: The declarations of a worker eligible for another request.
         """
         if self.model_names and self.model_names.isdisjoint(worker_profile.model_names):
+            return False
+        # A request without a model accepts only workers whose models are all commodity models (ADR 0046).
+        if not self.model_names and not pricing.serves_only_commodity_models(worker_profile.model_names):
             return False
         if not self.is_chat:
             return (

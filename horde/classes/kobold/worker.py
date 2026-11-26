@@ -33,6 +33,7 @@ from horde.classes.base.worker import (
     WorkerEligibilityInputs,
     worker_ordered_names_clause,
 )
+from horde.classes.kobold import pricing
 from horde.flask import SQLITE_MODE, db
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
@@ -519,7 +520,11 @@ class TextWorker(Worker["TextWaitingPrompt"]):
             The skip reason, or None when the text rules pass.
         """
         requested_models = request_inputs.model_names
-        does_not_serve_requested_model = bool(requested_models) and request_inputs.model_name_set.isdisjoint(worker_inputs.model_names)
+        if requested_models:
+            does_not_serve_requested_model = request_inputs.model_name_set.isdisjoint(worker_inputs.model_names)
+        else:
+            # A request without a model accepts only workers whose models are all commodity models (ADR 0046).
+            does_not_serve_requested_model = not pricing.serves_only_commodity_models(worker_inputs.model_names)
         if does_not_serve_requested_model:
             return EligibilitySkipReason.MODELS
         if waiting_prompt.is_chat:

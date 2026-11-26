@@ -1396,3 +1396,115 @@ def test_debounced_text_offer_switches_in_both_directions(
     generation = _declaration_generation(fake_redis)
     worker.check_in(512, 4096, offered, models=[model])
     assert _declaration_generation(fake_redis) == generation
+
+
+SMALL_MODEL = "commodity-small-model"
+"""A known model below the commodity ceiling in the stubbed reference."""
+
+LARGE_MODEL = "commodity-large-model"
+"""A known model above the commodity ceiling in the stubbed reference."""
+
+UNLISTED_MODEL = "commodity-unlisted-model"
+"""A model missing from the stubbed reference."""
+
+
+@pytest.fixture
+def commodity_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub the text model reference with one model on each side of a commodity ceiling of 32."""
+    from horde.config import Config
+    from horde.model_reference import model_reference
+
+    multipliers = {SMALL_MODEL: 8, LARGE_MODEL: 70}
+    monkeypatch.setattr(Config, "text_commodity_multiplier_ceiling", 32.0)
+    monkeypatch.setattr(model_reference, "is_known_text_model", lambda model_name: model_name in multipliers)
+    monkeypatch.setattr(model_reference, "get_text_model_multiplier", lambda model_name: multipliers.get(model_name, 1))
+
+
+def _make_modelless_text_request(user: Any) -> TextWaitingPrompt:
+    """Return a queued text request that accepts any model."""
+    request = TextWaitingPrompt(
+        worker_ids=[],
+        models=[],
+        prompt="commodity routing test",
+        user_id=user.id,
+        params={"n": 1, "max_length": 80, "max_context_length": 2048},
+    )
+    # The test workers do not run a validated backend.
+    request.validated_backends = False
+    request.active = True
+    db.session.commit()
+    return request
+
+
+@pytest.mark.parametrize(
+    ("model_names", "expected_verdict"),
+    [
+        pytest.param([SMALL_MODEL], (True, None), id="commodity-model"),
+        pytest.param([UNLISTED_MODEL], (True, None), id="unlisted-model"),
+        pytest.param([LARGE_MODEL], (False, "models"), id="model-above-ceiling"),
+        pytest.param([SMALL_MODEL, LARGE_MODEL], (False, "models"), id="large-model-beside-a-small-one"),
+    ],
+)
+def test_a_request_without_a_model_is_served_only_by_workers_whose_models_are_all_commodity_models(
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    commodity_reference: None,
+    model_names: list[str],
+    expected_verdict: tuple[bool, str | None],
+) -> None:
+    user = make_user()
+    request = _make_modelless_text_request(user)
+    worker = _make_text_worker(user, model_names[0], speed=10)
+
+    assert tuple(_judge_with_names(worker, request, model_names=model_names)) == expected_verdict
+
+
+@pytest.mark.parametrize(
+    ("worker_model", "expected_workers"),
+    [
+        pytest.param(SMALL_MODEL, 1, id="commodity-model"),
+        pytest.param(LARGE_MODEL, 0, id="model-above-ceiling"),
+    ],
+)
+def test_the_availability_of_a_request_without_a_model_counts_only_commodity_workers(
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    commodity_reference: None,
+    worker_model: str,
+    expected_workers: int,
+) -> None:
+    user = make_user()
+    request = _make_modelless_text_request(user)
+    _make_text_worker(user, worker_model, speed=10)
+
+    assert functions.get_worker_availability_for_request(request).worker_count == expected_workers
+
+
+def test_the_pop_query_offers_a_request_without_a_model_only_to_a_commodity_worker(
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    commodity_reference: None,
+) -> None:
+    from horde.database.text_functions import get_sorted_text_wp_filtered_to_worker
+
+    user = make_user()
+    request = _make_modelless_text_request(user)
+    commodity_worker = _make_text_worker(user, SMALL_MODEL, speed=10)
+    large_worker = _make_text_worker(user, LARGE_MODEL, speed=10)
+
+    commodity_candidates = get_sorted_text_wp_filtered_to_worker(commodity_worker, [SMALL_MODEL])
+    db.session.commit()
+    large_candidates = get_sorted_text_wp_filtered_to_worker(large_worker, [LARGE_MODEL])
+
+    assert [candidate.id for candidate in commodity_candidates] == [request.id]
+    assert large_candidates == []
+
+
+def test_a_queued_request_without_a_model_does_not_compete_for_a_worker_above_the_commodity_ceiling(
+    commodity_reference: None,
+) -> None:
+    assert _queued_request([]).can_be_taken_by(_text_worker_profile([SMALL_MODEL]))
+    assert not _queued_request([]).can_be_taken_by(_text_worker_profile([LARGE_MODEL]))
