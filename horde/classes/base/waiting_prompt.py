@@ -300,7 +300,9 @@ class WaitingPrompt(db.Model):
     worker_blacklist = db.Column(db.Boolean, default=False, nullable=False, index=True)
     faulted: Mapped[bool] = db.Column(db.Boolean, default=False, nullable=False, index=True)
     active: Mapped[bool] = db.Column(db.Boolean, default=False, nullable=False, index=True)
-    consumed_kudos = db.Column(db.Integer, default=0, nullable=False)
+    consumed_kudos = db.Column(db.Numeric(20, 2, asdecimal=False), default=0, nullable=False)
+    """The kudos debited for this request so far, in cents like each ledger debit, so it compares exactly with the
+    upfront hold. Read as a float, because every caller does float arithmetic on it."""
     kudos = db.Column(db.Float, default=0, nullable=False, server_default=expression.literal(0))
     # The amount of jobs still to do
     n: Mapped[int] = db.Column(db.Integer, default=0, nullable=False, index=True)
