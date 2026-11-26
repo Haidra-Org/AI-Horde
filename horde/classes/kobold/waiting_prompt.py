@@ -712,18 +712,17 @@ class TextWaitingPrompt(WaitingPrompt):
 
     def calculate_kudos(self):
         """Return the most that one generation of this request can be charged, from
-        [`generation_bound`][horde.classes.kobold.pricing.generation_bound], and store it in ``kudos``.
+        [`generation_bound`][horde.classes.kobold.pricing.generation_bound].
 
         [`extrapolate_dry_run_kudos`][horde.classes.base.waiting_prompt.WaitingPrompt.extrapolate_dry_run_kudos]
         adds the burn of every generation and the activation tax. The result is the request's quote, which is also its
         upfront hold.
         """
-        self.kudos = pricing.generation_bound(
+        return pricing.generation_bound(
             max_length=self.max_length,
             model_names=[model.model for model in self.models],
             targeted_worker_count=len(self.workers),
         )
-        return self.kudos
 
 
 def delete_stored_chat_images(image_keys: Collection[str]) -> None:

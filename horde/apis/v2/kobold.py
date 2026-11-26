@@ -370,6 +370,9 @@ class TextAsyncGenerate(GenerateTemplate):
                 record_allowance_decision(metrics.FreeAllowanceOutcome.FUNDED)
         else:
             record_allowance_decision(metrics.FreeAllowanceOutcome.FREE)
+        # The queued response and a repeated chat submission return this column, so it holds the quote at the admitted
+        # max_length, which a downgrade can lower.
+        self.wp.kudos = round(self.quote_kudos(), 2)
 
         if self.sharedkey:
             is_in_limit, fail_message = self.sharedkey.is_job_within_limits(
