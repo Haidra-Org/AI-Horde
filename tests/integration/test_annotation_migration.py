@@ -6,47 +6,20 @@
 
 from __future__ import annotations
 
-import re
 import uuid
-from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 import sqlalchemy
-import sqlparse
+
+from tests.fixture_types import RunSqlMigration
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
-def migration_database(pg_dsn: str) -> Iterator[str]:
-    """Provide a disposable database so the production migration can run unchanged."""
-    database_name = f"annotation_migration_{uuid.uuid4().hex[:12]}"
-    if re.fullmatch(r"[a-z0-9_]+", database_name) is None:
-        raise RuntimeError(f"Unsafe generated test database name: {database_name!r}")
-
-    admin_engine = sqlalchemy.create_engine(pg_dsn, isolation_level="AUTOCOMMIT")
-    database_url = sqlalchemy.engine.make_url(pg_dsn).set(database=database_name)
-    try:
-        with admin_engine.connect() as connection:
-            connection.exec_driver_sql(f'CREATE DATABASE "{database_name}"')
-        yield database_url.render_as_string(hide_password=False)
-    finally:
-        try:
-            with admin_engine.connect() as connection:
-                connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{database_name}" WITH (FORCE)')
-        finally:
-            admin_engine.dispose()
-
-
-def _run_migration(connection: sqlalchemy.Connection) -> None:
-    migration_path = Path(__file__).parents[2] / "sql_statements/5.1.6.txt"
-    migration = migration_path.read_text(encoding="utf-8")
-    for statement in sqlparse.split(migration, strip_semicolon=True):
-        connection.exec_driver_sql(statement)
-
-
-def test_annotation_capability_migration_upgrades_an_earlier_draft(migration_database: str) -> None:
+def test_annotation_capability_migration_upgrades_an_earlier_draft(
+    migration_database: str,
+    run_sql_migration: RunSqlMigration,
+) -> None:
     engine = sqlalchemy.create_engine(migration_database, isolation_level="AUTOCOMMIT")
     worker_id = uuid.uuid4()
 
@@ -73,8 +46,8 @@ def test_annotation_capability_migration_upgrades_an_earlier_draft(migration_dat
                 {"worker_id": worker_id},
             )
 
-            _run_migration(connection)
-            _run_migration(connection)
+            run_sql_migration(connection, "5.1.6.txt")
+            run_sql_migration(connection, "5.1.6.txt")
 
             rows = connection.execute(
                 sqlalchemy.text(

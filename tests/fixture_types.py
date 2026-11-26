@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    import sqlalchemy
+
     from horde.classes.base.user import User, UserRole
     from horde.enums import UserRoleTypes
 
@@ -30,6 +32,7 @@ __all__ = [
     "MakeApiUser",
     "MakeUser",
     "MakeUserRole",
+    "RunSqlMigration",
 ]
 
 
@@ -84,4 +87,12 @@ class MakeApiUser(Protocol):
         kudos: int = 0,
     ) -> ApiUser:
         """Create a registered user at the requested privilege and kudos level."""
+        ...
+
+
+class RunSqlMigration(Protocol):
+    """Call signature of the ``run_sql_migration`` fixture."""
+
+    def __call__(self, connection: sqlalchemy.Connection, file_name: str) -> None:
+        """Run every statement of ``sql_statements/<file_name>`` on ``connection``, in file order."""
         ...
