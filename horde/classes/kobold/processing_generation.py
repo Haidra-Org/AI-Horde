@@ -4,7 +4,6 @@
 
 import enum
 import math
-import os
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -31,6 +30,7 @@ from horde.chat_progress import (
 )
 from horde.chat_signal import ChatEvent, publish_chat_event
 from horde.classes.base.processing_generation import ProcessingGeneration, json_column_type
+from horde.classes.kobold import pricing
 from horde.classes.kobold.chat_request import (
     CHAT_SUBMIT_NONCONFORMANT_RC,
     MAX_CHAT_REFUSAL_RC_LENGTH,
@@ -548,32 +548,21 @@ class TextProcessingGeneration(ProcessingGeneration):
         )
 
     def get_gen_kudos(self):
-        if os.getenv("HORDE_REQUIRE_MATCHED_TARGETING", "0") == "1" and len(self.wp.workers) > 0:
-            return 0.1
-        # This formula creates an exponential increase on the kudos consumption, based on the context requested
-        # 1024 context is considered the base.
-        # The reason is that higher context has exponential VRAM requirements
-        actual_context_length = self.get_things_count(self.wp.prompt)
-        context_multiplier = 1.2 + (2.2 ** (math.log2(actual_context_length / 1024)))
-        # Prevent shenanigans
-        if context_multiplier > 30:
-            context_multiplier = 30
-        if context_multiplier < 0.1:
-            context_multiplier = 0.1
-        # If a worker serves an unknown model, they only get 1 kudos, unless they're trusted in which case they get 20
-        if not model_reference.is_known_text_model(self.model):
-            if not self.worker.user.trusted:
-                return context_multiplier
-            # Trusted users with an unknown model are considered as running a 2.7B model
-            return self.get_things_count() * context_multiplier * (2.7 / 100)
-        # This is the approximate reward for generating with a 2.7 model at 4bit
-        model_multiplier = model_reference.get_text_model_multiplier(self.model)
-        parameter_bonus = (max(model_multiplier, 13) / 13) ** 0.20
-        kudos = self.get_things_count() * parameter_bonus * model_multiplier / 125
-        # Unvalidated backends have their rewards cut to 30%
-        if not is_backed_validated(self.worker.bridge_agent):
-            kudos *= 0.3
-        return round(kudos * context_multiplier, 2)
+        """Return the charge for this generation, which is also the worker's reward, from
+        [`price`][horde.classes.kobold.pricing.price].
+
+        The prompt is counted up to ``max_length`` tokens for the context factor, by the same estimate as the output.
+        """
+        return pricing.price(
+            pricing.TextWork(
+                output_tokens=self.get_things_count(),
+                context_tokens=self.get_things_count(self.wp.prompt),
+                model_multiplier=pricing.model_multiplier(self.model),
+                trusted_worker=bool(self.worker.user.trusted),
+                validated_backend=is_backed_validated(self.worker.bridge_agent),
+                matched_targeting=pricing.matched_targeting_applies(len(self.wp.workers)),
+            ),
+        )
 
     def log_worker_abort(self) -> None:
         """Count the abort as a dropped job unless the request or model caused it."""

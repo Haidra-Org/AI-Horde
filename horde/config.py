@@ -50,6 +50,9 @@ class Config:
     text_free_input_floor: int = env.int("HORDE_TEXT_FREE_INPUT_FLOOR", default=4096)
     """The free input allowance at long waits and when no worker is eligible. Processing a long prompt occupies a
     worker before it generates anything, so on a backed-up queue only a short conversation's worth of input is free."""
+    text_commodity_multiplier_ceiling: float = env.float("HORDE_TEXT_COMMODITY_MULTIPLIER_CEILING", default=32.0)
+    """The model multiplier, the parameter count in billions, at which a text request without a model is priced. 32
+    includes the 30B class of models."""
     text_free_output_wait_full_seconds: float = env.float("HORDE_TEXT_FREE_OUTPUT_WAIT_FULL_SECONDS", default=60.0)
     """The longest estimated wait, in seconds, at which a request still gets the full free output and input
     allowances. A minute of queue ahead is ordinary on a busy model, so a worker that clears its queue within it keeps

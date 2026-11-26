@@ -340,29 +340,199 @@ class TestKudos:
     def test_extra_kudos_burn_adds_one(self):
         assert TextWaitingPrompt.calculate_extra_kudos_burn(SimpleNamespace(), 10) == 11
 
-    def test_calculate_kudos_empty_model_list_uses_13b_assumption(self):
-        # context_multiplier = 1.2 + 2.2**log2(2048/1024) = 3.4
-        # round(80 * 13 * 3.4 / 100, 2) = 35.36
-        assert TextWaitingPrompt.calculate_kudos(_wp(max_length=80, max_context_length=2048)) == pytest.approx(35.36)
-
     def test_calculate_kudos_matched_targeting_env_floors_to_min(self, monkeypatch):
         monkeypatch.setenv("HORDE_REQUIRE_MATCHED_TARGETING", "1")
         wp = _wp(workers=["w"])
         assert TextWaitingPrompt.calculate_kudos(wp) == 0.1
 
 
+@pytest.fixture
+def text_reference(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """Stub the text model reference. A model is known when it is listed, at its listed multiplier."""
+    multipliers: dict[str, float] = {}
+    monkeypatch.setattr(
+        text_processing_generation.model_reference,
+        "is_known_text_model",
+        lambda model_name: model_name in multipliers,
+    )
+    monkeypatch.setattr(
+        text_processing_generation.model_reference,
+        "get_text_model_multiplier",
+        lambda model_name: multipliers.get(model_name, 1),
+    )
+    return multipliers
+
+
 class TestCalculateKudos:
-    def test_unknown_model_quotes_from_the_prompt_itself(self, monkeypatch):
-        """The unknown-model branch prices the request from its own max_length; the object has no ``wp``."""
-        from horde.classes.kobold import waiting_prompt as text_wp_module
+    """The most that one generation of a request can be charged, computed from the request's parameters.
 
-        monkeypatch.setattr(text_wp_module.model_reference, "is_known_text_model", lambda model_name: False)
-        wp = _wp(max_length=100, max_context_length=1024, models=(SimpleNamespace(model="not-in-reference"),))
+    Output and prompt are both counted at ``max_length``. The context factor at 80 tokens is
+    ``1.2 + 2.2 ** log2(80 / 1024) = 1.2550``.
+    """
 
-        kudos = TextWaitingPrompt.calculate_kudos(wp)
+    def test_the_costliest_requested_model_sets_the_bound(self, text_reference: dict[str, float]) -> None:
+        # parameter bonus at 70 = (70 / 13)**0.2 = 1.4003
+        # round(80 * 1.4003 * 70 / 125 * 1.2550, 2) = 78.73, against 6.43 for the 8B model
+        text_reference["small-model"] = 8
+        text_reference["large-model"] = 70
+        wp = _wp(max_length=80, models=(SimpleNamespace(model="small-model"), SimpleNamespace(model="large-model")))
 
-        context_multiplier = 1.2 + (2.2**0)
-        assert kudos == pytest.approx(100 * (2.7 / 100) * context_multiplier)
+        assert TextWaitingPrompt.calculate_kudos(wp) == pytest.approx(78.73)
+
+    def test_a_request_without_a_model_is_bounded_at_the_commodity_ceiling(
+        self,
+        text_reference: dict[str, float],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # parameter bonus at 32 = (32 / 13)**0.2 = 1.1974
+        # round(80 * 1.1974 * 32 / 125 * 1.2550, 2) = 30.78
+        monkeypatch.setattr(Config, "text_commodity_multiplier_ceiling", 32.0)
+
+        assert TextWaitingPrompt.calculate_kudos(_wp(max_length=80)) == pytest.approx(30.78)
+
+    def test_an_unknown_model_is_bounded_at_its_trusted_price(self, text_reference: dict[str, float]) -> None:
+        # trusted: 100 * 1.2709 * 2.7 / 100 = 3.4315, above the untrusted price of 1.2709
+        wp = _wp(max_length=100, models=(SimpleNamespace(model="unknown-model"),))
+
+        assert TextWaitingPrompt.calculate_kudos(wp) == pytest.approx(3.4315, abs=1e-4)
+
+    def test_a_short_unknown_model_request_is_bounded_at_its_untrusted_price(
+        self,
+        text_reference: dict[str, float],
+    ) -> None:
+        # untrusted: the context factor at 20 tokens, 1.2114, above the trusted price of 20 * 1.2114 * 2.7 / 100
+        wp = _wp(max_length=20, models=(SimpleNamespace(model="unknown-model"),))
+
+        assert TextWaitingPrompt.calculate_kudos(wp) == pytest.approx(1.2114, abs=1e-4)
+
+
+class _PricedGeneration(SimpleNamespace):
+    """A text generation reduced to the fields read by its charge, with the real counting and pricing methods."""
+
+    get_things_count = TextProcessingGeneration.get_things_count
+    get_gen_kudos = TextProcessingGeneration.get_gen_kudos
+
+
+KNOWN_MODEL = "known-model"
+"""A model listed in the stubbed reference, at the multiplier set by each test."""
+
+VALIDATED_AGENT = "KoboldCppEmbedWorker:1:https://example.invalid"
+"""A bridge agent listed in the validated LLM backends."""
+
+UNVALIDATED_AGENT = "unlisted-backend:1:https://example.invalid"
+"""A bridge agent missing from the validated LLM backends."""
+
+
+def _charged_text_of(tokens: int) -> str:
+    """Return text counted as ``tokens`` by the charge, which divides characters by 4.
+
+    The charge does not use ``CHARS_PER_TOKEN_ESTIMATE`` (3), the admission estimate behind ``_prompt_of``.
+    """
+    return "x" * (tokens * 4)
+
+
+class TestGenKudos:
+    """The charge of a finished text generation, which is also the worker's reward.
+
+    The context factor is ``1.2 + 2.2 ** log2(t / 1024)``, clamped to 0.1..30. ``t`` is the prompt's token count, up
+    to the request's ``max_length``.
+    """
+
+    def _generation(
+        self,
+        *,
+        output_tokens: int,
+        prompt_tokens: int,
+        max_length: int,
+        model: str = KNOWN_MODEL,
+        trusted: bool = False,
+        bridge_agent: str = VALIDATED_AGENT,
+    ) -> _PricedGeneration:
+        return _PricedGeneration(
+            model=model,
+            generation=_charged_text_of(output_tokens),
+            message=None,
+            settled_character_count=None,
+            worker=SimpleNamespace(user=SimpleNamespace(trusted=trusted), bridge_agent=bridge_agent),
+            wp=SimpleNamespace(prompt=_charged_text_of(prompt_tokens), things=max_length, workers=[]),
+        )
+
+    def test_a_known_model_is_charged_by_output_size_and_context(self, text_reference: dict[str, float]) -> None:
+        # context factor at 2048 = 1.2 + 2.2**1 = 3.4
+        # parameter bonus at 13 = 1
+        # round(80 * 1 * 13 / 125 * 3.4, 2) = 28.29
+        text_reference[KNOWN_MODEL] = 13
+
+        generation = self._generation(output_tokens=80, prompt_tokens=2048, max_length=4096)
+
+        assert generation.get_gen_kudos() == pytest.approx(28.29)
+
+    def test_a_prompt_longer_than_max_length_is_counted_at_max_length(self, text_reference: dict[str, float]) -> None:
+        # context factor at 512 = 1.2 + 2.2**-1 = 1.6545
+        # round(512 * 13 / 125 * 1.6545, 2) = 88.1
+        text_reference[KNOWN_MODEL] = 13
+
+        generation = self._generation(output_tokens=512, prompt_tokens=4096, max_length=512)
+
+        assert generation.get_gen_kudos() == pytest.approx(88.1)
+
+    def test_a_larger_model_earns_a_parameter_bonus(self, text_reference: dict[str, float]) -> None:
+        # parameter bonus at 70 = (70 / 13)**0.2 = 1.4003
+        # round(80 * 1.4003 * 70 / 125 * 3.4, 2) = 213.3
+        text_reference[KNOWN_MODEL] = 70
+
+        generation = self._generation(output_tokens=80, prompt_tokens=2048, max_length=4096)
+
+        assert generation.get_gen_kudos() == pytest.approx(213.3)
+
+    def test_an_unvalidated_backend_is_charged_thirty_percent(self, text_reference: dict[str, float]) -> None:
+        # round(80 * 13 / 125 * 0.3 * 3.4, 2) = 8.49
+        text_reference[KNOWN_MODEL] = 13
+
+        generation = self._generation(
+            output_tokens=80,
+            prompt_tokens=2048,
+            max_length=4096,
+            bridge_agent=UNVALIDATED_AGENT,
+        )
+
+        assert generation.get_gen_kudos() == pytest.approx(8.49)
+
+    def test_a_trusted_worker_on_an_unknown_model_is_charged_as_a_small_model(self, text_reference: dict[str, float]) -> None:
+        # 80 * 3.4 * 2.7 / 100 = 7.344, not rounded
+        generation = self._generation(
+            output_tokens=80,
+            prompt_tokens=2048,
+            max_length=4096,
+            model="unknown-model",
+            trusted=True,
+        )
+
+        assert generation.get_gen_kudos() == pytest.approx(7.344)
+
+    def test_an_untrusted_worker_on_an_unknown_model_is_charged_the_context_factor(
+        self,
+        text_reference: dict[str, float],
+    ) -> None:
+        generation = self._generation(
+            output_tokens=80,
+            prompt_tokens=2048,
+            max_length=4096,
+            model="unknown-model",
+        )
+
+        assert generation.get_gen_kudos() == pytest.approx(3.4)
+
+    def test_matched_targeting_charges_the_minimum(
+        self,
+        text_reference: dict[str, float],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("HORDE_REQUIRE_MATCHED_TARGETING", "1")
+        generation = self._generation(output_tokens=80, prompt_tokens=2048, max_length=4096)
+        generation.wp.workers = ["worker"]
+
+        assert generation.get_gen_kudos() == 0.1
 
 
 ALLOWANCE_MODEL = "allowance-model"
@@ -428,7 +598,7 @@ def _queue_allowance_request(
     """Create a text request through ``TextAsyncGenerate.initiate_waiting_prompt`` with the wait, the eligible workers
     and the kudos reservation fixed, so each allowance outcome is reached deterministically.
 
-    A request costs one kudo per token, so any request that needs kudos upfront needs a reservation.
+    Every request has a positive hold, so any request that needs kudos upfront needs a reservation.
     """
     chat_fields: dict[str, object] = (
         {
@@ -492,7 +662,6 @@ class TestFreeAllowanceRecords:
     @pytest.fixture(autouse=True)
     def default_allowance_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_default_allowance_settings(monkeypatch)
-        monkeypatch.setattr(text_api_module.model_reference, "get_text_model_multiplier", lambda _model_name: 21)
 
     @pytest.fixture
     def decisions(self, monkeypatch: pytest.MonkeyPatch) -> _CounterRecorder:
@@ -710,7 +879,6 @@ class TestFreeInputAllowance:
     @pytest.fixture(autouse=True)
     def default_allowance_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_default_allowance_settings(monkeypatch)
-        monkeypatch.setattr(text_api_module.model_reference, "get_text_model_multiplier", lambda _model_name: 21)
 
     @pytest.fixture
     def decisions(self, monkeypatch: pytest.MonkeyPatch) -> _CounterRecorder:
@@ -891,7 +1059,6 @@ class TestNoEligibleWorkerRefusal:
     @pytest.fixture(autouse=True)
     def default_allowance_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_default_allowance_settings(monkeypatch)
-        monkeypatch.setattr(text_api_module.model_reference, "get_text_model_multiplier", lambda _model_name: 21)
 
     @pytest.fixture
     def decisions(self, monkeypatch: pytest.MonkeyPatch) -> _CounterRecorder:

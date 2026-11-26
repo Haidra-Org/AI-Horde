@@ -1354,12 +1354,10 @@ def test_an_anonymous_chat_request_above_the_ceiling_is_refused_stating_the_allo
     refusal = response.get_json()
     assert refusal["rc"] == "KudosUpfront"
     assert f"up to {Config.text_free_output_ceiling} tokens" in refusal["message"]
-    # The reservation and the dry-run quote are different figures for the same request, and the refusal states both.
-    figures = re.search(r"needs ([\d.]+) kudos held upfront; its quoted cost is ([\d.]+) kudos", refusal["message"])
-    assert figures is not None, refusal["message"]
-    reservation, quote = figures.groups()
-    assert float(reservation) > 0
-    assert float(quote) > 0
+    # The hold is also the quote, so the refusal states one figure.
+    held = re.search(r"needs ([\d.]+) kudos held upfront, the most it can cost\.", refusal["message"])
+    assert held is not None, refusal["message"]
+    assert float(held.group(1)) > 0
 
 
 def test_a_quote_cached_for_a_funded_requester_does_not_answer_an_anonymous_text_dry_run_above_the_allowance(
