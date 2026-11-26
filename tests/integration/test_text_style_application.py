@@ -1252,9 +1252,9 @@ class TestTextDryRunResolvedRequest:
             assert resolved["prompt"].startswith("### Instruction:")
             assert resolved["params"]["max_length"] == STYLE_PARAMS["max_length"]
 
-    def test_the_grown_context_is_reported_and_charged_for(self, client, request_headers: dict[str, str]) -> None:
-        # A quote is cached against the params it was computed from, and both requests here send the
-        # same params, so the grown one has to skip that cache to be quoted at its grown context.
+    def test_the_grown_context_is_reported_and_quoted_like_the_requested_one(self, client, request_headers: dict[str, str]) -> None:
+        """The quote does not depend on ``max_context_length`` (ADR 0045), so growing the context to fit the prompt
+        does not change it."""
         ungrown = post_dry_run(
             client,
             request_headers,
@@ -1272,7 +1272,7 @@ class TestTextDryRunResolvedRequest:
         assert ungrown.status_code == 200, ungrown.get_data(as_text=True)
         assert grown.status_code == 200, grown.get_data(as_text=True)
         assert grown.get_json()["resolved"]["params"]["max_context_length"] == 2048
-        assert grown.get_json()["kudos"] > ungrown.get_json()["kudos"]
+        assert grown.get_json()["kudos"] == ungrown.get_json()["kudos"]
 
     def test_a_queued_request_carries_no_resolved_request(self, client, request_headers: dict[str, str]) -> None:
         response = post_request(client, request_headers)
@@ -1587,13 +1587,15 @@ class TestContextFitTelemetry:
         request_headers: dict[str, str],
         context_fit_counter: _RecordingCounter,
     ) -> None:
-        response = post_dry_run(
+        # A submission, because a dry run of a fitting prompt can be answered from the quote cache, which skips
+        # context fitting.
+        with queued_request(
             client,
             request_headers,
             context_fit="reject",
             params={"max_length": 80, "max_context_length": 1024},
-        )
-        assert response.status_code == 200, response.get_data(as_text=True)
+        ):
+            pass
 
         assert context_fit_counter.attributes == [
             {"horde.context_fit.mode": "reject", "horde.context_fit.outcome": "fits"},

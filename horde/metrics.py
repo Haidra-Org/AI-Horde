@@ -571,9 +571,6 @@ class DryRunQuoteUnknown(enum.StrEnum):
     STYLE = "style"
     """The request uses a style or template fields, which change the resolved request."""
 
-    CONTEXT_FIT = "context_fit"
-    """The request sizes its context against its prompt (``context_fit`` other than ``ignore``)."""
-
 
 class DryRunAdmissionDependent(enum.StrEnum):
     """Why a dry run's answer can depend on more than its quote.
@@ -588,8 +585,9 @@ class DryRunAdmissionDependent(enum.StrEnum):
     UPFRONT_KUDOS = "upfront_kudos"
     """The request could need kudos upfront, so the dry run can be refused for a requester without them."""
 
-    KUDOS_CAP = "kudos_cap"
-    """The chat request sets ``horde.max_kudos``, which is checked where the quote is computed."""
+    CONTEXT_FIT = "context_fit"
+    """The prompt does not fit the requested context and ``context_fit`` is not ``ignore``, so context fitting can
+    refuse the dry run."""
 
 
 dry_run_cache_lookups = logfire.metric_counter(
