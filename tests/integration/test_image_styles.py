@@ -17,6 +17,12 @@ from tests.fixture_types import MakeApiUser
 
 TEST_MODELS = ["Fustercluck", "AlbedoBase XL (SDXL)"]
 
+SDXL_MODEL = "AlbedoBase XL (SDXL)"
+"""A model of the image reference with the ``stable_diffusion_xl`` baseline."""
+
+SD1_MODEL = "stable_diffusion"
+"""A model of the image reference with the ``stable_diffusion_1`` baseline."""
+
 STYLE_PROMPT = "{p}, impasto impressionism###no blur, {np}"
 
 POLICY = {
@@ -439,6 +445,112 @@ class TestImageStyleContractRejections:
         response = post_style(client, request_headers, body)
 
         assert response.status_code == 400, response.get_data(as_text=True)
+
+    def test_locked_outside_all_except_mode_is_misplaced(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body("contract misplaced locked image", parameter_policy={"override": "all", "locked": ["steps"]})
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert response.get_json()["rc"] == "StylePolicyLockedMisplaced"
+
+    def test_all_except_without_a_locked_param_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body("contract empty locked image", parameter_policy={"override": "all_except", "locked": []})
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert response.get_json()["rc"] == "BadRequest"
+
+    def test_a_ceiling_on_a_locked_parameter_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract locked ceiling image",
+            parameter_policy={"override": "all_except", "locked": ["steps"], "ceilings": {"steps": 30}},
+        )
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+
+    def test_an_unknown_baseline_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract unknown baseline image",
+            parameter_policy={"models": {"chosen_by": "request", "baseline": "stable_diffusion_9"}},
+        )
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert "stable_diffusion_9" in response.get_json()["message"]
+
+    def test_enforce_baseline_without_a_baseline_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract bare enforce baseline image",
+            parameter_policy={"models": {"chosen_by": "request", "enforce_baseline": True}},
+        )
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+
+    def test_stored_models_without_the_declared_baseline_are_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract off baseline image",
+            models=[SDXL_MODEL, SD1_MODEL],
+            parameter_policy={"models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}},
+        )
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert SD1_MODEL in response.get_json()["message"]
+        assert SDXL_MODEL not in response.get_json()["message"]
+
+    def test_a_patch_to_models_without_the_stored_baseline_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract patched off baseline image",
+            models=[SDXL_MODEL],
+            parameter_policy={"models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}},
+        )
+        with created_style(client, request_headers, body) as style_id:
+            response = client.patch(
+                f"/api/v2/styles/image/{style_id}",
+                json={"models": [SD1_MODEL]},
+                headers=request_headers,
+            )
+
+            assert response.status_code == 400, response.get_data(as_text=True)
+            details = client.get(f"/api/v2/styles/image/{style_id}", headers=request_headers).get_json()
+            assert details["models"] == [SDXL_MODEL]
+
+    def test_a_patch_to_a_baseline_the_stored_models_do_not_have_is_rejected(
+        self,
+        client,
+        request_headers: dict[str, str],
+    ) -> None:
+        body = style_body("contract patched baseline image", models=[SD1_MODEL])
+        with created_style(client, request_headers, body) as style_id:
+            response = client.patch(
+                f"/api/v2/styles/image/{style_id}",
+                json={"parameter_policy": {"models": {"baseline": "stable_diffusion_xl"}}},
+                headers=request_headers,
+            )
+
+            assert response.status_code == 400, response.get_data(as_text=True)
+
+
+class TestImageStyleModelPolicyStorage:
+    """The ``models`` block and the ``all_except`` mode as stored and served for an image style."""
+
+    def test_the_policy_is_stored_with_its_defaults_written_out(self, client, request_headers: dict[str, str]) -> None:
+        policy = {
+            "override": "all_except",
+            "locked": ["sampler_name"],
+            "models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"},
+        }
+        body = style_body("contract model policy image", models=["AlbedoBase XL (SDXL)"], parameter_policy=policy)
+        with created_style(client, request_headers, body) as style_id:
+            details = client.get(f"/api/v2/styles/image/{style_id}", headers=request_headers).get_json()
+
+            assert details["parameter_policy"] == {
+                "override": "all_except",
+                "locked": ["sampler_name"],
+                "models": {"chosen_by": "request", "baseline": "stable_diffusion_xl", "enforce_baseline": True},
+            }
 
 
 @contextmanager

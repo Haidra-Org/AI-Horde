@@ -750,7 +750,7 @@ class TestTextStyleTypeMismatch:
 
 
 class TestTextStyleParameterPolicy:
-    """Which of a request's params a style's parameter policy lets through."""
+    """Which of a request's params are used under a style's parameter policy."""
 
     def test_override_none_ignores_the_request_params(self, client, request_headers: dict[str, str]) -> None:
         body = style_body("text policy none", parameter_policy={"override": "none"})
@@ -866,6 +866,158 @@ class TestTextStyleParameterPolicy:
             assert response.status_code == 400, response.get_data(as_text=True)
             assert response.get_json()["rc"] == "StyleDeclarationInvalid"
             assert style_name in response.get_json()["message"]
+
+    def test_all_except_takes_the_unlocked_params_and_ignores_the_locked_ones(
+        self,
+        client,
+        request_headers: dict[str, str],
+    ) -> None:
+        body = style_body(
+            "text policy all except",
+            parameter_policy={"override": "all_except", "locked": ["temperature"]},
+        )
+        with created_style(client, request_headers, body) as style_id:
+            with queued_request(
+                client,
+                request_headers,
+                style=style_id,
+                params={"max_length": 480, "temperature": 1.4},
+            ):
+                payload = pop_payload(client, request_headers)
+
+                assert payload["max_length"] == 480
+                assert payload["temperature"] == STYLE_PARAMS["temperature"]
+
+
+CLIENT_TEXT_MODEL = "koboldcpp/client-chosen-model"
+"""A text model sent by a request, different from the style's."""
+
+
+@pytest.fixture
+def recorded_style_choice(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Record ``style_chose_models`` of every text request once its style has been applied.
+
+    Args:
+        monkeypatch: Wraps the request's style report, which runs after the style is applied.
+
+    Returns:
+        The recorded values, one per request, in the order the requests arrived.
+    """
+    from horde.apis.v2.kobold import TextAsyncGenerate
+
+    recorded: list[bool] = []
+    original_report = TextAsyncGenerate.report_style_application
+
+    def recording_report(self: TextAsyncGenerate) -> None:
+        recorded.append(self.style_chose_models)
+        original_report(self)
+
+    monkeypatch.setattr(TextAsyncGenerate, "report_style_application", recording_report)
+    return recorded
+
+
+class TestTextStyleModelPolicy:
+    """Whether a request under a text style runs on the style's models or on its own."""
+
+    def test_a_style_without_a_models_block_ignores_the_request_models(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        with created_style(client, request_headers, style_body("text models absent")) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[CLIENT_TEXT_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == TEXT_MODELS
+            assert recorded_style_choice == [True]
+
+    @pytest.mark.parametrize(
+        "parameter_policy",
+        [
+            {"override": "none"},
+            {"override": "listed", "overridable": ["max_length"]},
+            {"override": "all"},
+        ],
+        ids=["none", "listed", "all"],
+    )
+    def test_a_policy_without_a_models_block_ignores_the_request_models(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+        parameter_policy: dict[str, Any],
+    ) -> None:
+        body = style_body(f"text models policy {parameter_policy['override']}", parameter_policy=parameter_policy)
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[CLIENT_TEXT_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == TEXT_MODELS
+            assert recorded_style_choice == [True]
+
+    def test_the_request_models_are_ignored_when_the_style_chooses(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body("text models chosen by style", parameter_policy={"models": {"chosen_by": "style"}})
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[CLIENT_TEXT_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == TEXT_MODELS
+            assert recorded_style_choice == [True]
+
+    def test_the_request_models_are_used_when_the_request_chooses(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body("text models overridable", parameter_policy={"models": {"chosen_by": "request"}})
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[CLIENT_TEXT_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == [CLIENT_TEXT_MODEL]
+            assert recorded_style_choice == [False]
+
+    def test_the_style_models_are_used_when_the_request_chooses_and_does_not_send_any(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body("text models overridable fallback", parameter_policy={"models": {"chosen_by": "request"}})
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == TEXT_MODELS
+            assert recorded_style_choice == [True]
+
+    def test_a_queued_request_runs_on_the_models_it_chose(
+        self,
+        client,
+        request_headers: dict[str, str],
+    ) -> None:
+        body = style_body("text models overridable queued", parameter_policy={"models": {"chosen_by": "request"}})
+        with created_style(client, request_headers, body) as style_id:
+            with queued_request(client, request_headers, style=style_id, models=[CLIENT_TEXT_MODEL]):
+                payload = pop_payload(client, request_headers, models=[CLIENT_TEXT_MODEL])
+
+                assert payload["max_length"] == STYLE_PARAMS["max_length"]
+
+    def test_an_unstyled_request_records_that_the_style_did_not_choose(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        with queued_request(client, request_headers):
+            assert recorded_style_choice == [False]
 
 
 def client_default_params() -> dict[str, Any]:

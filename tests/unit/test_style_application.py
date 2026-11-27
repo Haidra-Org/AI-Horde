@@ -14,9 +14,11 @@ import pytest
 from horde import exceptions as e
 from horde.classes.base.style_application import (
     MAX_TEMPLATE_FIELD_WORDS,
+    ResolvedStyleModels,
     count_literal_text_template_fields,
     format_text_style_prompt,
     merge_client_parameters,
+    resolve_style_models,
     resolve_template_field_values,
     template_fields_fit,
     validate_text_template_fields,
@@ -96,9 +98,22 @@ class TestParameterMerge:
 
         assert merged == {"max_length": 240, "max_context_length": 1024, "temperature": 0.7, "n": 3}
 
-    @pytest.mark.parametrize("override", ["none", "listed", "all"])
+    def test_override_all_except_takes_every_client_param_but_the_locked_ones(self) -> None:
+        merged = merge_client_parameters(
+            style_parameters=STYLE_PARAMETERS,
+            client_parameters=CLIENT_PARAMETERS,
+            policy=policy_of(override="all_except", locked=("temperature",)),
+        )
+
+        assert merged == {"max_length": 240, "max_context_length": 1024, "temperature": 0.7, "n": 3}
+
+    @pytest.mark.parametrize("override", ["none", "listed", "all", "all_except"])
     def test_the_request_count_comes_from_the_request_under_every_mode(self, override: str) -> None:
-        policy = policy_of(override=override, overridable=("max_length",) if override == "listed" else None)
+        policy = policy_of(
+            override=override,
+            overridable=("max_length",) if override == "listed" else None,
+            locked=("temperature",) if override == "all_except" else None,
+        )
 
         merged = merge_client_parameters(
             style_parameters={"n": 9, "max_length": 80},
@@ -151,11 +166,12 @@ class TestParameterCeilings:
 
         assert merged["max_length"] == 1024
 
-    @pytest.mark.parametrize("override", ["none", "listed", "all"])
+    @pytest.mark.parametrize("override", ["none", "listed", "all", "all_except"])
     def test_the_request_count_is_capped_under_every_mode(self, override: str) -> None:
         policy = policy_of(
             override=override,
             overridable=("max_length",) if override == "listed" else None,
+            locked=("temperature",) if override == "all_except" else None,
             ceilings={"n": 2},
         )
 
@@ -182,6 +198,161 @@ class TestParameterCeilings:
 
         assert rejection.value.rc == "StyleParameterAboveCeiling"
         assert "max_length" in rejection.value.specific
+
+    def test_a_locked_param_is_ignored_while_an_unlocked_one_is_held_to_its_ceiling(self) -> None:
+        with pytest.raises(e.BadRequest) as rejection:
+            merge_client_parameters(
+                style_parameters=STYLE_PARAMETERS,
+                client_parameters={"max_length": 4096, "temperature": 1.5},
+                policy=policy_of(
+                    override="all_except",
+                    locked=("temperature",),
+                    ceilings={"max_length": 512},
+                ),
+            )
+
+        assert rejection.value.rc == "StyleParameterAboveCeiling"
+        assert "max_length" in rejection.value.specific
+
+
+STYLE_MODELS = ["Style Model [SDXL]"]
+"""The models stored on the style in the model resolution tests."""
+
+
+def baseline_from_suffix(model_name: str) -> str:
+    """Return a baseline from the model's name, as a stand-in for the model reference.
+
+    Args:
+        model_name: The model to resolve.
+
+    Returns:
+        ``stable_diffusion_xl`` for a name ending in ``[SDXL]``, ``stable_diffusion_1`` otherwise.
+    """
+    if model_name.endswith("[SDXL]"):
+        return "stable_diffusion_xl"
+    return "stable_diffusion_1"
+
+
+class TestPoliciesWithoutAModelsBlock:
+    """A policy without a ``models`` block uses the style's models under every override mode."""
+
+    @pytest.mark.parametrize(
+        "declarations",
+        [
+            {"override": "none"},
+            {"override": "listed", "overridable": ("max_length",)},
+            {"override": "all"},
+            {"override": "all", "ceilings": {"max_length": 512}},
+        ],
+        ids=["none", "listed", "all", "all_with_ceilings"],
+    )
+    def test_the_client_models_are_ignored(self, declarations: dict[str, Any]) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=["Client Model"],
+            policy=policy_of(**declarations),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=STYLE_MODELS, style_chose_models=True)
+
+
+class TestStyleModelResolution:
+    """Whether a styled request runs on the style's models or on its own."""
+
+    def test_a_style_without_a_policy_uses_its_models(self) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=["Client Model"],
+            policy=None,
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=STYLE_MODELS, style_chose_models=True)
+
+    def test_a_policy_without_a_models_block_ignores_the_client_models(self) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=["Client Model"],
+            policy=policy_of(override="all"),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=STYLE_MODELS, style_chose_models=True)
+
+    def test_the_client_models_are_ignored_when_the_style_chooses(self) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=["Client Model"],
+            policy=policy_of(models={"chosen_by": "style"}),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=STYLE_MODELS, style_chose_models=True)
+
+    def test_the_client_models_are_used_when_the_request_chooses(self) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=["Client Model", "Other Client Model"],
+            policy=policy_of(models={"chosen_by": "request"}),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=["Client Model", "Other Client Model"], style_chose_models=False)
+
+    def test_the_style_models_are_used_when_the_request_chooses_and_the_client_does_not_send_any(self) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=[],
+            policy=policy_of(models={"chosen_by": "request"}),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=STYLE_MODELS, style_chose_models=True)
+
+    def test_an_enforced_baseline_refuses_a_client_model_with_another_baseline(self) -> None:
+        with pytest.raises(e.BadRequest) as rejection:
+            resolve_style_models(
+                style_models=STYLE_MODELS,
+                client_models=["Client Model [SDXL]", "Client Model"],
+                policy=policy_of(models={"chosen_by": "request", "baseline": "stable_diffusion_xl"}),
+                resolve_model_baseline=baseline_from_suffix,
+            )
+
+        assert rejection.value.rc == "StyleModelNotAllowed"
+        assert "stable_diffusion_xl" in rejection.value.specific
+        assert "Client Model." in rejection.value.specific
+        assert "Client Model [SDXL]" not in rejection.value.specific
+
+    def test_an_enforced_baseline_accepts_client_models_with_that_baseline(self) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=["Client Model [SDXL]"],
+            policy=policy_of(models={"chosen_by": "request", "baseline": "stable_diffusion_xl", "enforce_baseline": True}),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=["Client Model [SDXL]"], style_chose_models=False)
+
+    def test_a_baseline_that_is_not_enforced_accepts_a_client_model_with_another_baseline(self) -> None:
+        resolved = resolve_style_models(
+            style_models=STYLE_MODELS,
+            client_models=["Client Model"],
+            policy=policy_of(models={"chosen_by": "request", "baseline": "stable_diffusion_xl", "enforce_baseline": False}),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=["Client Model"], style_chose_models=False)
+
+    def test_the_baseline_does_not_apply_to_the_style_models(self) -> None:
+        resolved = resolve_style_models(
+            style_models=["Style Model"],
+            client_models=[],
+            policy=policy_of(models={"chosen_by": "request", "baseline": "stable_diffusion_xl"}),
+            resolve_model_baseline=baseline_from_suffix,
+        )
+
+        assert resolved == ResolvedStyleModels(models=["Style Model"], style_chose_models=True)
 
 
 class TestTemplateFields:

@@ -20,9 +20,11 @@ from horde.classes.base.style_contract import (
     TEMPLATE_FIELD_NAME_MAX_LENGTH,
     ParameterCeilingBound,
     StyleContractVocabulary,
+    StyleModelChooser,
     StyleParameterOverride,
     StyleParameterPolicy,
     build_vocabulary,
+    check_style_models_match_baseline,
     load_parameter_policy,
     load_template_fields,
     parse_parameter_policy,
@@ -40,6 +42,21 @@ TEXT_VOCABULARY = build_vocabulary(
     },
 )
 
+
+def baseline_from_suffix(model_name: str) -> str:
+    """Return a baseline from the model's name, as a stand-in for the model reference.
+
+    Args:
+        model_name: The model to resolve.
+
+    Returns:
+        ``stable_diffusion_xl`` for a name ending in ``[SDXL]``, ``stable_diffusion_1`` otherwise.
+    """
+    if model_name.endswith("[SDXL]"):
+        return "stable_diffusion_xl"
+    return "stable_diffusion_1"
+
+
 IMAGE_VOCABULARY = build_vocabulary(
     parameter_names={"width", "height", "steps", "cfg_scale", "sampler_name", "n"},
     ceiling_bounds={
@@ -48,6 +65,8 @@ IMAGE_VOCABULARY = build_vocabulary(
         "steps": ParameterCeilingBound(minimum=1, maximum=500),
         "n": ParameterCeilingBound(minimum=1, maximum=20),
     },
+    model_baselines={"stable_diffusion_1", "stable_diffusion_xl"},
+    resolve_model_baseline=baseline_from_suffix,
 )
 
 
@@ -84,10 +103,12 @@ class TestParameterPolicyOverride:
 
     @pytest.mark.parametrize("mode", [mode.value for mode in StyleParameterOverride])
     def test_every_declared_mode_is_accepted(self, mode: str):
-        # Only 'listed' reads a list, and it requires a non-empty one.
+        # Only 'listed' and 'all_except' read a list, and each requires a non-empty one.
         raw_policy: dict[str, Any] = {"override": mode}
         if mode == StyleParameterOverride.LISTED.value:
             raw_policy["overridable"] = ["max_length"]
+        if mode == StyleParameterOverride.ALL_EXCEPT.value:
+            raw_policy["locked"] = ["temperature"]
         assert parse_policy(raw_policy).override.value == mode
 
     def test_unknown_mode_is_rejected(self):
@@ -164,6 +185,70 @@ class TestParameterPolicyOverridable:
         with pytest.raises(e.BadRequest):
             parse_policy({"override": "listed", "overridable": "max_length"})
 
+    def test_list_under_all_except_is_misplaced(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"override": "all_except", "locked": ["temperature"], "overridable": ["max_length"]})
+        assert raised.value.rc == "StylePolicyOverridableMisplaced"
+
+
+class TestParameterPolicyLocked:
+    """The list of params that a request cannot set under an ``all_except`` policy."""
+
+    def test_locked_parameters_are_kept_in_order(self):
+        policy = parse_policy({"override": "all_except", "locked": ["temperature", "top_p"]})
+        assert policy.locked == ("temperature", "top_p")
+
+    def test_repeated_parameters_are_collapsed(self):
+        policy = parse_policy({"override": "all_except", "locked": ["temperature", "temperature"]})
+        assert policy.locked == ("temperature",)
+
+    def test_an_empty_list_under_all_except_is_rejected(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"override": "all_except", "locked": []})
+        assert raised.value.rc == "BadRequest"
+        assert "'locked'" in raised.value.specific
+
+    def test_a_missing_list_under_all_except_is_rejected(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"override": "all_except"})
+        assert "'locked'" in raised.value.specific
+
+    def test_absent_list_stays_absent(self):
+        assert parse_policy({"override": "all"}).locked is None
+
+    @pytest.mark.parametrize("mode", ["none", "all", "listed"])
+    def test_list_under_another_mode_is_misplaced(self, mode: str):
+        raw_policy: dict[str, Any] = {"override": mode, "locked": ["temperature"]}
+        if mode == "listed":
+            raw_policy["overridable"] = ["max_length"]
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy(raw_policy)
+        assert raised.value.rc == "StylePolicyLockedMisplaced"
+
+    def test_list_under_an_absent_mode_is_misplaced(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"locked": ["temperature"]})
+        assert raised.value.rc == "StylePolicyLockedMisplaced"
+
+    def test_list_under_another_mode_is_misplaced_before_its_contents_are_read(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"override": "all", "locked": "not even a list"})
+        assert raised.value.rc == "StylePolicyLockedMisplaced"
+
+    def test_unknown_parameter_is_rejected(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"override": "all_except", "locked": ["max_tokens"]})
+        assert raised.value.rc == "BadRequest"
+        assert "max_tokens" in raised.value.specific
+
+    def test_a_parameter_of_the_other_style_type_is_rejected(self):
+        with pytest.raises(e.BadRequest):
+            parse_policy({"override": "all_except", "locked": ["max_length"]}, IMAGE_VOCABULARY)
+
+    def test_the_request_count_cannot_be_locked(self):
+        with pytest.raises(e.BadRequest):
+            parse_policy({"override": "all_except", "locked": ["n"]})
+
 
 class TestParameterPolicyCeilings:
     """The ceilings a policy puts on the params it caps."""
@@ -220,6 +305,7 @@ class TestParameterPolicyCeilings:
             {"override": "none", "ceilings": {"n": 4}},
             {"override": "listed", "overridable": ["max_length"], "ceilings": {"n": 4}},
             {"override": "all", "ceilings": {"n": 4}},
+            {"override": "all_except", "locked": ["max_length"], "ceilings": {"n": 4}},
         ):
             assert parse_policy(raw_policy).ceiling_for("n") == 4
 
@@ -231,7 +317,7 @@ class TestParameterPolicyCeilings:
 
 
 class TestParameterPolicyCeilingMode:
-    """A ceiling is only accepted on a param the mode hands to the request."""
+    """A ceiling is only accepted on a param that the request may set under the mode."""
 
     @pytest.mark.parametrize("parameter_name", ["max_length", "max_context_length"])
     def test_none_rejects_a_ceiling_on_anything_but_the_request_count(self, parameter_name: str):
@@ -273,6 +359,19 @@ class TestParameterPolicyCeilingMode:
         )
         assert image_policy.ceilings == {"width": 1024, "height": 1024, "steps": 30, "n": 4}
 
+    def test_all_except_accepts_a_ceiling_on_a_parameter_it_does_not_lock(self):
+        policy = parse_policy(
+            {"override": "all_except", "locked": ["temperature"], "ceilings": {"max_length": 512, "max_context_length": 4096}},
+        )
+        assert policy.ceilings == {"max_length": 512, "max_context_length": 4096}
+
+    def test_all_except_rejects_a_ceiling_on_a_locked_parameter(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"override": "all_except", "locked": ["max_length"], "ceilings": {"max_length": 512}})
+        assert raised.value.rc == "BadRequest"
+        assert "'max_length'" in raised.value.specific
+        assert "'all_except'" in raised.value.specific
+
     def test_the_mode_rule_holds_without_a_vocabulary(self):
         with pytest.raises(ValidationError):
             StyleParameterPolicy(override="none", ceilings={"max_length": 512})
@@ -295,6 +394,105 @@ class TestParameterPolicyApplication:
         policy = parse_policy({"override": "listed", "overridable": ["max_length"]})
         assert policy.allows_client_parameter("max_length") is True
         assert policy.allows_client_parameter("max_context_length") is False
+
+    def test_all_except_lets_everything_but_the_locked_parameters_and_the_request_count_through(self):
+        policy = parse_policy({"override": "all_except", "locked": ["temperature"]})
+        assert policy.allows_client_parameter("max_length") is True
+        assert policy.allows_client_parameter("top_p") is True
+        assert policy.allows_client_parameter("temperature") is False
+        assert policy.allows_client_parameter("n") is False
+
+
+class TestModelPolicy:
+    """The ``models`` block, which sets whether a request may choose models."""
+
+    def test_an_absent_block_keeps_the_style_models(self):
+        policy = parse_policy({"override": "all"})
+        assert policy.models is None
+        assert policy.model_policy.chosen_by is StyleModelChooser.STYLE
+        assert policy.model_policy.enforced_baseline is None
+
+    def test_an_empty_block_has_every_default(self):
+        model_policy = parse_policy({"models": {}}).model_policy
+        assert model_policy.chosen_by is StyleModelChooser.STYLE
+        assert model_policy.baseline is None
+        assert model_policy.enforce_baseline is None
+
+    def test_the_block_is_independent_of_the_override_mode(self):
+        policy = parse_policy({"override": "none", "models": {"chosen_by": "request"}})
+        assert policy.model_policy.chosen_by is StyleModelChooser.REQUEST
+
+    def test_an_unknown_chooser_is_rejected(self):
+        with pytest.raises(e.BadRequest):
+            parse_policy({"models": {"chosen_by": "sometimes"}})
+
+    def test_an_unknown_key_is_rejected(self):
+        with pytest.raises(e.BadRequest):
+            parse_policy({"models": {"chosen_by": "request", "allowed": ["Model"]}})
+
+    def test_a_non_object_block_is_rejected(self):
+        with pytest.raises(e.BadRequest):
+            parse_policy({"models": ["overridable"]})
+
+    def test_a_declared_baseline_is_enforced_by_default(self):
+        model_policy = parse_policy({"models": {"baseline": "stable_diffusion_xl"}}, IMAGE_VOCABULARY).model_policy
+        assert model_policy.enforce_baseline is True
+        assert model_policy.enforced_baseline == "stable_diffusion_xl"
+
+    def test_enforce_baseline_set_to_false_does_not_enforce_the_baseline(self):
+        model_policy = parse_policy(
+            {"models": {"baseline": "stable_diffusion_xl", "enforce_baseline": False}},
+            IMAGE_VOCABULARY,
+        ).model_policy
+        assert model_policy.baseline == "stable_diffusion_xl"
+        assert model_policy.enforced_baseline is None
+
+    def test_a_baseline_on_a_text_style_is_rejected(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}}, TEXT_VOCABULARY)
+        assert "cannot restrict its models to a baseline" in raised.value.specific
+
+    def test_an_unknown_baseline_is_rejected(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"models": {"baseline": "stable_diffusion_9"}}, IMAGE_VOCABULARY)
+        assert "'stable_diffusion_9'" in raised.value.specific
+
+    def test_enforce_baseline_without_a_baseline_is_rejected(self):
+        with pytest.raises(e.BadRequest) as raised:
+            parse_policy({"models": {"chosen_by": "request", "enforce_baseline": True}}, IMAGE_VOCABULARY)
+        assert "'enforce_baseline'" in raised.value.specific
+
+
+class TestStyleModelsMatchBaseline:
+    """A style's models must have the baseline declared by its policy."""
+
+    def test_models_with_the_declared_baseline_are_accepted(self):
+        policy = parse_policy({"models": {"baseline": "stable_diffusion_xl"}}, IMAGE_VOCABULARY)
+        check_style_models_match_baseline(policy, style_models=["Style Model [SDXL]"], vocabulary=IMAGE_VOCABULARY)
+
+    def test_a_model_with_another_baseline_is_rejected(self):
+        policy = parse_policy({"models": {"baseline": "stable_diffusion_xl"}}, IMAGE_VOCABULARY)
+        with pytest.raises(e.BadRequest) as raised:
+            check_style_models_match_baseline(
+                policy,
+                style_models=["Style Model [SDXL]", "Style Model"],
+                vocabulary=IMAGE_VOCABULARY,
+            )
+        assert "Style Model " in raised.value.specific
+        assert "stable_diffusion_xl" in raised.value.specific
+
+    def test_a_model_with_another_baseline_is_rejected_when_the_baseline_is_not_enforced(self):
+        policy = parse_policy(
+            {"models": {"baseline": "stable_diffusion_xl", "enforce_baseline": False}},
+            IMAGE_VOCABULARY,
+        )
+        with pytest.raises(e.BadRequest):
+            check_style_models_match_baseline(policy, style_models=["Style Model"], vocabulary=IMAGE_VOCABULARY)
+
+    def test_a_policy_without_a_baseline_accepts_any_model(self):
+        policy = parse_policy({"models": {"chosen_by": "request"}}, IMAGE_VOCABULARY)
+        check_style_models_match_baseline(policy, style_models=["Style Model"], vocabulary=IMAGE_VOCABULARY)
+        check_style_models_match_baseline(None, style_models=["Style Model"], vocabulary=IMAGE_VOCABULARY)
 
 
 class TestTemplateFields:
@@ -391,6 +589,41 @@ class TestRoundTrip:
         )
         stored = serialize_parameter_policy(policy)
         assert load_parameter_policy(stored, vocabulary=TEXT_VOCABULARY, style_name="round trip") == policy
+
+    @pytest.mark.parametrize(
+        "stored_policy",
+        [
+            {"override": "none"},
+            {"override": "none", "ceilings": {"n": 2}},
+            {"override": "listed", "overridable": ["max_length"]},
+            {"override": "listed", "overridable": ["max_length"], "ceilings": {"max_length": 512}},
+            {"override": "all"},
+            {"override": "all", "ceilings": {"max_length": 512}},
+        ],
+        ids=["none", "none_with_ceilings", "listed", "listed_with_ceilings", "all", "all_with_ceilings"],
+    )
+    def test_a_stored_policy_without_a_models_block_or_locked_list_is_stored_again_unchanged(
+        self,
+        stored_policy: dict[str, Any],
+    ) -> None:
+        policy = load_parameter_policy(stored_policy, vocabulary=TEXT_VOCABULARY, style_name="stored before")
+
+        assert policy is not None
+        assert serialize_parameter_policy(policy) == stored_policy
+        assert policy.model_policy.chosen_by is StyleModelChooser.STYLE
+
+    def test_a_models_block_is_stored_with_the_keys_a_client_sends(self):
+        policy = parse_policy(
+            {"override": "all_except", "locked": ["sampler_name"], "models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}},
+            IMAGE_VOCABULARY,
+        )
+        stored = serialize_parameter_policy(policy)
+        assert stored == {
+            "override": "all_except",
+            "locked": ["sampler_name"],
+            "models": {"chosen_by": "request", "baseline": "stable_diffusion_xl", "enforce_baseline": True},
+        }
+        assert load_parameter_policy(stored, vocabulary=IMAGE_VOCABULARY, style_name="round trip") == policy
 
     def test_an_image_policy_reads_back_unchanged(self):
         policy = parse_policy({"override": "all", "ceilings": {"width": 1024, "height": 1024}}, IMAGE_VOCABULARY)

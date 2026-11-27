@@ -58,6 +58,7 @@ One decision per record: what was chosen, what was rejected, and what it cost.
 | [Quote, hold and charge text requests from one price](0045-quote-hold-and-charge-text-requests-from-one-price.md) | accepted | 2026-11-26 |
 | [Route text requests without a model to commodity workers](0046-route-text-requests-without-a-model-to-commodity-workers.md) | accepted | 2026-11-26 |
 | [List every registered worker in pages with a keyset cursor](0047-paginate-the-worker-list-with-a-keyset-cursor.md) | proposed | 2026-11-27 |
+| [Let a request choose models under a style](0048-let-a-request-choose-models-under-a-style.md) | accepted | 2026-12-18 |
 
 ## Relationships
 
@@ -111,6 +112,7 @@ flowchart TD
     r0045["0045: Quote, hold and charge text requests…"]
     r0046["0046: Route text requests without a model t…"]
     r0047["0047: List every registered worker in pages…"]
+    r0048["0048: Let a request choose models under a s…"]
     r0001 --> r0003
     r0001 --> r0004
     r0001 --> r0005
@@ -189,4 +191,7 @@ flowchart TD
     r0045 --> r0043
     r0045 --> r0046
     r0046 --> r0045
+    r0048 --> r0017
+    r0048 --> r0044
+    r0048 --> r0046
 ```

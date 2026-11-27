@@ -18,7 +18,8 @@ Topics: [generation](../topics.md#generation), [requests](../topics.md#requests)
 <!-- END GENERATED: topics -->
 
 A style supplies the prompt template, parameters and model list for a request. Optional `parameter_policy`
-and `template_fields` declarations control parameter overrides and additional prompt placeholders.
+and `template_fields` declarations control parameter overrides, model choice and additional prompt
+placeholders.
 Text requests can use `context_fit` to size context for the rendered prompt. A dry run returns the
 resolved request for either generation type.
 
@@ -30,7 +31,8 @@ frontend](../how-to/add_styles_to_a_frontend.md) for client integration.
 
 Set a generate request's `style` field to the UUID or name of a style or collection. Applying a style:
 
-- replaces the request's models with the style's;
+- replaces the request's models with the style's, unless the style's policy lets the request choose
+  models (see [`models`](#models));
 - fills the style's prompt template, which must contain `{p}` for the request's prompt, and for an
   image style `{np}` for its negative prompt;
 - merges the request's params into the style's under the style's `parameter_policy`;
@@ -134,15 +136,17 @@ why the pattern is protected, instead of replacing the text rule with the image 
 
 ## `parameter_policy`
 
-A policy is a JSON object on the style with three optional keys.
+A policy is a JSON object on the style with five optional keys.
 
 | Key | Meaning |
 | --- | --- |
-| `override` | `none`, `listed` or `all`. Defaults to `none`. |
+| `override` | `none`, `listed`, `all` or `all_except`. Defaults to `none`. |
 | `overridable` | The params a request may set. Read only under `listed`. |
+| `locked` | The params that a request cannot set. Read only under `all_except`. |
 | `ceilings` | The largest value a request may set, per param. |
+| `models` | Whether a request may choose models. See [`models`](#models). |
 
-The three modes:
+The four modes:
 
 - `none`: the style's params are used, and the request's params body is ignored without an error. A
   style without a policy behaves the same way.
@@ -150,26 +154,31 @@ The three modes:
   the request is ignored without an error, as under `none`. Clients commonly send every param that has
   a default, so refusing unlisted ones would refuse nearly every request.
 - `all`: every param may come from the request, except `n`, which comes from it regardless.
+- `all_except`: every param may come from the request except the ones listed in `locked`. A locked
+  param set by the request is ignored without an error, for the same reason as under `listed`.
 
-`overridable` may list any param of the style type's params model except `n`. The published contract
-lists them as `overridable_parameters`. A text style may cap `max_length`, `max_context_length` and
-`n`. An image style may cap `width`, `height`, `steps` and `n`. Each ceiling must lie within the bounds
-of the param it caps, published as `ceiling_parameters`.
+`overridable` and `locked` may list any param of the style type's params model except `n`. The
+published contract lists them as `overridable_parameters` and `lockable_parameters`. A text style may
+cap `max_length`, `max_context_length` and `n`. An image style may cap `width`, `height`, `steps` and
+`n`. Each ceiling must lie within the bounds of the param it caps, published as `ceiling_parameters`.
 
 Rejections at declaration time, all 400 with the return code shown:
 
 | Declaration | Return code |
 | --- | --- |
-| `overridable` sent under `none` or `all` | `StylePolicyOverridableMisplaced` |
+| `overridable` sent under `none`, `all` or `all_except` | `StylePolicyOverridableMisplaced` |
+| `locked` sent under `none`, `listed` or `all` | `StylePolicyLockedMisplaced` |
 | `listed` without a list, or with an empty one | `BadRequest` |
+| `all_except` without a list, or with an empty one | `BadRequest` |
 | An entry that is not in the params model, or `n` | `BadRequest` |
 | A ceiling on a param that this style type cannot cap | `BadRequest` |
 | A ceiling on a param that the mode does not let the request set | `BadRequest` |
 | A ceiling outside the bounds of the param it caps | `BadRequest` |
+| A `models` block that breaks a rule under [`models`](#models) | `BadRequest` |
 | An unknown key, an unknown mode, or a malformed value | `BadRequest` |
 
-Repeated entries in `overridable` are collapsed and the given order is kept. An explicit `null` counts
-as absence, so it is accepted under any mode.
+Repeated entries in `overridable` and `locked` are collapsed and the given order is kept. An explicit
+`null` counts as absence, so it is accepted under any mode.
 
 ### Ceilings
 
@@ -179,6 +188,7 @@ an override. `n` always comes from the request and can be capped in every mode.
 | Mode | Accepted ceilings |
 | --- | --- |
 | `all` | Any parameter supported for ceilings by the style type |
+| `all_except` | Any parameter supported for ceilings by the style type that is not in `locked` |
 | `listed` | `n` and supported parameters listed in `overridable` |
 | `none` | `n` only |
 
@@ -186,6 +196,54 @@ Other ceilings are rejected when the style is written, with the parameter and mo
 A value above a ceiling is rejected with `StyleParameterAboveCeiling` and is not trimmed, because
 trimming would change what the request costs without reporting it. A value exactly at the ceiling is
 accepted, and the style's params are never checked against a ceiling.
+
+### `models`
+
+The `models` block sets whether a request may replace the style's models. It is independent of
+`override`, so a style can fix every param and still let the request choose its models, or the
+reverse. The style's stored models are used when the request does not choose any.
+
+An image request that leaves out `models` counts as choosing the default model `stable_diffusion`,
+because the request parser fills in that default. To use the style's models under `chosen_by: request`,
+an image request sends an empty `models` list. A text request does not have a default model, so
+leaving out `models` has the same effect as an empty list.
+
+| Key | Meaning |
+| --- | --- |
+| `chosen_by` | `style` or `request`. Defaults to `style`. |
+| `baseline` | Image styles only. The baseline required of every model chosen by the request. |
+| `enforce_baseline` | `true` or `false`. Defaults to `true` when `baseline` is set. |
+
+- `chosen_by: style`: the request's models are ignored without an error and the style's are used. A
+  policy without a `models` block, and a style without a policy, behave the same way.
+- `chosen_by: request`: the request's models replace the style's when the request sends any. With an
+  empty `models` list the style's models are used. The request's models are held to the normal
+  request model limits. The limit of 5 models on a style does not apply to them.
+- `baseline` with `enforce_baseline: true`: every model chosen by the request must resolve to that
+  baseline in the image model reference. Otherwise the request is refused with `StyleModelNotAllowed`.
+- `baseline` with `enforce_baseline: false`: the baseline is stored and served, but a request may
+  choose models with another baseline.
+
+The baseline is checked at request time only against models chosen by the request. The style's models
+are checked when the style is written. A create or `PATCH` that would leave the style with a model
+outside its declared `baseline` is refused with `BadRequest`, whether or not the baseline is enforced. This covers
+a `PATCH` that changes only the models as well as one that changes only the policy. Without this
+check, a request that does not choose models would run on models with another baseline.
+
+The accepted baselines are published as `model_policy.baselines` for image styles. `infer` is not one
+of them, because it is a placeholder for an inferred baseline. Text models do not
+have baselines, so the text contract publishes `null` there.
+
+Rejections at declaration time, all 400 with the return code `BadRequest`:
+
+- `baseline` on a text style;
+- a `baseline` that is not one of the published baselines;
+- `enforce_baseline` without `baseline`, or with a value that is not a boolean;
+- an unknown key in the block, or a `chosen_by` value other than `style` and `request`;
+- a stored model of the style that does not have the declared `baseline`.
+
+A stored policy with a `baseline` always includes `enforce_baseline`, so a style read back shows
+`"enforce_baseline": true` even when it was created without the key.
 
 ### Rejections at request time
 
@@ -196,6 +254,7 @@ change after it was written. The request is then refused with a 400.
 | Request | Return code |
 | --- | --- |
 | A value above the style's ceiling for that param | `StyleParameterAboveCeiling` |
+| A model chosen by the request without the baseline that the style requires | `StyleModelNotAllowed` |
 | The style's stored `parameter_policy` or `template_fields` fails validation | `StyleDeclarationInvalid` |
 
 An image style that does not set `width` or `height` takes each missing one from the request. That
@@ -379,8 +438,11 @@ The body has three keys: `schema_version`, and one section each for `text` and `
 | `declared_fields_are_placeholders` | Whether a placeholder declared in `template_fields` is filled from the request's `template_fields` object. True for both types. |
 | `protected_patterns` | Template text that formatting leaves exactly as written, each an object with `pattern` (a regular expression) and `description`. Empty for a type without protected patterns. |
 | `brace_handling` | A short statement of what the braces in this type's prompt template mean. |
+| `override_modes` | Every value that `override` may take: `none`, `listed`, `all` and `all_except`. |
 | `overridable_parameters` | Every param a policy of this type may put in `overridable`, sorted. Anything outside this list is refused at declaration time. |
+| `lockable_parameters` | Every param accepted in `locked` by a policy of this type, sorted. The same list as `overridable_parameters`. |
 | `ceiling_parameters` | The params that a policy of this type may cap, each an object with `minimum` and `maximum` giving the allowed range for that ceiling. A null bound means that the param does not have that bound. |
+| `model_policy` | The values accepted in the [`models`](#models) block: `chosen_by_values` and `baselines`, each a list of the accepted values. `baselines` is null for text, since text models do not have baselines. |
 | `context_fit_modes` | How a request of this type may be sized against its prompt. Null for image, since image requests cannot be sized. |
 | `style_create_rate_limits` | Every limit on creating a style of this type, as listed under [Write rate limits](#write-rate-limits). |
 | `style_modify_rate_limits` | Every limit on patching or deleting a style of this type, as listed under [Write rate limits](#write-rate-limits). |
@@ -391,7 +453,7 @@ The `text` section as served:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "text": {
     "placeholders": [
       "p"
@@ -404,7 +466,19 @@ The `text` section as served:
       }
     ],
     "brace_handling": "A doubled brace is one literal brace, '{p}' and the placeholders this style declares are filled in, and a placeholder nothing fills becomes the empty string. A placeholder is a bare name, and one with a format spec, a conversion, attribute or index access, or no name is refused. The protected patterns below are the exception and are left exactly as written.",
+    "override_modes": [
+      "none",
+      "listed",
+      "all",
+      "all_except"
+    ],
     "overridable_parameters": [
+      "dynatemp_exponent", "dynatemp_range", "frmtadsnsp", "frmtrmblln", "frmtrmspch",
+      "frmttriminc", "max_context_length", "max_length", "min_p", "rep_pen", "rep_pen_range",
+      "rep_pen_slope", "sampler_order", "singleline", "smoothing_factor", "stop_sequence",
+      "temperature", "tfs", "top_a", "top_k", "top_p", "typical", "use_default_badwordsids"
+    ],
+    "lockable_parameters": [
       "dynatemp_exponent", "dynatemp_range", "frmtadsnsp", "frmtrmblln", "frmtrmspch",
       "frmttriminc", "max_context_length", "max_length", "min_p", "rep_pen", "rep_pen_range",
       "rep_pen_slope", "sampler_order", "singleline", "smoothing_factor", "stop_sequence",
@@ -414,6 +488,13 @@ The `text` section as served:
       "max_context_length": { "minimum": 80, "maximum": 1048576 },
       "max_length": { "minimum": 16, "maximum": 16384 },
       "n": { "minimum": 1, "maximum": 20 }
+    },
+    "model_policy": {
+      "chosen_by_values": [
+        "style",
+        "request"
+      ],
+      "baselines": null
     },
     "context_fit_modes": [
       "ignore",
@@ -435,8 +516,9 @@ The `text` section as served:
 The `image` section has the same keys with different values: `placeholders` is `["p", "np"]`,
 `protected_patterns` is empty, `brace_handling` states that every brace is literal except the filled
 placeholders, `context_fit_modes` is null, `ceiling_parameters` covers `width` and `height` (64 to
-3072), `steps` (1 to 500) and `n` (1 to 20), and `overridable_parameters` is the 34 params of the
-image payload model, from `cfg_scale` through `workflow`.
+3072), `steps` (1 to 500) and `n` (1 to 20), and `overridable_parameters` and `lockable_parameters`
+are the 34 params of the image payload model, from `cfg_scale` through `workflow`. Its `model_policy`
+lists every known image baseline except `infer` in `baselines`.
 
 ### Client version handling
 
@@ -448,9 +530,12 @@ receives should fall back to its defaults rather than apply the document.
 
 - A style does not keep the order of its models. `Style.parse_models` returns a `set` after trimming
   the list to five, and `set_models` writes the rows from that set. The order given when the style is
-  created is therefore not the order returned by `get_model_names`. A request that uses the style has
-  its model list replaced by that unordered list. Text pricing is based on whichever model is first,
-  so the quote for a multi-model text style depends on an order that was not chosen by the author.
+  created is therefore not the order returned by `get_model_names`. A request that runs on the style's
+  models has its model list replaced by that unordered list. Text pricing is based on whichever model
+  is first, so the quote for a multi-model text style depends on an order that was not chosen by the
+  author.
+- A stored policy with `locked`, `all_except` or a `models` block does not validate under code that
+  predates them, so such a style is refused with `StyleDeclarationInvalid` by an older deployment.
 - The token estimate does not use a tokenizer. `ceil(len(prompt) / 3)` is a conservative character
   count, so `reject` can refuse a prompt that would fit by a real tokenizer's count, and `grow` can buy
   context that a request does not need. Per-model tokenization would make the estimate exact.
@@ -482,6 +567,19 @@ shared key's per-job limit check only when the key in use is the style's key.
 
 `n` is listed in `NON_OVERRIDABLE_PARAMETER_NAMES`, which keeps it out of every policy.
 
+`GenerateTemplate.apply_style_contract` sets the request's models through `resolve_style_models`, after
+loading the stored policy and before merging the params. It records the outcome in
+`GenerateTemplate.style_chose_models`: true when the request runs on the style's models, false when it
+runs on its own models or does not use a style. The value is also true for a style without models, and the
+image request then falls back to the default model. The baseline of a model chosen by the request comes
+from `resolve_image_model_baseline`, which reads `model_reference.get_model_baseline`, so a model
+without a reference record resolves by its name suffix as it does elsewhere.
+
+`StyleContractArgs.parse_type_specific_args` checks the style's models against its declared baseline
+with `check_style_models_match_baseline`. On a `PATCH` that does not send `parameter_policy`, the check
+reads the stored policy. A stored policy that fails validation skips the check, because the request path
+refuses that style until its author writes a valid policy, and that write is checked.
+
 ### Surcharge crediting
 
 The surcharge is added through the `kudos_adjustment` argument that `GenerateTemplate` passes to
@@ -501,9 +599,10 @@ endpoints that accept it and the request path that applies it. A policy is valid
 params model of its style type rather than against a restated list. `text_style_contract_vocabulary`
 in `horde/apis/v2/kobold.py` and `image_style_contract_vocabulary` in `horde/apis/v2/stable.py` build
 that vocabulary next to the params model that it is built from, from `TEXT_CEILING_PARAMETER_NAMES`
-and `IMAGE_CEILING_PARAMETER_NAMES`. They reach the pydantic models through the validation context,
-so `horde/classes/base/style_contract.py` does not import the API layer. The style endpoints and the
-request path validate against the same vocabulary.
+and `IMAGE_CEILING_PARAMETER_NAMES`. The image vocabulary also holds `IMAGE_STYLE_BASELINE_NAMES` and
+`resolve_image_model_baseline`, and the text vocabulary leaves both empty. The vocabularies reach the
+pydantic models through the validation context, so `horde/classes/base/style_contract.py` does not
+import the API layer. The style endpoints and the request path validate against the same vocabulary.
 
 `validate_text_template_fields` refuses a text template field that is more than a bare name.
 `format_text_style_prompt` applies `PROTECTED_TEXT_PLACEHOLDER_PATTERN`. Placeholder value limits use
@@ -535,7 +634,7 @@ covers only the inputs of the quote: `max_length`, `n`, the sorted model list, t
 request specifies a style and whether matched targeting applies. The hash is computed twice, at the cache lookup before
 validation and at the store after it, so its keys use only the values sent in the request. The `styled` key comes from
 the `style` argument, since the surcharge flag is only set during validation. The text and image overrides take the
-model list from the request arguments, since applying a style replaces the resolved models.
+model list from the request arguments, since applying a style can replace the resolved models.
 
 `GenerateTemplate.dry_run_quote_unknown` bypasses that cache whenever the request specifies a style or supplies template
 fields, since the quote and the resolved body then depend on the prompt and on the outcome of resolution.
@@ -591,7 +690,7 @@ changes its inputs. The counter still counts it.
 
 | Metric | Unit | Labels |
 | --- | --- | --- |
-| `horde.style.applications` | 1 | `horde.gentype`, `horde.style.source` (`style` or `collection`), `horde.style.policy` (`none`, `listed`, `all` or `undeclared`), `horde.style.template_fields` (`declared` or `none`), `horde.style.surcharged`, `horde.dry_run` |
+| `horde.style.applications` | 1 | `horde.gentype`, `horde.style.source` (`style` or `collection`), `horde.style.policy` (`none`, `listed`, `all`, `all_except` or `undeclared`), `horde.style.template_fields` (`declared` or `none`), `horde.style.surcharged`, `horde.dry_run` |
 | `horde.style.author_credits` | kudos | `horde.style.type` |
 | `horde.style.forgiven_surcharges` | kudos | `horde.style.type`. Counts the part of a surcharge that was forgiven by the minimum-balance floor and not credited |
 | `horde.text.context_fit` | 1 | `horde.context_fit.mode`, `horde.context_fit.outcome` (`fits`, `sent_overlong`, `grown`, `refused`) |
@@ -609,9 +708,12 @@ The span that validates a styled generate request includes `horde.style.id`, `ho
 
 | Concept | File | Symbol |
 | --- | --- | --- |
-| Policy and placeholder declarations | `horde/classes/base/style_contract.py` | `StyleParameterPolicy`, `StyleTemplateFields` |
+| Policy and placeholder declarations | `horde/classes/base/style_contract.py` | `StyleParameterPolicy`, `StyleModelPolicy`, `StyleTemplateFields` |
 | Declaration validation and storage | `horde/classes/base/style_contract.py` | `parse_parameter_policy`, `parse_template_fields`, `serialize_parameter_policy`, `load_parameter_policy`, `load_template_fields` |
+| A style's models against its declared baseline | `horde/classes/base/style_contract.py`, `horde/apis/v2/styles.py` | `check_style_models_match_baseline`, `StyleContractArgs.parse_type_specific_args` |
 | Param merge and ceilings | `horde/classes/base/style_application.py` | `merge_client_parameters` |
+| Model choice and the baseline check on the request's models | `horde/classes/base/style_application.py`, `horde/apis/v2/base.py` | `resolve_style_models`, `GenerateTemplate.style_chose_models` |
+| Image baselines and their resolver | `horde/apis/v2/stable.py` | `IMAGE_STYLE_BASELINE_NAMES`, `resolve_image_model_baseline` |
 | Placeholder resolution | `horde/classes/base/style_application.py` | `resolve_template_field_values` |
 | Text template formatting and the protected pattern | `horde/classes/base/style_application.py` | `format_text_style_prompt`, `PROTECTED_TEXT_PLACEHOLDER_PATTERN` |
 | The published contract | `horde/style_contract_document.py` | `compile_style_contract`, `published_style_contract`, `SCHEMA_VERSION` |
@@ -647,7 +749,9 @@ The span that validates a styled generate request includes `horde.style.id`, `ho
 
 | Contract | Test |
 | --- | --- |
-| Override modes, `overridable` placement and ceiling bounds | `tests/unit/test_style_contract.py`, `TestParameterPolicyOverride`, `TestParameterPolicyOverridable`, `TestParameterPolicyCeilings` |
+| Override modes, `overridable` and `locked` placement and ceiling bounds | `tests/unit/test_style_contract.py`, `TestParameterPolicyOverride`, `TestParameterPolicyOverridable`, `TestParameterPolicyLocked`, `TestParameterPolicyCeilings` |
+| The `models` block and a style's models against its baseline | `tests/unit/test_style_contract.py`, `TestModelPolicy`, `TestStyleModelsMatchBaseline`; `tests/integration/test_image_styles.py`, `TestImageStyleContractRejections`, `TestImageStyleModelPolicyStorage`; `tests/integration/test_text_styles.py`, `TestTextStyleContractRejections` |
+| Which models a styled request runs on, and the baseline check on the request's models | `tests/unit/test_style_application.py`, `TestStyleModelResolution`; `tests/integration/test_image_style_application.py`, `TestImageStyleModelPolicy`; `tests/integration/test_text_style_application.py`, `TestTextStyleModelPolicy` |
 | A ceiling only on a param that the mode lets the request set | `tests/unit/test_style_contract.py`, `TestParameterPolicyCeilingMode` |
 | Which params each mode accepts from the request | `tests/unit/test_style_contract.py`, `TestParameterPolicyApplication` |
 | Placeholder names, descriptions, limit and uniqueness | `tests/unit/test_style_contract.py`, `TestTemplateFields` |

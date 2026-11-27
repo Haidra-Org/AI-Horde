@@ -61,6 +61,7 @@ from horde.classes.base.news import News
 from horde.classes.base.style import Style, StyleCollection
 from horde.classes.base.style_application import (
     merge_client_parameters,
+    resolve_style_models,
     resolve_template_field_values,
     template_fields_fit,
 )
@@ -328,6 +329,8 @@ class GenerateTemplate(Resource):
     same gentype."""
     submitted_prompt: str | None = None
     proxied_request = False
+    style_chose_models: bool = False
+    """True when a style supplied the request's models, False when the request did or no style is used."""
 
     def post(self):
         t0 = time.monotonic()
@@ -361,6 +364,7 @@ class GenerateTemplate(Resource):
         self.warnings = set()
         self.style_kudos = False
         self.style_parameter_policy = None
+        self.style_chose_models = False
         # validate() sets these again once the style has been applied. A dry run answered from the
         # kudos cache never reaches it, and reports the request as it arrived.
         self.prompt = self.args.prompt
@@ -1298,11 +1302,12 @@ class GenerateTemplate(Resource):
         raise NotImplementedError("A gentype applying a style's parameter policy has to supply its vocabulary.")
 
     def apply_style_contract(self, style):
-        """Merge the request's params into a style's and check the template fields it supplied.
+        """Merge the request's params and models into a style's and check the template fields it supplied.
 
-        Writes the merged params back to ``self.params`` and keeps the style's parameter policy on
-        ``self.style_parameter_policy``, which a gentype uses to tell a style that declares one from a
-        style that does not.
+        Writes the merged params back to ``self.params`` and the request's resulting models to
+        ``self.models``, and records in ``self.style_chose_models`` whether those models are the
+        style's. Keeps the style's parameter policy on ``self.style_parameter_policy``, which a gentype
+        uses to tell a style that declares one from a style that does not.
 
         Args:
             style: The style being applied.
@@ -1313,14 +1318,23 @@ class GenerateTemplate(Resource):
 
         Raises:
             horde.exceptions.BadRequest: If the style's stored declarations no longer pass validation,
-                the request set a param above a ceiling, or supplied a template field the style does
-                not declare.
+                the request chose a model the style does not allow, set a param above a ceiling, or
+                supplied a template field the style does not declare.
         """
+        vocabulary = self.style_contract_vocabulary()
         self.style_parameter_policy = load_parameter_policy(
             style.parameter_policy,
-            vocabulary=self.style_contract_vocabulary(),
+            vocabulary=vocabulary,
             style_name=style.name,
         )
+        resolved_models = resolve_style_models(
+            style_models=style.get_model_names(),
+            client_models=self.args.models or [],
+            policy=self.style_parameter_policy,
+            resolve_model_baseline=vocabulary.resolve_model_baseline,
+        )
+        self.models = resolved_models.models
+        self.style_chose_models = resolved_models.style_chose_models
         resolved_template_fields = resolve_template_field_values(
             declared_fields=load_template_fields(style.template_fields, style_name=style.name),
             supplied_fields=self.get_supplied_template_fields(),

@@ -13,6 +13,9 @@ from horde.apis.v2.base import api, models, parsers
 from horde.classes.base.style import Style, StyleCollection
 from horde.classes.base.style_contract import (
     StyleContractVocabulary,
+    StyleParameterPolicy,
+    check_style_models_match_baseline,
+    load_parameter_policy,
     parse_parameter_policy,
     parse_template_fields,
     serialize_parameter_policy,
@@ -187,6 +190,9 @@ class StyleContractArgs:
         requests of that style type accept.
     """
 
+    existing_style: Style | None = None
+    """The style being patched. None on a resource that creates styles."""
+
     def style_contract_vocabulary(self) -> StyleContractVocabulary:
         """Return what this style type lets a policy talk about.
 
@@ -202,21 +208,57 @@ class StyleContractArgs:
         """Validate this request's policy and template field declarations onto the resource.
 
         Sets ``parameter_policy`` and ``template_fields`` to the JSON to store, or to None when the
-        request declares neither and an existing style's declarations are to be left alone.
+        request declares neither and an existing style's declarations are to be left alone. Also
+        checks the style's models against the baseline declared by its policy, because a write can
+        change either one without the other. ``self.models`` must hold the style's models as they are
+        after this write.
 
         Raises:
-            horde.exceptions.BadRequest: If either declaration is malformed or out of bounds.
+            horde.exceptions.BadRequest: If either declaration is malformed or out of bounds, or a model
+                of the style does not have the baseline declared by its policy.
         """
         self.parameter_policy = None
         self.template_fields = None
+        vocabulary = self.style_contract_vocabulary()
 
+        written_policy = None
         if self.args.parameter_policy is not None:
-            self.parameter_policy = serialize_parameter_policy(
-                parse_parameter_policy(self.args.parameter_policy, vocabulary=self.style_contract_vocabulary()),
-            )
+            written_policy = parse_parameter_policy(self.args.parameter_policy, vocabulary=vocabulary)
+            self.parameter_policy = serialize_parameter_policy(written_policy)
+
+        check_style_models_match_baseline(
+            written_policy if written_policy is not None else self.stored_parameter_policy(vocabulary),
+            style_models=self.models,
+            vocabulary=vocabulary,
+        )
 
         if self.args.template_fields is not None:
             self.template_fields = serialize_template_fields(parse_template_fields(self.args.template_fields))
+
+    def stored_parameter_policy(self, vocabulary: StyleContractVocabulary) -> StyleParameterPolicy | None:
+        """Return the policy already stored on the style being patched.
+
+        Args:
+            vocabulary: The vocabulary of this style type.
+
+        Returns:
+            The stored policy. None when the request creates a style, when the style does not declare a
+            policy, or when the stored policy does not pass validation.
+        """
+        existing_style = self.existing_style
+        if existing_style is None:
+            return None
+
+        try:
+            return load_parameter_policy(
+                existing_style.parameter_policy,
+                vocabulary=vocabulary,
+                style_name=existing_style.name,
+            )
+        except e.BadRequest:
+            # load_parameter_policy logs the invalid policy. The request path refuses the style until its
+            # author writes a valid policy, and the models are checked again on that write.
+            return None
 
     def apply_type_specific_args(self, style: Style) -> bool:
         """Write the declarations this request carried onto a style.

@@ -4,9 +4,10 @@
 """Publishes what a style may declare and how its prompt template is filled in.
 
 A client that wants to offer style authoring, or to send a request under someone else's style, needs
-the same vocabulary the validators use: which params a policy may hand over, which it may cap and
-between what bounds, which placeholders the horde fills in, and what happens to the braces around
-them. All of that is decided in code the client cannot import, so this module renders it.
+the same vocabulary the validators use: which override modes a policy may declare, which params a
+request may set or the policy may lock, which params it may cap and between what bounds, whether and how it may let a request
+choose models, which placeholders the horde fills in, and what happens to the braces around them.
+All of that is decided in code the client cannot import, so this module renders it.
 
 The projection is built from the per-type
 [`StyleContractVocabulary`][horde.classes.base.style_contract.StyleContractVocabulary] the style
@@ -27,16 +28,19 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from horde.classes.base.style_application import PROTECTED_TEXT_PLACEHOLDER_PATTERN
-from horde.classes.base.style_contract import StyleContractVocabulary
+from horde.classes.base.style_contract import StyleContractVocabulary, StyleModelChooser, StyleParameterOverride
 from horde.classes.kobold.request_fit import ContextFit
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 """The version of the published contract.
 
 Raised whenever what is published changes meaning: a key added, removed or renamed, a rule stated
 differently, or a rule the horde enforces differently than before. A client pins this and re-reads the
 contract when it moves.
 """
+
+OVERRIDE_MODES = tuple(mode.value for mode in StyleParameterOverride)
+"""The override modes accepted in a policy of either type."""
 
 TEXT_PLACEHOLDERS = ("p",)
 """The placeholders the horde fills in a text style's prompt: the request's own prompt."""
@@ -85,6 +89,18 @@ class PublishedParameterCeiling(BaseModel):
     """The highest value a ceiling on this param may take, or null when the param has no upper bound."""
 
 
+class PublishedModelPolicy(BaseModel):
+    """Represents the values accepted in the ``models`` block of one style type's policy."""
+
+    model_config = ConfigDict(frozen=True)
+
+    chosen_by_values: tuple[str, ...]
+    """Every accepted value of ``models.chosen_by``."""
+
+    baselines: tuple[str, ...] | None
+    """Every accepted value of ``models.baseline``, or null for a type whose models do not have a baseline."""
+
+
 class PublishedStyleTypeContract(BaseModel):
     """Represents what one style type lets a style declare and how its prompt template is filled in."""
 
@@ -102,11 +118,20 @@ class PublishedStyleTypeContract(BaseModel):
     brace_handling: str
     """What the braces in this type's prompt template mean."""
 
+    override_modes: tuple[str, ...]
+    """Every accepted value of ``override``."""
+
     overridable_parameters: tuple[str, ...]
     """Every param a policy of this type may put in ``overridable``."""
 
+    lockable_parameters: tuple[str, ...]
+    """Every param accepted in ``locked`` by a policy of this type."""
+
     ceiling_parameters: dict[str, PublishedParameterCeiling]
     """The params a policy of this type may cap, each with the range its ceiling may take."""
+
+    model_policy: PublishedModelPolicy
+    """The values accepted in the ``models`` block of a policy of this type."""
 
     context_fit_modes: tuple[str, ...] | None
     """How a request of this type may be sized against its prompt, or null for a type that cannot be."""
@@ -148,6 +173,21 @@ def _serialize_ceilings(vocabulary: StyleContractVocabulary) -> dict[str, Publis
     }
 
 
+def _serialize_model_policy(vocabulary: StyleContractVocabulary) -> PublishedModelPolicy:
+    """Return the values accepted in the ``models`` block of one style type's policy.
+
+    Args:
+        vocabulary: The style type's vocabulary.
+
+    Returns:
+        The accepted values, with null baselines for a type whose models do not have a baseline.
+    """
+    return PublishedModelPolicy(
+        chosen_by_values=tuple(chooser.value for chooser in StyleModelChooser),
+        baselines=tuple(sorted(vocabulary.model_baselines)) if vocabulary.model_baselines else None,
+    )
+
+
 def compile_style_contract() -> StyleContractDocument:
     """Return the contract the style contract endpoint serves.
 
@@ -182,8 +222,11 @@ def compile_style_contract() -> StyleContractDocument:
                 ),
             ),
             brace_handling=TEXT_BRACE_HANDLING,
+            override_modes=OVERRIDE_MODES,
             overridable_parameters=tuple(sorted(text_vocabulary.overridable_parameter_names)),
+            lockable_parameters=tuple(sorted(text_vocabulary.overridable_parameter_names)),
             ceiling_parameters=_serialize_ceilings(text_vocabulary),
+            model_policy=_serialize_model_policy(text_vocabulary),
             context_fit_modes=tuple(mode.value for mode in ContextFit),
             style_create_rate_limits=(STYLE_CREATE_WINDOW_RATE_LIMIT, lim.REQUEST_2SEC_LIMIT_PER_IP),
             style_modify_rate_limits=(lim.REQUEST_90MIN_LIMIT_PER_IP, lim.REQUEST_2SEC_LIMIT_PER_IP),
@@ -193,8 +236,11 @@ def compile_style_contract() -> StyleContractDocument:
             declared_fields_are_placeholders=True,
             protected_patterns=(),
             brace_handling=IMAGE_BRACE_HANDLING,
+            override_modes=OVERRIDE_MODES,
             overridable_parameters=tuple(sorted(image_vocabulary.overridable_parameter_names)),
+            lockable_parameters=tuple(sorted(image_vocabulary.overridable_parameter_names)),
             ceiling_parameters=_serialize_ceilings(image_vocabulary),
+            model_policy=_serialize_model_policy(image_vocabulary),
             context_fit_modes=None,
             style_create_rate_limits=(STYLE_CREATE_WINDOW_RATE_LIMIT, lim.REQUEST_2SEC_LIMIT_PER_IP),
             style_modify_rate_limits=(lim.REQUEST_90MIN_LIMIT_PER_IP, lim.REQUEST_2SEC_LIMIT_PER_IP),

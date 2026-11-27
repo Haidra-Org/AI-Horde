@@ -11,8 +11,10 @@ every value the request still controls to the ceilings that policy sets.
 checks the values a request supplies for the placeholders its style declares.
 [`format_text_style_prompt`][horde.classes.base.style_application.format_text_style_prompt] fills a
 text style's template with both.
+[`resolve_style_models`][horde.classes.base.style_application.resolve_style_models] returns the models for
+a styled request, which are either the style's or the request's.
 
-All three are pure: they take the style's declarations and the request's body and return what to build
+All four are pure: they take the style's declarations and the request's body and return what to build
 the waiting prompt from, or raise. The request path does the database reads, the image side of prompt
 formatting, and anything else the style replaces.
 """
@@ -23,20 +25,22 @@ import re
 import secrets
 import string
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from horde import exceptions as e
 from horde.classes.base.style_contract import (
     NON_OVERRIDABLE_PARAMETER_NAMES,
+    StyleModelChooser,
     StyleParameterPolicy,
     StyleTemplateField,
+    models_outside_baseline,
 )
 
 CLIENT_OWNED_PARAMETER = "n"
 """How many generations were asked for. It comes from the request under every mode, which is why it is
-also in ``NON_OVERRIDABLE_PARAMETER_NAMES``: a policy can neither hand it over nor hold it back."""
+also in ``NON_OVERRIDABLE_PARAMETER_NAMES``. A policy cannot list it in ``overridable`` or ``locked``."""
 
 DEFAULT_CLIENT_OWNED_PARAMETER_VALUE = 1
 """How many generations a request that sets no ``n`` gets."""
@@ -73,6 +77,71 @@ class ResolvedTemplateFields:
     """The values the request supplied, keyed by placeholder. A placeholder left out is absent here."""
 
 
+@dataclass(frozen=True)
+class ResolvedStyleModels:
+    """Represents the models of a styled request, and whether the style supplied them."""
+
+    models: list[str]
+    """The models used for the request. Empty when the style does not store any and the request did not send any."""
+
+    style_chose_models: bool
+    """True when the models are the style's, False when they are the ones sent by the request."""
+
+
+def resolve_style_models(
+    *,
+    style_models: Sequence[str],
+    client_models: Sequence[str],
+    policy: StyleParameterPolicy | None,
+    resolve_model_baseline: Callable[[str], str] | None,
+) -> ResolvedStyleModels:
+    """Return the models used for a styled request.
+
+    The style's models are used unless its policy lets a request choose models and the request sent
+    some. Models chosen by a request must have the baseline enforced by the policy. The style's
+    models are not checked here, because they are checked when the style is written.
+
+    Args:
+        style_models: The models stored on the style.
+        client_models: The models sent by the request, empty when it did not send any.
+        policy: The style's parameter policy, or None when the style does not declare one.
+        resolve_model_baseline: Returns the baseline of one model. None for a style type whose models
+            do not have a baseline.
+
+    Returns:
+        The models, and whether they came from the style.
+
+    Raises:
+        horde.exceptions.BadRequest: With the ``StyleModelNotAllowed`` return code, if a model chosen by
+            the request does not have the baseline enforced by the policy.
+        ValueError: If the policy enforces a baseline and no resolver was given. Validation refuses a
+            baseline for a style type without a resolver, so this is a programming error.
+    """
+    model_policy = policy.model_policy if policy is not None else None
+    request_may_choose = model_policy is not None and model_policy.chosen_by is StyleModelChooser.REQUEST
+    if model_policy is None or not request_may_choose or not client_models:
+        return ResolvedStyleModels(models=list(style_models), style_chose_models=True)
+
+    enforced_baseline = model_policy.enforced_baseline
+    if enforced_baseline is not None:
+        if resolve_model_baseline is None:
+            raise ValueError("A policy that enforces a baseline needs a baseline resolver.")
+
+        off_baseline_models = models_outside_baseline(
+            client_models,
+            baseline=enforced_baseline,
+            resolve_model_baseline=resolve_model_baseline,
+        )
+        if off_baseline_models:
+            raise e.BadRequest(
+                f"This style only accepts models with the baseline '{enforced_baseline}'. "
+                f"These models have another baseline: {', '.join(off_baseline_models)}.",
+                rc="StyleModelNotAllowed",
+            )
+
+    return ResolvedStyleModels(models=list(client_models), style_chose_models=False)
+
+
 def merge_client_parameters(
     *,
     style_parameters: Mapping[str, Any],
@@ -83,7 +152,7 @@ def merge_client_parameters(
 
     The style's params are the starting point. ``n`` always comes from the request, because it is how
     many generations were asked for rather than how they are made. The rest of the request's params
-    are kept only as far as the style's policy allows; a param the policy does not hand over is
+    are kept only as far as the style's policy allows. A param that the request may not set is
     ignored under every mode, because clients serialize every param that has a default and refusing
     those would refuse nearly every request. Every value the request ends up controlling is held to
     the ceilings the policy sets, ``n`` included.
@@ -91,7 +160,7 @@ def merge_client_parameters(
     Args:
         style_parameters: The style's own params. The caller passes a copy; this does not mutate it.
         client_parameters: The params the request sent.
-        policy: The style's parameter policy, or None for a style that declares none.
+        policy: The style's parameter policy, or None when the style does not declare one.
 
     Returns:
         The merged params.

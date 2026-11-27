@@ -12,6 +12,7 @@ import logfire
 import requests
 from flask import request
 from flask_restx import Resource, reqparse
+from horde_model_reference.meta_consts import KNOWN_IMAGE_GENERATION_BASELINE
 from loguru import logger
 
 import horde.apis.limiter_api as lim
@@ -89,6 +90,26 @@ PROMPT_SEPARATOR = "###"
 IMAGE_CEILING_PARAMETER_NAMES = ("width", "height", "steps", "n")
 """The params an image style's policy may cap. The range each ceiling may take comes from the params model."""
 
+IMAGE_STYLE_BASELINE_NAMES = frozenset(
+    baseline.value for baseline in KNOWN_IMAGE_GENERATION_BASELINE if baseline is not KNOWN_IMAGE_GENERATION_BASELINE.infer
+)
+"""The baselines accepted as ``models.baseline`` in an image style's policy.
+
+``infer`` is left out, because it is a placeholder for an inferred baseline.
+"""
+
+
+def resolve_image_model_baseline(model_name: str) -> str:
+    """Return the baseline of one image model, as the model reference resolves it.
+
+    Args:
+        model_name: The image model to look up.
+
+    Returns:
+        The baseline's name.
+    """
+    return str(model_reference.get_model_baseline(model_name))
+
 
 def image_style_contract_vocabulary() -> StyleContractVocabulary:
     """Return what an image style's parameter policy may talk about.
@@ -97,7 +118,8 @@ def image_style_contract_vocabulary() -> StyleContractVocabulary:
     be a key the request path never sees.
 
     Returns:
-        The params an image style may hand over, and the ones it may cap with their ranges.
+        The params that a request may set under an image style, the ones the style may cap with their ranges, and the
+        baselines accepted in its ``models`` block.
     """
     payload_fields = models.input_model_generation_payload.resolved
     return build_vocabulary(
@@ -109,6 +131,8 @@ def image_style_contract_vocabulary() -> StyleContractVocabulary:
             )
             for parameter_name in IMAGE_CEILING_PARAMETER_NAMES
         },
+        model_baselines=IMAGE_STYLE_BASELINE_NAMES,
+        resolve_model_baseline=resolve_image_model_baseline,
     )
 
 
@@ -204,8 +228,9 @@ class ImageAsyncGenerate(GenerateTemplate):
         self.decide_style_surcharge()
         self.report_style_application()
         # Validated against the models the job will actually run on, which is what ImageWaitingPrompt is
-        # built with below. A style replaces both the params and the model list, so reading the request's
-        # own list here would check the style's settings against models it is not going to use.
+        # built with below. A style replaces the params and, unless its policy lets the request choose,
+        # the model list, so reading the request's own list here could check the style's settings
+        # against models the job does not run on.
         param_validator = ParamValidator(
             prompt=self.prompt,
             models=self.models,
@@ -525,8 +550,6 @@ class ImageAsyncGenerate(GenerateTemplate):
         super().apply_style()
         if self.existing_style.style_type != "image":
             raise e.BadRequest("Text styles cannot be used on image requests", rc="StyleMismatch")
-        self.models = self.existing_style.get_model_names()
-        self.style_chose_models = True
         requested_params = self.params
         resolved_template_fields = self.apply_style_contract(self.existing_style)
         self.negprompt = ""

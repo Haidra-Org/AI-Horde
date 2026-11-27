@@ -219,7 +219,9 @@ The errors returned by the AI horde are always in this json format
 | StyleDeclarationInvalid | A style's stored parameter policy or template fields no longer pass validation, so the style cannot be applied |
 | StyleGetMistmatch | The style exists, but its type does not match the route it was read through |
 | StyleMismatch | The style's type does not match the request, or a collection mixes image and text styles |
+| StyleModelNotAllowed | A requested model does not have the baseline required by the style |
 | StyleParameterAboveCeiling | A requested parameter is above the ceiling the style puts on it |
+| StylePolicyLockedMisplaced | A style's locked list is only read under the 'all_except' override mode |
 | StylePolicyOverridableMisplaced | A style's overridable list is only read under the 'listed' override mode |
 | StylePromptFieldInvalid | A text style prompt has a placeholder that is more than a bare name, or a brace that does not parse |
 | StylePromptMissingVars | A style prompt lacks the '{p}' placeholder, or an image style prompt lacks '{np}' |

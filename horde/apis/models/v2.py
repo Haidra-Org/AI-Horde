@@ -27,6 +27,7 @@ from horde.classes.base.style_contract import (
     TEMPLATE_FIELD_DESCRIPTION_MAX_LENGTH,
     TEMPLATE_FIELD_DESCRIPTION_MIN_LENGTH,
     TEMPLATE_FIELD_NAME_MAX_LENGTH,
+    StyleModelChooser,
     StyleParameterOverride,
 )
 from horde.enums import WarningMessage
@@ -1434,9 +1435,42 @@ class Models:
             },
         )
 
-        # Both style types carry these two declarations in the same shape. Which params a policy may
-        # hand over or cap depends on the style's type, so 'overridable' and 'ceilings' are documented
-        # generically here and checked against that type's params model when a style is created.
+        # Both style types use these two declarations in the same shape. Which params a policy may
+        # list, lock or cap depends on the style's type, so 'overridable', 'locked' and 'ceilings'
+        # are documented generically here and checked against that type's params model when a style is
+        # created. The baselines in 'models' are published in the style contract for the same reason.
+        self.model_style_model_policy = api.model(
+            "StyleModelPolicy",
+            {
+                "chosen_by": fields.String(
+                    required=False,
+                    default=StyleModelChooser.STYLE.value,
+                    enum=[chooser.value for chooser in StyleModelChooser],
+                    description=(
+                        f"Who chooses the models. Under '{StyleModelChooser.STYLE.value}' the style's models are used and "
+                        f"the request's models are ignored. Under '{StyleModelChooser.REQUEST.value}' the request's "
+                        "models are used when it sends any, and the style's models are used otherwise. An image "
+                        "request that leaves out 'models' counts as sending the default model, so it sends an empty "
+                        "list to use the style's models."
+                    ),
+                ),
+                "baseline": fields.String(
+                    required=False,
+                    example="stable_diffusion_xl",
+                    description=(
+                        "Image styles only. The baseline required of every model chosen by the request. The style's "
+                        "models must have it too. The accepted baselines are listed in the style contract."
+                    ),
+                ),
+                "enforce_baseline": fields.Boolean(
+                    required=False,
+                    description=(
+                        "Whether 'baseline' is enforced. Defaults to true when 'baseline' is set. When false, the "
+                        "request may choose models with another baseline. Only accepted together with 'baseline'."
+                    ),
+                ),
+            },
+        )
         self.model_style_parameter_policy = api.model(
             "StyleParameterPolicy",
             {
@@ -1448,8 +1482,9 @@ class Models:
                         "Which of the request's params are kept when this style is applied. "
                         f"'{StyleParameterOverride.NONE.value}' uses the style's params as they are, "
                         f"'{StyleParameterOverride.LISTED.value}' accepts the params in 'overridable' and ignores "
-                        f"the rest, and '{StyleParameterOverride.ALL.value}' accepts any of them. The ceilings apply "
-                        "either way."
+                        f"the rest, '{StyleParameterOverride.ALL.value}' accepts any of them, and "
+                        f"'{StyleParameterOverride.ALL_EXCEPT.value}' accepts any of them except the params in "
+                        "'locked'. The ceilings apply under every mode."
                     ),
                 ),
                 "overridable": fields.List(
@@ -1457,7 +1492,16 @@ class Models:
                     required=False,
                     description=(
                         f"The params the request may set. Only read under the '{StyleParameterOverride.LISTED.value}' "
-                        "override mode; sending it under any other mode is rejected."
+                        "override mode. Sending it under any other mode is rejected."
+                    ),
+                ),
+                "locked": fields.List(
+                    fields.String(description="A param of this style that the request cannot set.", example="sampler_name"),
+                    required=False,
+                    description=(
+                        "The params that the request cannot set. A locked param sent by the request is ignored. Only "
+                        f"read under the '{StyleParameterOverride.ALL_EXCEPT.value}' override mode. Sending it under "
+                        "any other mode is rejected."
                     ),
                 ),
                 "ceilings": fields.Raw(
@@ -1467,9 +1511,22 @@ class Models:
                         "The largest value a request under this style may set, per param. A request above a ceiling "
                         "is refused rather than trimmed. Which params can be capped depends on the style's type, and "
                         "a ceiling is only accepted on a param the override mode lets the request set: 'n' under "
-                        f"every mode, any cappable param under '{StyleParameterOverride.ALL.value}', only the params "
-                        f"in 'overridable' under '{StyleParameterOverride.LISTED.value}', and nothing else under "
+                        f"every mode, any cappable param under '{StyleParameterOverride.ALL.value}', any cappable param "
+                        f"that is not in 'locked' under '{StyleParameterOverride.ALL_EXCEPT.value}', only the params "
+                        f"in 'overridable' under '{StyleParameterOverride.LISTED.value}', and only 'n' under "
                         f"'{StyleParameterOverride.NONE.value}'."
+                    ),
+                ),
+                # allow_null so a policy without the block is served without it, rather than with the
+                # block's defaults filled in.
+                "models": fields.Nested(
+                    self.model_style_model_policy,
+                    skip_none=True,
+                    allow_null=True,
+                    required=False,
+                    description=(
+                        "Whether the request may choose models, independent of the override mode. When "
+                        "absent, the request's models are ignored and the style's are used."
                     ),
                 ),
             },
@@ -1513,6 +1570,19 @@ class Models:
                 "description": fields.String(description="What the matching text is for."),
             },
         )
+        self.model_style_contract_model_policy = api.model(
+            "StyleContractModelPolicy",
+            {
+                "chosen_by_values": fields.List(
+                    fields.String(example=StyleModelChooser.REQUEST.value),
+                    description="Every accepted value of 'models.chosen_by'.",
+                ),
+                "baselines": fields.List(
+                    fields.String(example="stable_diffusion_xl"),
+                    description="Every accepted value of 'models.baseline', or null for a type whose models do not have a baseline.",
+                ),
+            },
+        )
         self.model_style_contract_type = api.model(
             "StyleContractStyleType",
             {
@@ -1530,9 +1600,21 @@ class Models:
                     description="Template text this type leaves alone, empty for a type that protects nothing.",
                 ),
                 "brace_handling": fields.String(description="What the braces in this type's prompt template mean."),
+                "override_modes": fields.List(
+                    fields.String(example=StyleParameterOverride.ALL_EXCEPT.value),
+                    description="Every accepted value of 'override'.",
+                ),
                 "overridable_parameters": fields.List(
                     fields.String(example="steps"),
                     description="Every param a policy of this type may put in 'overridable'.",
+                ),
+                "lockable_parameters": fields.List(
+                    fields.String(example="sampler_name"),
+                    description="Every param accepted in 'locked' by a policy of this type.",
+                ),
+                "model_policy": fields.Nested(
+                    self.model_style_contract_model_policy,
+                    description="The values accepted in the 'models' block of a policy of this type.",
                 ),
                 "ceiling_parameters": fields.Raw(
                     example={"steps": {"minimum": 1, "maximum": 500}},

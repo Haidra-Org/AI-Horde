@@ -418,6 +418,13 @@ class TestTextStyleContract:
             assert details["parameter_policy"] == POLICY
             assert details["template_fields"] == TEMPLATE_FIELDS
 
+    def test_an_overridable_model_list_is_stored_and_served(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body("contract text overridable models", parameter_policy={"models": {"chosen_by": "request"}})
+        with created_style(client, request_headers, body) as style_id:
+            details = client.get(f"/api/v2/styles/text/{style_id}", headers=request_headers).get_json()
+
+            assert details["parameter_policy"] == {"override": "none", "models": {"chosen_by": "request"}}
+
 
 class TestTextStyleContractRejections:
     """Declarations the text style endpoints refuse."""
@@ -529,6 +536,47 @@ class TestTextStyleContractRejections:
         response = post_style(client, request_headers, body)
 
         assert response.status_code == 400, response.get_data(as_text=True)
+
+    def test_locked_outside_all_except_mode_is_misplaced(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract misplaced locked",
+            parameter_policy={"override": "listed", "overridable": ["max_length"], "locked": ["temperature"]},
+        )
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert response.get_json()["rc"] == "StylePolicyLockedMisplaced"
+
+    def test_all_except_mode_without_a_list_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body("contract all except without list", parameter_policy={"override": "all_except"})
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+
+    def test_an_unknown_locked_parameter_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body("contract unknown locked", parameter_policy={"override": "all_except", "locked": ["max_tokens"]})
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+
+    def test_a_ceiling_on_a_locked_parameter_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract locked ceiling",
+            parameter_policy={"override": "all_except", "locked": ["max_length"], "ceilings": {"max_length": 256}},
+        )
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+
+    def test_a_baseline_is_rejected(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "contract text baseline",
+            parameter_policy={"models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}},
+        )
+        response = post_style(client, request_headers, body)
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert "cannot restrict its models to a baseline" in response.get_json()["message"]
 
 
 class TestTextStyleWriteReturnCodes:

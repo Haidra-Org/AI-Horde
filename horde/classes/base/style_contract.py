@@ -3,15 +3,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Validation for the optional parameter policy and template fields a style can declare.
 
-A style normally replaces a request's params outright, which wastes budget on small requests and cuts
-large ones short. ``parameter_policy`` lets a style say which params a request may still set and the
-ceilings it may not exceed; ``template_fields`` lets a style declare the placeholders its prompt
-accepts, so structured input does not have to be flattened into ``{p}``.
+A style normally replaces a request's params and models outright, which wastes budget on small requests
+and cuts large ones short. ``parameter_policy`` lets a style say which params a request may still set,
+the ceilings it may not exceed, and whether a request may choose models. ``template_fields``
+lets a style declare the placeholders its prompt accepts, so structured input does not have to be
+flattened into ``{p}``.
 
 Both are stored as plain JSON on the style row. The models here define their shape once, for the
 style endpoints that accept them and for the request path that applies them. Two rules depend on the
 params model of the style's type: which param keys a policy may list, and which params it may cap
-and within what range. Those travel in a [`StyleContractVocabulary`]
+and within what range. A third rule applies only to image styles: which baselines a policy may
+restrict models to. Those travel in a [`StyleContractVocabulary`]
 [horde.classes.base.style_contract.StyleContractVocabulary] through the pydantic validation context,
 so this module does not import the API layer.
 """
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 import enum
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any, NoReturn
 
@@ -57,12 +59,15 @@ TEMPLATE_FIELD_DESCRIPTION_MIN_LENGTH = 1
 TEMPLATE_FIELD_DESCRIPTION_MAX_LENGTH = 200
 
 NON_OVERRIDABLE_PARAMETER_NAMES = frozenset({"n"})
-"""``n`` always comes from the request, so a policy cannot hand it over or hold it back."""
+"""``n`` always comes from the request, so a policy cannot list it in ``overridable`` or ``locked``."""
 
 VOCABULARY_CONTEXT_KEY = "style_contract_vocabulary"
 """Validation-context key holding the vocabulary of the style type being validated."""
 
 OVERRIDABLE_MISPLACED_ERROR_TYPE = "style_policy_overridable_misplaced"
+"""Error type the translation below looks for, so this rejection keeps its own return code."""
+
+LOCKED_MISPLACED_ERROR_TYPE = "style_policy_locked_misplaced"
 """Error type the translation below looks for, so this rejection keeps its own return code."""
 
 
@@ -78,9 +83,25 @@ class StyleParameterOverride(enum.StrEnum):
     ALL = "all"
     """Any param may come from the request; the ceilings still apply."""
 
+    ALL_EXCEPT = "all_except"
+    """Any param may come from the request except the ones in the policy's ``locked`` list. The ceilings still apply."""
+
 
 OVERRIDABLE_REQUIRED_MESSAGE = f"override '{StyleParameterOverride.LISTED.value}' must list at least one parameter in 'overridable'"
 """Used both when the list is absent and when it is empty; neither gives the mode anything to act on."""
+
+LOCKED_REQUIRED_MESSAGE = f"override '{StyleParameterOverride.ALL_EXCEPT.value}' must list at least one parameter in 'locked'"
+"""Used both when the list is absent and when it is empty. Neither gives the mode anything to act on."""
+
+
+class StyleModelChooser(enum.StrEnum):
+    """Who chooses the models of a request under a style."""
+
+    STYLE = "style"
+    """The style's models are used. The request's models are ignored."""
+
+    REQUEST = "request"
+    """The request may choose models. The style's models are used when it does not choose any."""
 
 
 @dataclass(frozen=True)
@@ -104,6 +125,12 @@ class StyleContractVocabulary:
 
     ceiling_bounds: Mapping[str, ParameterCeilingBound] = field(default_factory=dict)
     """The params a policy may cap, each with the range its ceiling may take."""
+
+    model_baselines: frozenset[str] = frozenset()
+    """The baselines accepted as a policy's ``models.baseline``. Empty for a style type whose models do not have a baseline."""
+
+    resolve_model_baseline: Callable[[str], str] | None = None
+    """Returns the baseline of one model. None for a style type whose models do not have a baseline."""
 
 
 class StyleTemplateField(BaseModel):
@@ -174,8 +201,106 @@ class StyleTemplateFields(RootModel[list[StyleTemplateField]]):
         return self
 
 
+class StyleModelPolicy(BaseModel):
+    """Represents whether a request under a style may choose models, and the baseline required of them.
+
+    The style's stored models are used when the request does not choose any.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    chosen_by: StyleModelChooser = StyleModelChooser.STYLE
+    """Who chooses the models. Under ``style`` the request's models are ignored."""
+
+    baseline: str | None = None
+    """The baseline required of every model chosen by a request, or None when the style does not restrict them."""
+
+    enforce_baseline: StrictBool | None = None
+    """Whether ``baseline`` is enforced. Defaults to true when ``baseline`` is set, and is refused without it."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _declared_baseline_is_enforced_by_default(cls, raw_models: Any) -> Any:
+        """Fill in ``enforce_baseline`` as true when a baseline is declared without it.
+
+        The default is written into the policy, so the stored policy shows whether the baseline is enforced.
+
+        Args:
+            raw_models: The ``models`` object from the request body.
+
+        Returns:
+            The same object, with ``enforce_baseline`` filled in where it applies.
+
+        Raises:
+            ValueError: If the block is not an object.
+        """
+        if not isinstance(raw_models, Mapping):
+            raise ValueError("must be an object")
+
+        if raw_models.get("baseline") is None or raw_models.get("enforce_baseline") is not None:
+            return raw_models
+
+        return {**raw_models, "enforce_baseline": True}
+
+    @field_validator("baseline")
+    @classmethod
+    def _baseline_is_one_of_the_style_type_baselines(cls, baseline: str | None, info: ValidationInfo) -> str | None:
+        """Reject a baseline that is not one of the style type's baselines.
+
+        A style type whose models do not have baselines does not accept any.
+
+        Args:
+            baseline: The declared baseline.
+            info: Holds the vocabulary, when one was supplied.
+
+        Returns:
+            The same baseline.
+
+        Raises:
+            ValueError: If the style type does not have baselines, or this one is not among them.
+        """
+        if baseline is None:
+            return None
+
+        vocabulary = _vocabulary(info)
+        if vocabulary is None:
+            return baseline
+
+        if not vocabulary.model_baselines:
+            raise ValueError("a style of this type cannot restrict its models to a baseline")
+
+        if baseline not in vocabulary.model_baselines:
+            allowed = ", ".join(sorted(vocabulary.model_baselines))
+            raise ValueError(f"'{baseline}' is not a known baseline; use one of {allowed}")
+
+        return baseline
+
+    @model_validator(mode="after")
+    def _enforce_baseline_needs_a_baseline(self) -> StyleModelPolicy:
+        """Reject ``enforce_baseline`` without a ``baseline``, because there would not be a baseline to enforce.
+
+        Returns:
+            The same block.
+
+        Raises:
+            ValueError: If ``enforce_baseline`` is set and ``baseline`` is not.
+        """
+        if self.enforce_baseline is not None and self.baseline is None:
+            raise ValueError("'enforce_baseline' is only accepted together with 'baseline'")
+
+        return self
+
+    @property
+    def enforced_baseline(self) -> str | None:
+        """The baseline required of every model chosen by a request, or None when a baseline is not enforced."""
+        if self.enforce_baseline is False:
+            return None
+
+        return self.baseline
+
+
 class StyleParameterPolicy(BaseModel):
-    """Represents which request params a style lets through, and the limits it puts on them."""
+    """Represents which params a request may set under a style, whether it may choose models, and the limits on both."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -185,19 +310,26 @@ class StyleParameterPolicy(BaseModel):
     overridable: tuple[str, ...] | None = None
     """The params a request may set. Only read, and only accepted, under ``listed``."""
 
+    locked: tuple[str, ...] | None = None
+    """The params that a request cannot set. Only read, and only accepted, under ``all_except``."""
+
     ceilings: dict[str, StrictInt] | None = None
     """The largest value a request may ask for, per param.
 
-    A ceiling limits the request's value only; the style's own params are never checked against it. A
-    ceiling is only accepted on a param the mode hands to the request: ``n`` under every mode, since
-    it always comes from the request; any param the style type can cap under ``all``; only the params
-    in ``overridable`` under ``listed``; and nothing else under ``none``.
+    A ceiling limits the request's value only. The style's own params are not checked against it. A
+    ceiling is only accepted on a param that the request may set under the mode. ``n`` always comes from the
+    request, so it can be capped under every mode. Under ``all`` every param that the style type can
+    cap is accepted, under ``all_except`` every such param that is not in ``locked``, and under
+    ``listed`` only the params in ``overridable``. Under ``none`` only ``n`` can be capped.
     """
+
+    models: StyleModelPolicy | None = None
+    """Whether a request may choose models. None behaves as a block with every default."""
 
     @model_validator(mode="before")
     @classmethod
-    def _overridable_is_not_misplaced(cls, raw_policy: Any) -> Any:
-        """Reject an ``overridable`` list under a mode that never reads it.
+    def _parameter_lists_are_not_misplaced(cls, raw_policy: Any) -> Any:
+        """Reject an ``overridable`` or ``locked`` list under a mode that does not read it.
 
         This runs before field validation because the rejection is about where the key sits rather
         than what it holds, and it keeps its own return code whatever the list contains.
@@ -210,58 +342,66 @@ class StyleParameterPolicy(BaseModel):
 
         Raises:
             ValueError: If the policy is not an object.
-            pydantic_core.PydanticCustomError: If the list appears under a mode that does not read it.
+            pydantic_core.PydanticCustomError: If a list appears under a mode that does not read it.
         """
         if not isinstance(raw_policy, Mapping):
             raise ValueError("must be an object")
 
-        # An explicit null means unset rather than a misplaced list: JSON has no other way to say
-        # absence, and the model's own default is None.
-        if raw_policy.get("overridable") is None:
-            return raw_policy
-
         raw_override = raw_policy.get("override")
         # An unrecognised mode is rejected on its own by the field validation that follows.
         declared_mode = _known_override(raw_override)
-        if declared_mode is None or declared_mode is StyleParameterOverride.LISTED:
+        if declared_mode is None:
             return raw_policy
 
-        raise PydanticCustomError(
-            OVERRIDABLE_MISPLACED_ERROR_TYPE,
-            "'overridable' is only read under override '{listed}', not '{declared}'",
-            {"listed": StyleParameterOverride.LISTED.value, "declared": declared_mode.value},
-        )
+        # An explicit null means unset rather than a misplaced list: JSON has no other way to say
+        # absence, and the model's own default is None.
+        if raw_policy.get("overridable") is not None and declared_mode is not StyleParameterOverride.LISTED:
+            raise PydanticCustomError(
+                OVERRIDABLE_MISPLACED_ERROR_TYPE,
+                "'overridable' is only read under override '{listed}', not '{declared}'",
+                {"listed": StyleParameterOverride.LISTED.value, "declared": declared_mode.value},
+            )
 
-    @field_validator("overridable")
+        if raw_policy.get("locked") is not None and declared_mode is not StyleParameterOverride.ALL_EXCEPT:
+            raise PydanticCustomError(
+                LOCKED_MISPLACED_ERROR_TYPE,
+                "'locked' is only read under override '{all_except}', not '{declared}'",
+                {"all_except": StyleParameterOverride.ALL_EXCEPT.value, "declared": declared_mode.value},
+            )
+
+        return raw_policy
+
+    @field_validator("overridable", "locked")
     @classmethod
-    def _overridable_holds_known_parameters(
+    def _parameter_lists_hold_known_parameters(
         cls,
-        overridable: tuple[str, ...] | None,
+        parameter_names: tuple[str, ...] | None,
         info: ValidationInfo,
     ) -> tuple[str, ...] | None:
         """Drop repeated entries and reject anything the style type's params model does not define.
 
         The vocabulary arrives in the validation context, so a policy read back off a style row
-        validates without the API layer being importable.
+        validates without the API layer being importable. ``locked`` is checked against the same
+        params as ``overridable``, because a style can lock only the params that could be listed in ``overridable``.
 
         Args:
-            overridable: The declared param keys.
-            info: Carries the vocabulary, when one was supplied.
+            parameter_names: The declared param keys.
+            info: Holds the vocabulary, when one was supplied.
 
         Returns:
             The keys in the order given, without repeats.
 
         Raises:
-            ValueError: If a key is not a param a style of this type can hand over.
+            ValueError: If a key is not a param that a request may set under a style of this type.
         """
-        if overridable is None:
+        if parameter_names is None:
             return None
 
         vocabulary = _vocabulary(info)
         deduplicated: list[str] = []
-        for parameter_name in overridable:
+        for parameter_name in parameter_names:
             if vocabulary is not None and parameter_name not in vocabulary.overridable_parameter_names:
-                raise ValueError(f"'{parameter_name}' is not a parameter a style of this type can hand over")
+                raise ValueError(f"'{parameter_name}' is not a parameter that a request may set under a style of this type")
             if parameter_name not in deduplicated:
                 deduplicated.append(parameter_name)
 
@@ -281,7 +421,7 @@ class StyleParameterPolicy(BaseModel):
 
         Args:
             ceilings: The declared ceilings, keyed by the param each one caps.
-            info: Carries the vocabulary, when one was supplied.
+            info: Holds the vocabulary, when one was supplied.
 
         Returns:
             The same ceilings.
@@ -330,6 +470,24 @@ class StyleParameterPolicy(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _all_except_mode_locks_something(self) -> StyleParameterPolicy:
+        """Reject an ``all_except`` policy with an empty list.
+
+        ``all_except`` with nothing locked behaves exactly like ``all``, and anyone reading the mode
+        would expect at least one param to be locked.
+
+        Returns:
+            The same policy.
+
+        Raises:
+            ValueError: If the mode is ``all_except`` and no param key is left after validation.
+        """
+        if self.override is StyleParameterOverride.ALL_EXCEPT and not self.locked:
+            raise ValueError(LOCKED_REQUIRED_MESSAGE)
+
+        return self
+
+    @model_validator(mode="after")
     def _ceilings_cap_parameters_the_mode_hands_over(self) -> StyleParameterPolicy:
         """Reject a ceiling on a param the mode never lets a request set.
 
@@ -341,7 +499,7 @@ class StyleParameterPolicy(BaseModel):
             The same policy.
 
         Raises:
-            ValueError: If a ceiling caps a param the mode does not hand to the request.
+            ValueError: If a ceiling caps a param that the request may not set under the mode.
         """
         for parameter_name in self.ceilings or {}:
             if parameter_name in NON_OVERRIDABLE_PARAMETER_NAMES or self.allows_client_parameter(parameter_name):
@@ -372,7 +530,7 @@ class StyleParameterPolicy(BaseModel):
         """Report whether a request may set one param under this policy.
 
         Args:
-            parameter_name: The params-model key the request carried.
+            parameter_name: The params-model key sent by the request.
 
         Returns:
             True when the request's value for that key may be copied over the style's.
@@ -383,10 +541,79 @@ class StyleParameterPolicy(BaseModel):
         if self.override is StyleParameterOverride.ALL:
             return True
 
+        if self.override is StyleParameterOverride.ALL_EXCEPT:
+            return parameter_name not in (self.locked or ())
+
         if self.override is StyleParameterOverride.LISTED:
             return parameter_name in (self.overridable or ())
 
         return False
+
+    @property
+    def model_policy(self) -> StyleModelPolicy:
+        """The ``models`` block, with every default filled in when the policy does not declare one."""
+        if self.models is None:
+            return StyleModelPolicy()
+
+        return self.models
+
+
+def models_outside_baseline(
+    model_names: Iterable[str],
+    *,
+    baseline: str,
+    resolve_model_baseline: Callable[[str], str],
+) -> tuple[str, ...]:
+    """Return the models that do not resolve to a baseline.
+
+    Args:
+        model_names: The models to check.
+        baseline: The baseline each model must have.
+        resolve_model_baseline: Returns the baseline of one model.
+
+    Returns:
+        The models with another baseline, in the order given.
+    """
+    return tuple(model_name for model_name in model_names if resolve_model_baseline(model_name) != baseline)
+
+
+def check_style_models_match_baseline(
+    policy: StyleParameterPolicy | None,
+    *,
+    style_models: Iterable[str],
+    vocabulary: StyleContractVocabulary,
+) -> None:
+    """Refuse a style when one of its models does not resolve to the baseline declared by its policy.
+
+    At request time the baseline is checked only against models chosen by the request. The style's
+    models are checked here, when the style is written, because a request that does not choose models
+    runs on them.
+
+    Args:
+        policy: The style's parameter policy, or None when the style does not declare one.
+        style_models: The models stored on the style.
+        vocabulary: The vocabulary of the style's type.
+
+    Raises:
+        horde.exceptions.BadRequest: If a stored model does not resolve to the declared baseline.
+    """
+    if policy is None:
+        return
+
+    baseline = policy.model_policy.baseline
+    if baseline is None or vocabulary.resolve_model_baseline is None:
+        return
+
+    off_baseline_models = models_outside_baseline(
+        style_models,
+        baseline=baseline,
+        resolve_model_baseline=vocabulary.resolve_model_baseline,
+    )
+    if off_baseline_models:
+        raise e.BadRequest(
+            f"'parameter_policy' is not valid. models.baseline: the style's models {', '.join(off_baseline_models)} "
+            f"do not have the baseline '{baseline}'.",
+        )
 
 
 def _known_override(raw_override: object) -> StyleParameterOverride | None:
@@ -443,8 +670,11 @@ def _as_bad_request(error: ValidationError, subject: str) -> NoReturn:
         horde.exceptions.BadRequest: Always, listing every reason the model gave.
     """
     return_code = "BadRequest"
-    if any(detail["type"] == OVERRIDABLE_MISPLACED_ERROR_TYPE for detail in error.errors()):
+    error_types = {detail["type"] for detail in error.errors()}
+    if OVERRIDABLE_MISPLACED_ERROR_TYPE in error_types:
         return_code = "StylePolicyOverridableMisplaced"
+    elif LOCKED_MISPLACED_ERROR_TYPE in error_types:
+        return_code = "StylePolicyLockedMisplaced"
 
     raise e.BadRequest(f"'{subject}' is not valid. {e.validation_reasons(error)}.", rc=return_code)
 
@@ -478,12 +708,18 @@ def build_vocabulary(
     *,
     parameter_names: Iterable[str],
     ceiling_bounds: Mapping[str, ParameterCeilingBound],
+    model_baselines: Iterable[str] = (),
+    resolve_model_baseline: Callable[[str], str] | None = None,
 ) -> StyleContractVocabulary:
     """Create the vocabulary for one style type.
 
     Args:
         parameter_names: Every key of that type's params model.
         ceiling_bounds: The params that type lets a policy cap, each with the range its ceiling may take.
+        model_baselines: The baselines accepted as ``models.baseline`` in a policy of that type. Empty
+            when the type's models do not have a baseline.
+        resolve_model_baseline: Returns the baseline of one model. None when the type's models do not
+            have a baseline.
 
     Returns:
         The vocabulary to validate that type's policies against.
@@ -491,6 +727,8 @@ def build_vocabulary(
     return StyleContractVocabulary(
         overridable_parameter_names=frozenset(parameter_names) - NON_OVERRIDABLE_PARAMETER_NAMES,
         ceiling_bounds=dict(ceiling_bounds),
+        model_baselines=frozenset(model_baselines),
+        resolve_model_baseline=resolve_model_baseline,
     )
 
 
@@ -506,8 +744,9 @@ def parse_parameter_policy(raw_policy: object, *, vocabulary: StyleContractVocab
 
     Raises:
         horde.exceptions.BadRequest: If the policy is malformed, lists a param the type does not have,
-            puts ``overridable`` under a mode that does not read it, caps a param the type cannot cap
-            or one the mode does not hand to the request, or caps one outside its range.
+            puts ``overridable`` or ``locked`` under a mode that does not read it, caps a param the
+            type cannot cap or one that the request may not set under the mode, caps one outside its range,
+            or declares a baseline the type does not have.
     """
     try:
         return StyleParameterPolicy.model_validate(raw_policy, context={VOCABULARY_CONTEXT_KEY: vocabulary})

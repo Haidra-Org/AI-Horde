@@ -52,8 +52,11 @@ per style type, `text` and `image`, each with:
 
 | Key | Drives |
 | --- | --- |
+| `override_modes` | The values offered for `override` |
 | `overridable_parameters` | The params that a policy may let the request set |
+| `lockable_parameters` | The params that a policy may put in `locked` under `all_except` |
 | `ceiling_parameters` | The params that a policy may cap, each with the allowed `minimum` and `maximum` for a ceiling |
+| `model_policy` | The values offered for `models.chosen_by`, and for image styles the baselines |
 | `placeholders` | The placeholders filled by the horde itself (`p`, and `np` for image), which a style cannot declare |
 | `protected_patterns` | Regular expressions for template text that is left exactly as written |
 | `brace_handling` | A short statement of what braces in the template mean, suitable as help text |
@@ -76,16 +79,26 @@ or deletes a style.
 
 ### Parameter policy
 
-`parameter_policy` has three parts:
+`parameter_policy` has five parts:
 
 - `override` is `none` (the request's params are ignored), `listed` (only the params in `overridable`
-  come from the request) or `all` (every request param does). `n` always comes from the request.
+  come from the request), `all` (every param comes from the request) or `all_except` (every param except
+  the ones in `locked` comes from the request). `n` always comes from the request.
 - `overridable` is shown only under `listed`, as a choice from `overridable_parameters`. Sending it
   under another mode is refused with `StylePolicyOverridableMisplaced`, and `n` cannot be listed.
+- `locked` is shown only under `all_except`, as a choice from `lockable_parameters`, and needs at least
+  one entry. Sending it under another mode is refused with `StylePolicyLockedMisplaced`, and `n`
+  cannot be listed.
 - `ceilings` maps a param to the largest value that a request may set. Offer a ceiling only for a param
   in `ceiling_parameters` that the selected mode lets the request set, or for `n` under every mode,
-  since the server refuses a ceiling that the mode would never check. Bound each ceiling input by the
-  param's published `minimum` and `maximum`.
+  since the server refuses a ceiling that would never apply under the mode. Under `all_except`, leave out the
+  locked params. Bound each ceiling input by the param's published `minimum` and `maximum`.
+- `models` sets whether the request may choose models, independently of `override`. Offer
+  `chosen_by` from `model_policy.chosen_by_values`. For an image style, also offer `baseline` from
+  `model_policy.baselines`, with `enforce_baseline` as a checkbox. Hide both for a text style, where
+  `model_policy.baselines` is null. Send `enforce_baseline` only together with `baseline`.
+  The server refuses a style whose models do not have the chosen `baseline`, so check the selected
+  models against it before saving.
 
 ### Template fields
 
@@ -131,7 +144,10 @@ Read the selected style from `/api/v2/styles/<type>/<style-id>` and derive the r
 | `override: none` | Only `n` |
 | `override: listed` | `n` and the params in `overridable` |
 | `override: all` | Every param |
+| `override: all_except` | Every param except the ones in `locked` |
 | `ceilings` | Each listed param's input bounded by its ceiling |
+| No `models` block, or `models.chosen_by: style` | No model picker, since the style's models replace the request's |
+| `models.chosen_by: request` | A model picker that defaults to the style's models. With `baseline` and `enforce_baseline: true`, offer only models with that baseline. |
 | `template_fields` | One input per field, marked required where `required` is true, with `description` as help text |
 
 A text request also offers `context_fit`, with the values in `context_fit_modes`. Under `ignore` an
@@ -141,10 +157,12 @@ to fit and charged for.
 Send the values as `params` and `template_fields` on the generate request with `style` set to the
 style's id. A param above a ceiling is refused with `StyleParameterAboveCeiling` instead of being
 lowered, so clamp the input to the ceiling before sending. Clients typically serialize every param
-that has a default. Under `listed`, the unlisted ones are ignored without an error.
+that has a default. Under `listed` the unlisted ones are ignored without an error, and under
+`all_except` the locked ones are ignored the same way. Send the picked models as `models`. Send an empty `models` list to run on
+the style's models. An image request that leaves out `models` runs on the default model instead.
 
 Verification: a dry run of the form's request returns 200, and `resolved.params` holds the form's
-values for the params that the policy lets through.
+values for the params that the request may set under the policy.
 
 ## Preview with a dry run
 
@@ -213,12 +231,14 @@ parsing it.
 | --- | --- |
 | `StylesRequiresCustomizer`, `StylesAnonForbidden` | Hide style authoring for the account. |
 | `StylePolicyOverridableMisplaced` | Clear `overridable`, or switch the mode to `listed`. |
+| `StylePolicyLockedMisplaced` | Clear `locked`, or switch the mode to `all_except`. |
 | `StylePromptMissingVars` | Add `{p}` to the template, and `{np}` for an image style. |
 | `StylePromptFieldInvalid` | Mark the offending field in the template. Literal braces are written `{{` and `}}`. |
 | `SharedKeyInvalid`, `SharedKeyEmpty`, `SharedKeyExpired` | Ask the owner to choose or fund another shared key. |
 | `StyleMismatch` | Offer only styles or collections of the request's type. |
 | `StyleGetMistmatch` | Read the style through the route for its type. |
 | `StyleParameterAboveCeiling` | Clamp the input to the style's ceiling. |
+| `StyleModelNotAllowed` | Offer only models with the style's `baseline`, or send an empty `models` list to use the style's models. |
 | `TemplateFieldMissing` | Require the field in the form. |
 | `TemplateFieldUnknown` | Drop the field, which the style does not declare. |
 | `TemplateFieldsRequireStyle` | Drop `template_fields` from a request without a style. |

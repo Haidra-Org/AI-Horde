@@ -157,7 +157,7 @@ def text_style_contract_vocabulary() -> StyleContractVocabulary:
     be a key the request path never sees.
 
     Returns:
-        The params a text style may hand over, and the ones it may cap with their ranges.
+        The params that a request may set under a text style, and the ones the style may cap with their ranges.
     """
     payload_fields = models.input_model_generation_payload.resolved
     return build_vocabulary(
@@ -662,8 +662,6 @@ class TextAsyncGenerate(GenerateTemplate):
         super().apply_style()
         if self.existing_style.style_type != "text":
             raise e.BadRequest("Image styles cannot be used on text requests", rc="StyleMismatch")
-        self.models = self.existing_style.get_model_names()
-        self.style_chose_models = True
         resolved_template_fields = self.apply_style_contract(self.existing_style)
         self.literal_template_fields = count_literal_text_template_fields(self.existing_style.prompt)
         self.prompt = format_text_style_prompt(

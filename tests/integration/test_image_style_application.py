@@ -310,7 +310,7 @@ class TestImageStylePrompt:
 
 
 class TestImageStyleParameterPolicy:
-    """Which of a request's params an image style's parameter policy lets through."""
+    """Which of a request's params are used under an image style's parameter policy."""
 
     def test_override_none_ignores_the_request_params(self, client, request_headers: dict[str, str]) -> None:
         body = style_body("image policy none", parameter_policy={"override": "none"})
@@ -430,6 +430,234 @@ class TestImageStyleParameterPolicy:
 
                 assert payload["width"] == 512
                 assert payload["height"] == 768
+
+    def test_all_except_takes_the_unlocked_params_and_ignores_the_locked_ones(
+        self,
+        client,
+        request_headers: dict[str, str],
+    ) -> None:
+        body = style_body(
+            "image policy all except",
+            parameter_policy={"override": "all_except", "locked": ["sampler_name", "cfg_scale"]},
+        )
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(
+                client,
+                request_headers,
+                style=style_id,
+                params={"steps": 30, "width": 768, "sampler_name": "k_dpm_2", "cfg_scale": 12},
+            )
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            resolved_params = response.get_json()["resolved"]["params"]
+            assert resolved_params["steps"] == 30
+            assert resolved_params["width"] == 768
+            assert resolved_params["sampler_name"] == STYLE_PARAMS["sampler_name"]
+            assert resolved_params["cfg_scale"] == STYLE_PARAMS["cfg_scale"]
+
+
+SDXL_MODEL = "AlbedoBase XL (SDXL)"
+"""A model of the image reference with the ``stable_diffusion_xl`` baseline."""
+
+SD1_MODEL = "stable_diffusion"
+"""A model of the image reference with the ``stable_diffusion_1`` baseline."""
+
+
+@pytest.fixture
+def recorded_style_choice(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Record ``style_chose_models`` of every image request once its style has been applied.
+
+    Args:
+        monkeypatch: Wraps the request's style report, which runs after the style is applied.
+
+    Returns:
+        The recorded values, one per request, in the order the requests arrived.
+    """
+    from horde.apis.v2.stable import ImageAsyncGenerate
+
+    recorded: list[bool] = []
+    original_report = ImageAsyncGenerate.report_style_application
+
+    def recording_report(self: ImageAsyncGenerate) -> None:
+        recorded.append(self.style_chose_models)
+        original_report(self)
+
+    monkeypatch.setattr(ImageAsyncGenerate, "report_style_application", recording_report)
+    return recorded
+
+
+class TestImageStyleModelPolicy:
+    """Whether a request under an image style runs on the style's models or on its own."""
+
+    def test_a_style_without_a_models_block_ignores_the_request_models(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        with created_style(client, request_headers, style_body("image models absent")) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[SD1_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert sorted(response.get_json()["resolved"]["models"]) == sorted(TEST_MODELS)
+            assert recorded_style_choice == [True]
+
+    @pytest.mark.parametrize(
+        "parameter_policy",
+        [
+            {"override": "none"},
+            {"override": "listed", "overridable": ["steps"]},
+            {"override": "all"},
+        ],
+        ids=["none", "listed", "all"],
+    )
+    def test_a_policy_without_a_models_block_ignores_the_request_models(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+        parameter_policy: dict[str, Any],
+    ) -> None:
+        body = style_body(f"image models policy {parameter_policy['override']}", parameter_policy=parameter_policy)
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[SD1_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert sorted(response.get_json()["resolved"]["models"]) == sorted(TEST_MODELS)
+            assert recorded_style_choice == [True]
+
+    def test_the_request_models_are_ignored_when_the_style_chooses(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body("image models chosen by style", parameter_policy={"models": {"chosen_by": "style"}})
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[SD1_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert sorted(response.get_json()["resolved"]["models"]) == sorted(TEST_MODELS)
+            assert recorded_style_choice == [True]
+
+    def test_the_request_models_are_used_when_the_request_chooses(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body("image models overridable", parameter_policy={"models": {"chosen_by": "request"}})
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[SD1_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == [SD1_MODEL]
+            assert recorded_style_choice == [False]
+
+    def test_the_style_models_are_used_when_the_request_chooses_and_sends_an_empty_list(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body("image models overridable fallback", parameter_policy={"models": {"chosen_by": "request"}})
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert sorted(response.get_json()["resolved"]["models"]) == sorted(TEST_MODELS)
+            assert recorded_style_choice == [True]
+
+    def test_the_default_model_is_used_when_the_request_chooses_and_leaves_models_out(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body("image models overridable default", parameter_policy={"models": {"chosen_by": "request"}})
+        with created_style(client, request_headers, body) as style_id:
+            # Posted directly, because post_dry_run always sends a model list. The request parser fills in
+            # its default for the absent key, and the default counts as the request's choice.
+            response = client.post(
+                "/api/v2/generate/async",
+                json={"prompt": "a horde of cute stable robots", "style": style_id, "dry_run": True},
+                headers=request_headers,
+            )
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == [SD1_MODEL]
+            assert recorded_style_choice == [False]
+
+    def test_the_model_choice_is_independent_of_the_override_mode(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body(
+            "image models overridable params none",
+            parameter_policy={"override": "none", "models": {"chosen_by": "request"}},
+        )
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[SD1_MODEL], params={"steps": 30})
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            resolved = response.get_json()["resolved"]
+            assert resolved["models"] == [SD1_MODEL]
+            assert resolved["params"]["steps"] == STYLE_PARAMS["steps"]
+
+    def test_an_enforced_baseline_refuses_a_request_model_with_another_baseline(
+        self,
+        client,
+        request_headers: dict[str, str],
+    ) -> None:
+        body = style_body(
+            "image models baseline refused",
+            models=[SDXL_MODEL],
+            parameter_policy={"models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}},
+        )
+        with created_style(client, request_headers, body) as style_id:
+            response = post_request(client, request_headers, style=style_id, models=[SD1_MODEL])
+
+            assert response.status_code == 400, response.get_data(as_text=True)
+            assert response.get_json()["rc"] == "StyleModelNotAllowed"
+
+    def test_an_enforced_baseline_accepts_a_request_model_with_that_baseline(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        body = style_body(
+            "image models baseline accepted",
+            models=[SDXL_MODEL],
+            parameter_policy={"models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}},
+        )
+        with created_style(client, request_headers, body) as style_id:
+            with queued_request(client, request_headers, style=style_id, models=[SDXL_MODEL]):
+                assert recorded_style_choice == [False]
+
+    def test_a_baseline_that_is_not_enforced_accepts_a_request_model_with_another_baseline(
+        self,
+        client,
+        request_headers: dict[str, str],
+    ) -> None:
+        body = style_body(
+            "image models baseline overridable",
+            models=[SDXL_MODEL],
+            parameter_policy={
+                "models": {"chosen_by": "request", "baseline": "stable_diffusion_xl", "enforce_baseline": False},
+            },
+        )
+        with created_style(client, request_headers, body) as style_id:
+            response = post_dry_run(client, request_headers, style=style_id, models=[SD1_MODEL])
+
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["models"] == [SD1_MODEL]
+
+    def test_an_unstyled_request_records_that_the_style_did_not_choose(
+        self,
+        client,
+        request_headers: dict[str, str],
+        recorded_style_choice: list[bool],
+    ) -> None:
+        with queued_request(client, request_headers, params={"steps": 8}):
+            assert recorded_style_choice == [False]
 
 
 def client_default_params() -> dict[str, Any]:

@@ -41,6 +41,44 @@ def test_the_payload_carries_a_section_per_style_type(client):
     assert contract["schema_version"] == SCHEMA_VERSION
 
 
+def test_the_contract_with_lockable_params_and_model_choice_is_version_two(client):
+    # A client built against the first version cannot read 'locked', 'all_except' or the 'models' block.
+    assert client.get(CONTRACT_URL).get_json()["schema_version"] == 2
+
+
+@pytest.mark.parametrize("style_type", ["text", "image"])
+def test_every_override_mode_is_published(client, style_type: str):
+    type_contract = client.get(CONTRACT_URL).get_json()[style_type]
+
+    assert type_contract["override_modes"] == ["none", "listed", "all", "all_except"]
+
+
+@pytest.mark.parametrize(
+    ("style_type", "vocabulary_factory"),
+    [("text", text_style_contract_vocabulary), ("image", image_style_contract_vocabulary)],
+)
+def test_the_lockable_params_are_the_ones_a_policy_may_hand_over(client, style_type: str, vocabulary_factory):
+    type_contract = client.get(CONTRACT_URL).get_json()[style_type]
+
+    assert set(type_contract["lockable_parameters"]) == set(vocabulary_factory().overridable_parameter_names)
+    assert "n" not in type_contract["lockable_parameters"]
+
+
+def test_text_styles_can_let_a_request_choose_models_without_a_baseline(client):
+    model_policy = client.get(CONTRACT_URL).get_json()["text"]["model_policy"]
+
+    assert model_policy == {"chosen_by_values": ["style", "request"], "baselines": None}
+
+
+def test_image_styles_publish_the_baselines_the_endpoints_validate_against(client):
+    model_policy = client.get(CONTRACT_URL).get_json()["image"]["model_policy"]
+
+    assert model_policy["chosen_by_values"] == ["style", "request"]
+    assert set(model_policy["baselines"]) == set(image_style_contract_vocabulary().model_baselines)
+    assert "stable_diffusion_xl" in model_policy["baselines"]
+    assert "infer" not in model_policy["baselines"]
+
+
 def test_the_text_vocabulary_is_the_one_the_endpoints_validate_against(client):
     text_contract = client.get(CONTRACT_URL).get_json()["text"]
     vocabulary = text_style_contract_vocabulary()
