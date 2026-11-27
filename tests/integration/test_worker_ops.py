@@ -220,6 +220,31 @@ class TestPopWorkerRegistration:
         assert resp.get_json()["rc"] == "TooManyWorkers"
         assert _count_workers_named(app, "Untrusted Scribe 4") == 0
 
+    def test_worker_limit_counts_workers_of_every_type(self, app, client, make_api_user, monkeypatch):
+        owner = make_api_user(trusted=False, kudos=100)
+        for index in range(2):
+            _store_worker(app, owner.id, f"Mixed Scribe {index}")
+            _store_worker(app, owner.id, f"Mixed Painter {index}", worker_kind="image")
+        _allow_untrusted_ip(monkeypatch)
+
+        resp = _pop_text(client, owner.api_key, "Mixed Scribe 2")
+
+        assert resp.status_code == 403, resp.get_data(as_text=True)
+        assert resp.get_json()["rc"] == "TooManyWorkers"
+        assert _count_workers_named(app, "Mixed Scribe 2") == 0
+
+    def test_worker_limit_ignores_workers_of_other_users(self, app, client, make_api_user, monkeypatch):
+        owner = make_api_user(trusted=False, kudos=100)
+        rival = make_api_user(trusted=False, kudos=100)
+        for index in range(4):
+            _store_worker(app, rival.id, f"Rival Scribe {index}")
+        _allow_untrusted_ip(monkeypatch)
+
+        resp = _pop_text(client, owner.api_key, "Newcomer Scribe")
+
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert _count_workers_named(app, "Newcomer Scribe") == 1
+
     def test_name_longer_than_the_column_is_rejected_before_lookup(self, app, client, make_api_user):
         owner = make_api_user(trusted=True, kudos=100)
         long_name = "Verbose Scribe " + "x" * 100

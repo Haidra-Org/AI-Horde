@@ -1,0 +1,11 @@
+-- Index on the owner of each worker. db.create_all() covers fresh databases,
+-- and this snippet migrates existing ones. Loading or counting a user's workers
+-- filters this table by user_id, and without an index each lookup is a
+-- sequential scan of the whole table. A worker update does not change
+-- user_id, so the index does not stop heap-only tuple (HOT) updates.
+
+-- CONCURRENTLY so a live apply never blocks writers. It cannot run inside a
+-- transaction block (psql autocommit applies each statement on its own), and a
+-- failed build leaves an INVALID index. Drop it with DROP INDEX before a rerun.
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_workers_user_id ON workers (user_id);

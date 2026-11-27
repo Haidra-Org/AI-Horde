@@ -441,7 +441,8 @@ class WorkerTemplate(db.Model):
 
     id = db.Column(uuid_column_type(), primary_key=True, default=get_db_uuid)
     worker_type = db.Column(db.String(30), nullable=False)
-    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"))
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    """Indexed because looking up a user's workers, to list or count them, filters by this column."""
     user: Mapped[User] = relationship("User", back_populates="workers")
     name = db.Column(db.String(MAX_WORKER_NAME_CHARACTERS), unique=True, nullable=False, index=True)
     info = db.Column(db.String(1000))
