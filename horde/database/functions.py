@@ -1110,6 +1110,27 @@ def find_worker_by_id(worker_id):
     return worker
 
 
+def find_worker_owner_id(worker_id: str) -> int | None:
+    """Return the ID of the account that owns a worker, reading only that column.
+
+    Every worker type shares the ``workers`` table, so one SELECT covers them all without loading the worker.
+
+    Args:
+        worker_id: The worker's UUID as a string.
+
+    Returns:
+        The owning account's ID, or None when the ID is not a UUID or no worker has it.
+    """
+    try:
+        worker_uuid = uuid.UUID(worker_id)
+    except ValueError:
+        logger.debug(f"Non-UUID worker_id sent: '{worker_id}'.")
+        return None
+    if SQLITE_MODE:
+        worker_uuid = str(worker_uuid)
+    return db.session.query(WorkerTemplate.user_id).filter(WorkerTemplate.id == worker_uuid).scalar()
+
+
 def worker_exists(worker_id):
     try:
         worker_uuid = uuid.UUID(worker_id)

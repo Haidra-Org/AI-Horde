@@ -638,8 +638,8 @@ class TextWorker(Worker):
         """
         return not {transport.value for transport in IMAGE_PART_TRANSPORTS}.isdisjoint(self.image_transports or ())
 
-    def get_details(self, is_privileged=False):
-        ret_dict = super().get_details(is_privileged)
+    def get_details(self, details_privilege=0):
+        ret_dict = super().get_details(details_privilege)
         ret_dict["max_length"] = self.max_length
         ret_dict["max_context_length"] = self.max_context_length
         ret_dict["accepts_chat_jobs"] = self.accepts_chat_jobs

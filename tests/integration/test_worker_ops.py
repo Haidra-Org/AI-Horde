@@ -18,6 +18,8 @@ from datetime import timedelta
 
 import pytest
 
+from tests.fixture_types import ApiUser
+
 TEXT_MODEL = "elinas/chronos-70b-v2"
 AGENT = "aihorde_ci_client:1.0:(test)ci"
 
@@ -320,6 +322,141 @@ class TestWorkerDetails:
         resp = client.get("/api/v2/workers/00000000-0000-0000-0000-000000000000", headers=_headers(api_key))
         assert resp.status_code == 404
         assert resp.get_json()["rc"] == "WorkerNotFound"
+
+    OWNER_FIELDS = ("owner", "messages", "ipaddr", "contact")
+    """Fields that the owner's key and a moderator's key add to a worker that is not public."""
+    MODERATOR_FIELDS = ("paused", "suspicious")
+    """Fields that only a moderator's key adds."""
+
+    @staticmethod
+    def _register_private_worker(client, make_api_user) -> tuple[ApiUser, str, str]:
+        """Register a worker for a new account that has a contact and has not made its workers public.
+
+        The details response omits null fields, so the account sets a contact to make ``contact`` observable.
+
+        Returns:
+            The owning account, the worker's name and the worker's ID.
+        """
+        owner = make_api_user(trusted=True, kudos=100)
+        contact_response = client.put(f"/api/v2/users/{owner.id}", json={"contact": "owner@example.com"}, headers=_headers(owner.api_key))
+        assert contact_response.status_code == 200, contact_response.get_data(as_text=True)
+        worker_name = f"Private Worker {uuid.uuid4().hex[:8]}"
+        assert _pop_text(client, owner.api_key, worker_name).status_code == 200
+        worker_id = _worker_id_by_name(client, owner.api_key, worker_name)
+        _expire_caches()
+        return owner, worker_name, worker_id
+
+    @staticmethod
+    def _anonymous_details(client, path: str) -> dict:
+        response = client.get(path, headers={"Client-Agent": AGENT})
+        assert response.status_code == 200, response.get_data(as_text=True)
+        return response.get_json()
+
+    @staticmethod
+    def _keyed_details(client, path: str, api_key: str) -> dict:
+        response = client.get(path, headers=_headers(api_key))
+        assert response.status_code == 200, response.get_data(as_text=True)
+        return response.get_json()
+
+    def test_owner_key_returns_owner_fields_without_moderator_fields(self, client, make_api_user):
+        """The owner's key shows the owner fields of a worker that is not public, but not the moderator fields."""
+        owner, _, worker_id = self._register_private_worker(client, make_api_user)
+
+        details = self._keyed_details(client, f"/api/v2/workers/{worker_id}", owner.api_key)
+
+        for field in self.OWNER_FIELDS:
+            assert field in details, field
+        for field in self.MODERATOR_FIELDS:
+            assert field not in details, field
+        assert details["owner"] == owner.alias
+        assert details["contact"] == "owner@example.com"
+
+    def test_owner_key_returns_owner_fields_by_worker_name(self, client, make_api_user):
+        """The lookup by name gives the owner's key the same owner fields as the lookup by ID."""
+        owner, worker_name, _ = self._register_private_worker(client, make_api_user)
+
+        details = self._keyed_details(client, f"/api/v2/workers/name/{worker_name}", owner.api_key)
+
+        for field in self.OWNER_FIELDS:
+            assert field in details, field
+        for field in self.MODERATOR_FIELDS:
+            assert field not in details, field
+
+    def test_other_account_key_returns_public_fields_only(self, client, make_api_user):
+        """Another account's key gets the public row, even right after the owner's read cached the owner row."""
+        owner, _, worker_id = self._register_private_worker(client, make_api_user)
+        stranger = make_api_user(trusted=True, kudos=100)
+        path = f"/api/v2/workers/{worker_id}"
+
+        self._keyed_details(client, path, owner.api_key)
+        details = self._keyed_details(client, path, stranger.api_key)
+
+        for field in (*self.OWNER_FIELDS, *self.MODERATOR_FIELDS):
+            assert field not in details, field
+
+    def test_anonymous_read_after_owner_read_returns_public_fields(self, client, make_api_user):
+        """An anonymous read inside the cache lifetime of the owner row still gets the public row."""
+        owner, _, worker_id = self._register_private_worker(client, make_api_user)
+        path = f"/api/v2/workers/{worker_id}"
+
+        self._keyed_details(client, path, owner.api_key)
+        details = self._anonymous_details(client, path)
+
+        for field in (*self.OWNER_FIELDS, *self.MODERATOR_FIELDS):
+            assert field not in details, field
+
+    def test_owner_read_after_anonymous_read_returns_owner_fields(self, client, make_api_user):
+        """The owner's read inside the cache lifetime of the public row still gets the owner row."""
+        owner, _, worker_id = self._register_private_worker(client, make_api_user)
+        path = f"/api/v2/workers/{worker_id}"
+
+        self._anonymous_details(client, path)
+        details = self._keyed_details(client, path, owner.api_key)
+
+        for field in self.OWNER_FIELDS:
+            assert field in details, field
+
+    def test_moderator_key_returns_moderator_fields(self, client, make_api_user, api_key):
+        """A moderator's key on another account's worker gets the owner fields and the moderator fields."""
+        owner, _, worker_id = self._register_private_worker(client, make_api_user)
+        path = f"/api/v2/workers/{worker_id}"
+
+        self._keyed_details(client, path, owner.api_key)
+        details = self._keyed_details(client, path, api_key)
+
+        for field in (*self.OWNER_FIELDS, *self.MODERATOR_FIELDS):
+            assert field in details, field
+
+    def test_anonymous_read_does_not_look_up_accounts_or_ownership(self, client, make_api_user, assert_query_count, monkeypatch):
+        """An anonymous read reads only the public cache entry, and runs no SQL when that entry is cached.
+
+        On a cache miss it loads the worker but does not look up an account or the worker's owner, since only a keyed
+        request can be the owner's.
+        """
+        from horde.horde_redis import horde_redis
+
+        _, _, worker_id = self._register_private_worker(client, make_api_user)
+        path = f"/api/v2/workers/{worker_id}"
+        redis_keys_read: list[str] = []
+        original_get = horde_redis.horde_r_get
+
+        def _recording_get(key):
+            redis_keys_read.append(key)
+            return original_get(key)
+
+        monkeypatch.setattr(horde_redis, "horde_r_get", _recording_get)
+
+        with assert_query_count() as cold_queries:
+            self._anonymous_details(client, path)
+        cold_origins = [frame for recorded in cold_queries.recorded_statements for frame in recorded.origin]
+        assert not [frame for frame in cold_origins if "find_worker_owner_id" in frame or "find_user_by_api_key" in frame]
+        assert redis_keys_read == [f"cached_worker_{worker_id}"]
+
+        redis_keys_read.clear()
+        with assert_query_count() as warm_queries:
+            self._anonymous_details(client, path)
+        assert len(warm_queries) == 0, warm_queries.describe()
+        assert redis_keys_read == [f"cached_worker_{worker_id}"]
 
 
 class TestWorkerModify:

@@ -2431,6 +2431,9 @@ class WorkersMine(WorkerPageResource):
 
 
 class WorkerSingleBase(Resource):
+    DETAILS_CACHE_LIFETIME: timedelta = timedelta(seconds=30)
+    """How long Redis keeps a worker's details rows and the ID of its owning account."""
+
     def get_worker_by_id(self, worker_id):
         cache_exists = True
         details_privilege = 0
@@ -2438,11 +2441,15 @@ class WorkerSingleBase(Resource):
             admin = database.find_user_by_api_key(self.args["apikey"])
             if admin and admin.moderator:
                 details_privilege = 2
+            elif admin and self._find_worker_owner_id(worker_id) == admin.id:
+                details_privilege = 1
         if not hr.horde_r:
             cache_exists = False
-        if details_privilege > 0:
+        if details_privilege == 2:
             cache_name = f"cached_worker_{worker_id}_privileged"
             cached_worker = hr.horde_r_get(cache_name)
+        elif details_privilege == 1:
+            cache_name = f"cached_worker_{worker_id}_owner"
         else:
             cache_name = f"cached_worker_{worker_id}"
         cached_worker = hr.horde_r_get(cache_name)
@@ -2456,8 +2463,30 @@ class WorkerSingleBase(Resource):
             if not worker:
                 raise e.WorkerNotFound(worker_id)
             worker_details = worker.get_details(details_privilege)
-            hr.horde_r_setex_json(cache_name, timedelta(seconds=30), worker_details)
+            hr.horde_r_setex_json(cache_name, self.DETAILS_CACHE_LIFETIME, worker_details)
         return worker_details
+
+    def _find_worker_owner_id(self, worker_id: str) -> int | None:
+        """Return the ID of the account that owns the worker, from Redis when cached.
+
+        A cached details row does not identify its owner, so ownership has its own cache entry. A miss reads the
+        single ``user_id`` column instead of loading the worker. An unknown worker is not cached, and the details
+        lookup that follows raises ``WorkerNotFound`` for it.
+
+        Args:
+            worker_id: The worker's UUID as a string.
+
+        Returns:
+            The owning account's ID, or None when no worker has this ID.
+        """
+        cache_name = f"cached_worker_owner_id_{worker_id}"
+        cached_owner_id = hr.horde_r_get(cache_name)
+        if cached_owner_id is not None:
+            return int(cached_owner_id)
+        owner_id = database.find_worker_owner_id(worker_id)
+        if owner_id is not None:
+            hr.horde_r_setex(cache_name, self.DETAILS_CACHE_LIFETIME, owner_id)
+        return owner_id
 
 
 class WorkerSingleName(WorkerSingleBase):
@@ -2466,7 +2495,10 @@ class WorkerSingleName(WorkerSingleBase):
         "apikey",
         type=str,
         required=False,
-        help="The Moderator or Owner API key.",
+        help=(
+            "An API key. The worker owner's key adds owner, messages, ipaddr and contact. "
+            "A moderator's key adds those and also paused and suspicious."
+        ),
         location="headers",
     )
     get_parser.add_argument(
@@ -2506,7 +2538,10 @@ class WorkerSingle(WorkerSingleBase):
         "apikey",
         type=str,
         required=False,
-        help="The Moderator or Owner API key.",
+        help=(
+            "An API key. The worker owner's key adds owner, messages, ipaddr and contact. "
+            "A moderator's key adds those and also paused and suspicious."
+        ),
         location="headers",
     )
     get_parser.add_argument(
