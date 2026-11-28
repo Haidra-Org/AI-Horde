@@ -20,6 +20,8 @@ Public members:
   review signals.
 - [`assess_linked_transfer`][horde.account_links.assess_linked_transfer] and
   [`report_linked_transfer`][horde.account_links.report_linked_transfer]: the advisory transfer check.
+- [`report_shared_network_generation`][horde.account_links.report_shared_network_generation]: the advisory check of a
+  generation fulfilled from the requester's network.
 - [`list_account_links`][horde.account_links.list_account_links] and
   [`list_subject_accounts`][horde.account_links.list_subject_accounts]: the moderator views.
 - [`purge_expired_account_links`][horde.account_links.purge_expired_account_links]: the retention job.
@@ -51,6 +53,8 @@ from horde.logger import logger
 from horde.metrics import (
     account_links_decisions,
     account_links_purged,
+    account_links_shared_network_generation_kudos,
+    account_links_shared_network_generations,
 )
 from horde.recaptcha import linked_network_min_score
 from horde.suspicions import Suspicions
@@ -63,6 +67,7 @@ if TYPE_CHECKING:
 __all__ = [
     "LINKED_TRANSFER_EVENT",
     "REGISTRATION_EVENT",
+    "SHARED_NETWORK_GENERATION_EVENT",
     "AccountLinkLimits",
     "AccountLinkPolicy",
     "AccountLinkWindows",
@@ -81,6 +86,7 @@ __all__ = [
     "record_account_link",
     "report_linked_transfer",
     "report_registration",
+    "report_shared_network_generation",
 ]
 
 
@@ -130,6 +136,8 @@ class AccountLinkPolicy(StrEnum):
     PSEUDONYMOUS_REGISTRATION = "pseudonymous_registration"
     OAUTH_REGISTRATION = "oauth_registration"
     KUDOS_TRANSFER = "kudos_transfer"
+    STYLE_SURCHARGE = "style_surcharge"
+    """A style surcharge paid by the requester to the style's author."""
 
 
 class LinkDecisionOutcome(StrEnum):
@@ -619,6 +627,56 @@ def report_linked_transfer(
         dest_user_id=dest_user.id,
         amount=amount,
         shared_networks=assessment.shared_networks,
+    )
+
+
+SHARED_NETWORK_GENERATION_EVENT: str = "horde.account_links.shared_network_generation"
+"""The name of the structured event emitted for a generation where a registered requester and the worker shared a network."""
+
+
+def report_shared_network_generation(
+    *,
+    requester: User,
+    requester_ipaddr: str | None,
+    worker_owner_id: int,
+    worker_id: str,
+    worker_ipaddr: str | None,
+    kudos: float,
+) -> None:
+    """Count completed generations on the requester's network.
+
+    Compare the request address and the worker's latest address by network pseudonym. Exclude requests from
+    the worker's owner. Count matches by requester kind and log ``SHARED_NETWORK_GENERATION_EVENT`` only for
+    registered requesters. The event includes account and worker IDs and the kudos earned.
+
+    Args:
+        requester: The account that made the request.
+        requester_ipaddr: The request's source address.
+        worker_owner_id: The worker owner's account ID.
+        worker_id: The worker's ID.
+        worker_ipaddr: The worker's latest address.
+        kudos: The kudos of the generation.
+
+    Performance:
+        At most two HMAC computations and zero database queries.
+    """
+    if requester.id == worker_owner_id or not requester_ipaddr or not worker_ipaddr:
+        return
+    requester_subject = _subject_key_for(requester_ipaddr)
+    if requester_subject is None or requester_subject != _subject_key_for(worker_ipaddr):
+        return
+    requester_kind = "anonymous" if requester.is_anon() else "registered"
+    attributes = {"horde.requester": requester_kind}
+    account_links_shared_network_generations.add(1, attributes)
+    account_links_shared_network_generation_kudos.add(float(kudos), attributes)
+    if requester.is_anon():
+        return
+    logfire.info(
+        SHARED_NETWORK_GENERATION_EVENT,
+        requester_id=requester.id,
+        worker_owner_id=worker_owner_id,
+        worker_id=worker_id,
+        kudos=float(kudos),
     )
 
 

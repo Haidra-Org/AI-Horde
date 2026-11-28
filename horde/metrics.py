@@ -1439,8 +1439,21 @@ account_links_decisions = logfire.metric_counter(
     unit="1",
     description=(
         "Decisions of the linked-account policies, by horde.policy (pseudonymous_registration, oauth_registration, "
-        "kudos_transfer) and horde.outcome (allowed, refused, flagged, advisory, verified)"
+        "kudos_transfer, style_surcharge) and horde.outcome (allowed, refused, flagged, advisory, verified)"
     ),
+)
+account_links_shared_network_generations = logfire.metric_counter(
+    "horde.account_links.shared_network_generations",
+    unit="1",
+    description=(
+        "Completed generations where the requester and the worker were on the same network and are different "
+        "accounts, by horde.requester (registered, anonymous)"
+    ),
+)
+account_links_shared_network_generation_kudos = logfire.metric_counter(
+    "horde.account_links.shared_network_generations.kudos",
+    unit="kudos",
+    description="Kudos of the generations counted in horde.account_links.shared_network_generations, by horde.requester",
 )
 account_links_purged = logfire.metric_counter(
     "horde.account_links.purged",

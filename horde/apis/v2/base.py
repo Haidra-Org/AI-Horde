@@ -44,7 +44,12 @@ from horde.access_control import (
     refuse_sharedkey_request,
     resolve_sharedkey_workers,
 )
-from horde.account_links import record_account_link
+from horde.account_links import (
+    AccountLinkPolicy,
+    assess_linked_transfer,
+    record_account_link,
+    report_linked_transfer,
+)
 from horde.apis.models.v2 import Models, Parsers
 from horde.apis.request_utils import get_current_passkey_owner, get_remoteaddr
 from horde.argparser import args
@@ -430,6 +435,7 @@ class GenerateTemplate(Resource):
                 # stale-request cleanup after it expires.
                 logger.exception("Could not delete the waiting prompt of a failed admission.")
             raise
+        self.report_linked_style_surcharge()
         # We use the wp.kudos to avoid calling the model twice.
         self.kudos = self.wp.kudos
 
@@ -1236,6 +1242,26 @@ class GenerateTemplate(Resource):
             author_id=self.existing_style.user_id,
             amount=Decimal(STYLE_OWNER_REWARD),
             style_type=self.existing_style.style_type,
+        )
+
+    def report_linked_style_surcharge(self) -> None:
+        """Report a style surcharge paid to a style author who shares a network with the requester.
+
+        Use the linked-transfer event for surcharges. Generation proceeds normally.
+
+        Performance:
+            One query on the account links for an activated request with a surcharge, and none for other requests.
+        """
+        if not self.style_kudos or self.existing_style is None:
+            return
+        author = self.existing_style.user
+        assessment = assess_linked_transfer(self.user, author)
+        report_linked_transfer(
+            assessment,
+            self.user,
+            author,
+            policy=AccountLinkPolicy.STYLE_SURCHARGE,
+            amount=float(STYLE_OWNER_REWARD),
         )
 
     def get_supplied_template_fields(self):

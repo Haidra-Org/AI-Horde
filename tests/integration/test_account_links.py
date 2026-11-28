@@ -811,3 +811,208 @@ class TestRegistration:
         assert (event["policy"], event["outcome"], event["linked_restricted_user_ids"]) == ("oauth_registration", "flagged", [banned_id])
         assert ban_ip not in repr(event)
         assert telemetry.notices == []
+
+
+WORKER_BRIDGE_AGENT: str = "AI Horde Worker reGen:9.0.1-citests:https://github.com/Haidra-Org/horde-worker-reGen"
+"""The bridge agent of the worker in the generation tests."""
+WORKER_MODELS: list[str] = IMAGE_REQUEST["models"]
+"""The models of the worker and of its requests. Worker owners in these tests are customizers, so the model reference
+does not need to list them."""
+
+
+SURCHARGED_STYLE: dict[str, Any] = {
+    "name": "linked surcharge test style",
+    "info": "a style used by other accounts, which pay its author a surcharge",
+    "public": True,
+    "prompt": "{p}, as a test###{np}",
+    "nsfw": False,
+    "params": {"width": 512, "height": 512, "steps": 8, "cfg_scale": 1.5, "sampler_name": "k_euler_a"},
+    "models": IMAGE_REQUEST["models"],
+}
+"""A public image style. A request by another account with this style pays the author a surcharge.
+
+Style names are unique on the horde, so each test adds a suffix to the name."""
+
+
+class TestStyleSurcharge:
+    """A style surcharge moves kudos from the requester to the style's author, so a farm can cash out through a style.
+
+    The surcharge is reported in the same way as a transfer between linked accounts. The request is not affected.
+    """
+
+    @staticmethod
+    def _create_style(client: FlaskClient, author: ApiUser) -> str:
+        style = {**SURCHARGED_STYLE, "name": f"{SURCHARGED_STYLE['name']} {uuid.uuid4().hex[:8]}"}
+        response = client.post("/api/v2/styles/image", json=style, headers=_headers(author.api_key))
+        assert response.status_code == 200, response.get_data(as_text=True)
+        return response.get_json()["id"]
+
+    @staticmethod
+    def _styled_request(client: FlaskClient, requester: ApiUser, style_id: str, ipaddr: str) -> None:
+        response = client.post(
+            "/api/v2/generate/async",
+            json={**IMAGE_REQUEST, "style": style_id},
+            headers=_headers(requester.api_key),
+            environ_base={"REMOTE_ADDR": ipaddr},
+        )
+        assert response.status_code == 202, response.get_data(as_text=True)
+        client.delete(f"/api/v2/generate/status/{response.get_json()['id']}", headers=_headers(requester.api_key))
+
+    def test_a_surcharge_paid_to_an_author_on_the_requesters_network_is_reported(
+        self, client: FlaskClient, funded, telemetry: Telemetry
+    ) -> None:
+        from horde.account_links import LINKED_TRANSFER_EVENT
+
+        author, farm = funded(customizer=True), funded()
+        shared_ip = _unique_ip()
+        _generate_from(client, author, shared_ip)
+        style_id = self._create_style(client, author)
+
+        self._styled_request(client, farm, style_id, shared_ip)
+
+        [event] = telemetry.events(LINKED_TRANSFER_EVENT)
+        assert event["policy"] == "style_surcharge"
+        assert (event["source_user_id"], event["dest_user_id"]) == (farm.id, author.id)
+        assert shared_ip not in repr(event)
+
+    def test_a_surcharge_paid_to_an_author_on_another_network_is_not_reported(
+        self, client: FlaskClient, funded, telemetry: Telemetry
+    ) -> None:
+        from horde.account_links import LINKED_TRANSFER_EVENT
+
+        author, requester = funded(customizer=True), funded()
+        _generate_from(client, author, _unique_ip())
+        style_id = self._create_style(client, author)
+
+        self._styled_request(client, requester, style_id, _unique_ip())
+
+        assert telemetry.events(LINKED_TRANSFER_EVENT) == []
+
+    def test_an_author_using_their_own_style_pays_no_surcharge_and_is_not_reported(
+        self, client: FlaskClient, funded, telemetry: Telemetry
+    ) -> None:
+        from horde.account_links import LINKED_TRANSFER_EVENT
+
+        author = funded(customizer=True)
+        author_ip = _unique_ip()
+        _generate_from(client, author, author_ip)
+        style_id = self._create_style(client, author)
+
+        self._styled_request(client, author, style_id, author_ip)
+
+        assert telemetry.events(LINKED_TRANSFER_EVENT) == []
+
+
+@pytest.mark.object_storage
+class TestSharedNetworkGeneration:
+    """A worker that fulfils requests sent from its own network can earn kudos from accounts that its owner controls.
+
+    Such generations are counted, and those for a registered requester are reported for review. The generation and its
+    kudos are not affected.
+    """
+
+    @staticmethod
+    def _fulfil(client: FlaskClient, requester: ApiUser, request_ip: str, worker_owner: ApiUser, worker_ip: str) -> float:
+        """Send one image request, fulfil it with a new worker of ``worker_owner`` and return the worker's reward."""
+        request_body = {**IMAGE_REQUEST, "params": {**IMAGE_REQUEST["params"], "n": 1}, "models": WORKER_MODELS, "trusted_workers": False}
+        request = client.post(
+            "/api/v2/generate/async", json=request_body, headers=_headers(requester.api_key), environ_base={"REMOTE_ADDR": request_ip}
+        )
+        assert request.status_code == 202, request.get_data(as_text=True)
+        request_id = request.get_json()["id"]
+        pop_body = {
+            "name": f"shared network worker {uuid.uuid4().hex[:8]}",
+            "models": WORKER_MODELS,
+            "bridge_agent": WORKER_BRIDGE_AGENT,
+            "nsfw": True,
+            "max_pixels": 4194304,
+            "amount": 1,
+        }
+        try:
+            pop = client.post(
+                "/api/v2/generate/pop", json=pop_body, headers=_headers(worker_owner.api_key), environ_base={"REMOTE_ADDR": worker_ip}
+            )
+            assert pop.status_code == 200, pop.get_data(as_text=True)
+            job_id = pop.get_json()["id"]
+            assert job_id is not None, pop.get_json()
+            submit = client.post(
+                "/api/v2/generate/submit",
+                json={"id": job_id, "generation": "R2", "state": "ok", "seed": 0},
+                headers=_headers(worker_owner.api_key),
+                environ_base={"REMOTE_ADDR": worker_ip},
+            )
+            assert submit.status_code == 200, submit.get_data(as_text=True)
+            return float(submit.get_json()["reward"])
+        finally:
+            client.delete(f"/api/v2/generate/status/{request_id}", headers=_headers(requester.api_key))
+
+    def test_a_generation_requested_from_the_workers_network_is_reported_with_its_kudos(
+        self, client: FlaskClient, funded, telemetry: Telemetry
+    ) -> None:
+        from horde.account_links import SHARED_NETWORK_GENERATION_EVENT
+
+        requester, worker_owner = funded(), funded(customizer=True)
+        shared_ip = _unique_ip()
+
+        reward = self._fulfil(client, requester, shared_ip, worker_owner, shared_ip)
+
+        [event] = telemetry.events(SHARED_NETWORK_GENERATION_EVENT)
+        assert (event["requester_id"], event["worker_owner_id"]) == (requester.id, worker_owner.id)
+        assert event["kudos"] == pytest.approx(reward)
+        assert shared_ip not in repr(event)
+
+    def test_a_generation_requested_from_another_network_is_not_reported(self, client: FlaskClient, funded, telemetry: Telemetry) -> None:
+        from horde.account_links import SHARED_NETWORK_GENERATION_EVENT
+
+        requester, worker_owner = funded(), funded(customizer=True)
+
+        self._fulfil(client, requester, _unique_ip(), worker_owner, _unique_ip())
+
+        assert telemetry.events(SHARED_NETWORK_GENERATION_EVENT) == []
+
+    def test_an_owner_generating_with_their_own_worker_is_not_reported(self, client: FlaskClient, funded, telemetry: Telemetry) -> None:
+        """Generations for the worker's owner are excluded from shared-network reporting."""
+        from horde.account_links import SHARED_NETWORK_GENERATION_EVENT
+
+        owner = funded(customizer=True)
+        shared_ip = _unique_ip()
+
+        self._fulfil(client, owner, shared_ip, owner, shared_ip)
+
+        assert telemetry.events(SHARED_NETWORK_GENERATION_EVENT) == []
+
+    @pytest.mark.parametrize("anonymous", [True, False], ids=["anonymous", "registered"])
+    def test_every_requester_is_counted_and_only_a_registered_one_is_reported(
+        self, app: Flask, funded, telemetry: Telemetry, monkeypatch: pytest.MonkeyPatch, anonymous: bool
+    ) -> None:
+        """A person who uses the anonymous key against their own worker at home matches on every generation.
+
+        The anonymous account does not identify anyone to review, so those generations are counted without an event.
+        """
+        from horde import account_links
+        from horde.account_links import SHARED_NETWORK_GENERATION_EVENT
+        from horde.classes.base.user import User
+        from horde.flask import db
+
+        generations, generation_kudos = _Recorder(), _Recorder()
+        monkeypatch.setattr(account_links, "account_links_shared_network_generations", generations)
+        monkeypatch.setattr(account_links, "account_links_shared_network_generation_kudos", generation_kudos)
+        worker_owner = funded()
+        requester_id = 0 if anonymous else funded().id
+        shared_ip = _unique_ip()
+
+        with app.app_context():
+            account_links.report_shared_network_generation(
+                requester=db.session.get(User, requester_id),
+                requester_ipaddr=shared_ip,
+                worker_owner_id=worker_owner.id,
+                worker_id=str(uuid.uuid4()),
+                worker_ipaddr=shared_ip,
+                kudos=10,
+            )
+
+        requester_kind = "anonymous" if anonymous else "registered"
+        assert generations.calls == [(1, {"horde.requester": requester_kind})]
+        assert generation_kudos.calls == [(10.0, {"horde.requester": requester_kind})]
+        reported_requesters = [event["requester_id"] for event in telemetry.events(SHARED_NETWORK_GENERATION_EVENT)]
+        assert reported_requesters == ([] if anonymous else [requester_id])
