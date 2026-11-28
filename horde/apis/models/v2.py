@@ -7,7 +7,13 @@ from typing import Any, override
 
 from flask_restx import fields, reqparse
 
-from horde.access_control import SHAREDKEY_GRANTABLE_ROLES
+from horde.access_control import (
+    OWNER_SETTABLE_STATUSES,
+    SHAREDKEY_GRANTABLE_ROLES,
+    SharedKeyLimits,
+    SharedKeyScope,
+    SharedKeyStatus,
+)
 from horde.classes.base.prompt_moderation import (
     MAX_NOTE_CHARACTERS,
     EvidenceHoldSource,
@@ -1230,6 +1236,12 @@ class Models:
         )
 
         sharedkey_policy_fields = {
+            "scopes": fields.List(
+                fields.String(enum=[scope.value for scope in SharedKeyScope]),
+                required=False,
+                min_items=1,
+                description="Allowed request types. New keys allow both scopes by default.",
+            ),
             "roles": fields.List(
                 fields.String(enum=[role.value for role in SHAREDKEY_GRANTABLE_ROLES]),
                 required=False,
@@ -1238,6 +1250,37 @@ class Models:
                     "A key created without roles gets trusted when your account "
                     "can grant it, and does not get any other role. "
                     "Account restrictions still apply. You cannot grant the moderator, special or service role."
+                ),
+            ),
+            "allowed_models": fields.List(
+                fields.String(example="stable_diffusion", min_length=1, max_length=SharedKeyLimits.MAX_MODEL_NAME_CHARACTERS),
+                required=False,
+                min_items=1,
+                max_items=SharedKeyLimits.MAX_ALLOWED_MODELS,
+                description=(
+                    "Allowed models. Text requests without models use this list. Image requests without models use "
+                    "the default model, which must be on the list. If a style supplies both the key and the models, "
+                    "the list does not apply. On update, omit this field to keep the list or send null to clear it."
+                ),
+            ),
+            "allowed_workers": fields.List(
+                fields.String(example="00000000-0000-0000-0000-000000000000"),
+                required=False,
+                min_items=1,
+                max_items=SharedKeyLimits.MAX_ALLOWED_WORKERS,
+                description=(
+                    "Allowed worker IDs. Requests may select a subset of these workers. If a request lists workers, "
+                    "worker_blacklist must be false. The list also applies when a style supplies the key. "
+                    "On update, omit this field to keep the list or send null to clear it."
+                ),
+            ),
+            "max_concurrency": fields.Integer(
+                min=-1,
+                max=SharedKeyLimits.MAX_CONCURRENCY,
+                required=False,
+                description=(
+                    "Maximum number of generations waiting for a worker under this key. The account limit also applies. "
+                    "-1 means only your account's limit applies."
                 ),
             ),
         }
@@ -1290,6 +1333,24 @@ class Models:
                     description="The maximum amount of text tokens this key can generate per job. -1 means unlimited.",
                 ),
                 **sharedkey_policy_fields,
+                "allowed_networks": fields.List(
+                    fields.String(example="203.0.113.0/24"),
+                    required=False,
+                    min_items=1,
+                    max_items=SharedKeyLimits.MAX_ALLOWED_NETWORKS,
+                    description=(
+                        "Allowed IP addresses or CIDR ranges. An IPv6 range must contain the client's entire /64 network "
+                        "to match. On update, omit this field to keep the list or send null to clear it."
+                    ),
+                ),
+                "status": fields.String(
+                    required=False,
+                    enum=sorted(status.value for status in OWNER_SETTABLE_STATUSES),
+                    description=(
+                        "Set suspended_by_owner to suspend the key or active to reactivate it. Only a moderator can "
+                        "reactivate a key suspended by a moderator."
+                    ),
+                ),
             },
         )
 
@@ -1341,6 +1402,24 @@ class Models:
                     description="The maximum amount of text tokens this key can generate per job. -1 means unlimited.",
                 ),
                 **sharedkey_policy_fields,
+                "status": fields.String(
+                    enum=[status.value for status in SharedKeyStatus],
+                    description="Current key status. A suspended status identifies who suspended the key.",
+                ),
+                "allowed_networks": fields.List(
+                    fields.String(),
+                    allow_null=True,
+                    description="Allowed networks. Visible only to the owner and moderators.",
+                ),
+                "status_reason": fields.String(
+                    allow_null=True,
+                    description="Reason for the latest status change. Visible only to the owner and moderators.",
+                ),
+                "status_changed": fields.DateTime(
+                    dt_format="rfc822",
+                    allow_null=True,
+                    description="Time of the latest status change. Visible only to the owner and moderators.",
+                ),
             },
         )
 

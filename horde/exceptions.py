@@ -242,8 +242,16 @@ KNOWN_RC = [
     "ChatProgressUnavailable",
     "ChatJobAborted",
     "NoEligibleWorker",
+    "SharedKeySuspended",
+    "SharedKeyScopeDenied",
+    "SharedKeyNetworkDenied",
+    "SharedKeyModelDenied",
+    "SharedKeyWorkerDenied",
+    "SharedKeyConcurrencyExceeded",
     "InvalidSharedKeyPolicy",
     "SharedKeyRoleNotHeld",
+    "SharedKeyStatusForbidden",
+    "SharedKeyModeratorSuspension",
 ]
 
 

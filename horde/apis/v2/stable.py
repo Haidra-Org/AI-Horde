@@ -334,7 +334,7 @@ class ImageAsyncGenerate(GenerateTemplate):
             censor_nsfw=self.args.censor_nsfw,
             trusted_workers=self.args.trusted_workers,
             validated_backends=self.args.validated_backends,
-            worker_blacklist=self.args.worker_blacklist,
+            worker_blacklist=self.worker_blacklist,
             slow_workers=self.args.slow_workers,
             extra_slow_workers=self.args.extra_slow_workers,
             source_processing=self.args.source_processing,
@@ -526,6 +526,7 @@ class ImageAsyncGenerate(GenerateTemplate):
         if self.existing_style.style_type != "image":
             raise e.BadRequest("Text styles cannot be used on image requests", rc="StyleMismatch")
         self.models = self.existing_style.get_model_names()
+        self.style_chose_models = True
         requested_params = self.params
         resolved_template_fields = self.apply_style_contract(self.existing_style)
         self.negprompt = ""

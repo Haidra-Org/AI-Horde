@@ -1,16 +1,24 @@
 -- Run with psql in its default autocommit mode and pass -v ON_ERROR_STOP=1 so a
 -- failure stops the migration. Every statement can be run again safely.
 --
--- Shared key policy. The roles column has no default when it is added, so
--- PostgreSQL adds it in the catalogue without rewriting user_sharedkeys. An
--- existing key gets the trusted role when its owner holds the trusted role, and
--- does not get any other role. A request through a key acts only with the roles
--- that the key's owner holds.
--- Apply this before deploying 6.1.0, because the new code reads this column.
+-- Shared key policy. Every new column is nullable or has a constant default, so
+-- PostgreSQL adds it in the catalogue without rewriting user_sharedkeys. Existing
+-- keys get both scopes. An existing key gets the trusted role when its owner holds
+-- the trusted role, and does not get any other role. A grant applies only while
+-- the key owner remains eligible. Moderator exemptions do not apply to shared keys.
+-- Apply this before deploying 6.1.0, because the new code reads these columns.
 SET lock_timeout = '3s';
 
 ALTER TABLE user_sharedkeys
-  ADD COLUMN IF NOT EXISTS roles JSONB;
+  ADD COLUMN IF NOT EXISTS scopes JSONB NOT NULL DEFAULT '["image_generation", "text_generation"]'::jsonb,
+  ADD COLUMN IF NOT EXISTS roles JSONB,
+  ADD COLUMN IF NOT EXISTS allowed_models JSONB,
+  ADD COLUMN IF NOT EXISTS max_concurrency INTEGER NOT NULL DEFAULT -1,
+  ADD COLUMN IF NOT EXISTS allowed_networks JSONB,
+  ADD COLUMN IF NOT EXISTS allowed_workers JSONB,
+  ADD COLUMN IF NOT EXISTS status VARCHAR(32) NOT NULL DEFAULT 'active',
+  ADD COLUMN IF NOT EXISTS status_reason VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS status_changed TIMESTAMP WITHOUT TIME ZONE;
 
 -- A key inserted without a role list gets an empty one. The default is set before
 -- the backfill so that a key created by the running code during the migration

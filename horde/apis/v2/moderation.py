@@ -2,11 +2,11 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Expose moderator-only review of retained evidence, promotion candidates, and paused workers.
+"""Expose moderator-only review of retained evidence, promotion candidates and paused workers, and moderator
+suspension of shared keys.
 
-Every resource here requires a moderator ``apikey`` and answers with
-``Cache-Control: private, no-store``: the payloads carry account identity,
-IP addresses, and retained prompt text.
+Every resource here requires a moderator ``apikey``. Every response has ``Cache-Control: private, no-store``, because
+the payloads hold account identity, IP addresses, network pseudonyms, key policies and retained prompt text.
 """
 
 from __future__ import annotations
@@ -16,16 +16,20 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from flask_restx import Resource, inputs, reqparse
+from flask_restx import Resource, fields, inputs, reqparse
 
 import horde.apis.limiter_api as lim
 from horde import exceptions as e
 from horde import r2
+from horde.access_control import MODERATOR_SETTABLE_STATUSES, SharedKeyActor, SharedKeyLimits, SharedKeyStatus
 from horde.apis.v2.base import api, check_for_mod, models
 from horde.classes.base.prompt_moderation import MAX_NOTE_CHARACTERS, EvidenceTextState, PromptModerationReason
+from horde.classes.base.user import UserSharedKey
 from horde.countermeasures import CounterMeasures
+from horde.database import functions as database
 from horde.database import moderation as moderation_db
 from horde.database import prompt_moderation as evidence_db
+from horde.database.sharedkeys import change_sharedkey_status
 from horde.flask import db
 from horde.limiter import limiter
 from horde.suspicions import Suspicions
@@ -143,10 +147,20 @@ def _assert_ip_subject_key(value: str | None) -> str | None:
     return value
 
 
-def _assert_note(note: str) -> None:
-    if not note.strip() or len(note) > MAX_NOTE_CHARACTERS or "\x00" in note:
+def _assert_note(note: str, *, field: str = "note", maximum: int = MAX_NOTE_CHARACTERS) -> None:
+    """Validate moderator text against the length and character limits.
+
+    Args:
+        note: The text a moderator sent.
+        field: The request field, for the message.
+        maximum: The most characters the field's column holds.
+
+    Raises:
+        e.BadRequest: With ``InvalidModerationNote``.
+    """
+    if not note.strip() or len(note) > maximum or "\x00" in note:
         raise e.BadRequest(
-            f"note must be 1 to {MAX_NOTE_CHARACTERS} characters and contain no NUL characters",
+            f"{field} must be 1 to {maximum} characters and contain no NUL characters",
             rc="InvalidModerationNote",
         )
 
@@ -435,3 +449,108 @@ class OperationsWorkerSuspicionEvents(Resource):
         # The page is fully materialized; release the pooled connection before marshalling.
         db.session.remove()
         return page, 200, PRIVATE_HEADERS
+
+
+_moderator_sharedkey_model = api.model(
+    "ModeratorSharedKey",
+    {
+        "owner_id": fields.Integer(description="User ID of the key owner."),
+        "sharedkey": fields.Nested(models.response_model_sharedkey_details, description="The key, with its private policy."),
+    },
+)
+_moderator_sharedkey_status_input = api.model(
+    "ModeratorSharedKeyStatusInput",
+    {
+        "status": fields.String(
+            required=True,
+            enum=sorted(status.value for status in MODERATOR_SETTABLE_STATUSES),
+            description="Set suspended_by_moderator to suspend the key or active to lift any suspension.",
+        ),
+        "reason": fields.String(
+            required=True,
+            min_length=1,
+            max_length=SharedKeyLimits.MAX_STATUS_REASON_CHARACTERS,
+            description="Reason for the status change. The key owner can view it.",
+        ),
+    },
+)
+
+
+def _find_sharedkey_or_raise(sharedkey_id: str) -> UserSharedKey:
+    sharedkey = database.find_sharedkey(str(sharedkey_id))
+    if sharedkey is None:
+        raise e.InvalidAPIKey("Shared Key Not Found.", keytype="Shared")
+    return sharedkey
+
+
+class OperationsSharedKey(Resource):
+    """Let moderators inspect, suspend and reactivate any shared key."""
+
+    decorators = _moderator_limits()
+
+    get_parser = reqparse.RequestParser()
+    _add_moderator_credentials(get_parser)
+
+    @api.expect(get_parser)
+    @api.marshal_with(_moderator_sharedkey_model, code=200, description="The key and its private policy")
+    @api.response(401, "Invalid API Key", models.response_model_error)
+    @api.response(403, "Access Denied", models.response_model_error)
+    def get(self, sharedkey_id: str = "") -> tuple[dict[str, Any], int, dict[str, str]]:
+        """Return a shared key with its private policy.
+
+        Args:
+            sharedkey_id: The key's ID.
+
+        Returns:
+            The key and its owner.
+        """
+        self.args = self.get_parser.parse_args()
+        check_for_mod(self.args.apikey, "GET OperationsSharedKey")
+        return self._payload(_find_sharedkey_or_raise(sharedkey_id))
+
+    patch_parser = reqparse.RequestParser()
+    _add_moderator_credentials(patch_parser)
+    patch_parser.add_argument("status", type=str, required=True, location="json", help="The new status.")
+    patch_parser.add_argument("reason", type=str, required=True, location="json", help="The reason for the change.")
+
+    @api.expect(patch_parser, _moderator_sharedkey_status_input)
+    @api.marshal_with(_moderator_sharedkey_model, code=200, description="The key after the change")
+    @api.response(400, "Validation Error", models.response_model_error)
+    @api.response(401, "Invalid API Key", models.response_model_error)
+    @api.response(403, "Access Denied", models.response_model_error)
+    def patch(self, sharedkey_id: str = "") -> tuple[dict[str, Any], int, dict[str, str]]:
+        """Change the key's status and record the moderator's reason.
+
+        Args:
+            sharedkey_id: The key's ID.
+
+        Returns:
+            The key and its owner.
+
+        Raises:
+            e.BadRequest: The status is not one that a moderator sets, or the reason is empty or too long.
+        """
+        self.args = self.patch_parser.parse_args()
+        moderator = check_for_mod(self.args.apikey, "PATCH OperationsSharedKey")
+        sharedkey = _find_sharedkey_or_raise(sharedkey_id)
+        if self.args.status not in MODERATOR_SETTABLE_STATUSES:
+            raise e.BadRequest("status must be suspended_by_moderator or active.", rc="InvalidSharedKeyPolicy")
+        reason = (self.args.reason or "").strip()
+        _assert_note(reason, field="reason", maximum=SharedKeyLimits.MAX_STATUS_REASON_CHARACTERS)
+        change_sharedkey_status(
+            sharedkey,
+            SharedKeyStatus(self.args.status),
+            actor=SharedKeyActor.MODERATOR,
+            actor_user_id=moderator.id,
+            reason=reason,
+        )
+        db.session.commit()
+        return self._payload(sharedkey)
+
+    @staticmethod
+    def _payload(sharedkey: UserSharedKey) -> tuple[dict[str, Any], int, dict[str, str]]:
+        payload = {
+            "owner_id": sharedkey.user_id,
+            "sharedkey": sharedkey.get_details(include_private_policy=True),
+        }
+        return payload, 200, PRIVATE_HEADERS

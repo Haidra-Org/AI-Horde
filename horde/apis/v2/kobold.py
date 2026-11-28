@@ -270,7 +270,7 @@ class TextAsyncGenerate(GenerateTemplate):
             "softprompt": self.args.softprompt,
             "trusted_workers": self.args.trusted_workers,
             "validated_backends": self.args.validated_backends,
-            "worker_blacklist": self.args.worker_blacklist,
+            "worker_blacklist": self.worker_blacklist,
             "slow_workers": self.args.slow_workers,
             "ipaddr": self.user_ip,
             "safe_ip": True,
@@ -673,6 +673,7 @@ class TextAsyncGenerate(GenerateTemplate):
         if self.existing_style.style_type != "text":
             raise e.BadRequest("Image styles cannot be used on text requests", rc="StyleMismatch")
         self.models = self.existing_style.get_model_names()
+        self.style_chose_models = True
         resolved_template_fields = self.apply_style_contract(self.existing_style)
         self.literal_template_fields = count_literal_text_template_fields(self.existing_style.prompt)
         self.prompt = format_text_style_prompt(

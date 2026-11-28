@@ -54,6 +54,32 @@ IPV6_SUBJECT_PREFIX_LENGTH: int = 64
 IPv6 clients commonly receive a /64 and rotate addresses within it, so a single IPv6 address does not follow a client.
 """
 
+IPV4_MAPPED_PREFIX_LENGTH: int = 96
+"""The length of the ``::ffff:0:0/96`` prefix in front of the IPv4 address in an IPv4-mapped IPv6 address."""
+
+
+def mapped_ipv4_network(network: ipaddress.IPv4Network | ipaddress.IPv6Network) -> ipaddress.IPv4Network | None:
+    """Return the IPv4 network that an IPv4-mapped IPv6 network stands for, or None for any other network.
+
+    Dual-stack sockets report an IPv4 client as an IPv4-mapped IPv6 address, such as ``::ffff:192.0.2.7``. The IPv4
+    network keeps the bits after the mapped prefix, so ``::ffff:192.0.2.0/120`` stands for ``192.0.2.0/24`` and
+    ``::ffff:192.0.2.7/128`` for ``192.0.2.7/32``.
+
+    Args:
+        network: A parsed network.
+
+    Returns:
+        The IPv4 network, or None when the network is IPv4 or its address is not IPv4-mapped.
+    """
+    if not isinstance(network, ipaddress.IPv6Network):
+        return None
+    mapped_address = network.network_address.ipv4_mapped
+    if mapped_address is None:
+        return None
+    mapped_prefix_length = max(network.prefixlen - IPV4_MAPPED_PREFIX_LENGTH, 0)
+    return ipaddress.IPv4Network(f"{mapped_address}/{mapped_prefix_length}", strict=False)
+
+
 IP_SUBJECT_SECRET_ENV: str = "secret_key"
 """The environment variable holding the deployment secret that keys address pseudonyms.
 
@@ -442,11 +468,11 @@ class CounterMeasures:
             if not is_single_address:
                 raise ValueError(f"{ipaddr!r} is an IPv4 network, not an address")
             return str(network.network_address)
-        mapped_address = network.network_address.ipv4_mapped
-        if mapped_address is not None:
+        mapped_network = mapped_ipv4_network(network)
+        if mapped_network is not None:
             if not is_single_address:
                 raise ValueError(f"{ipaddr!r} is an IPv4-mapped network, not an address")
-            return str(mapped_address)
+            return str(mapped_network.network_address)
         if network.prefixlen < IPV6_SUBJECT_PREFIX_LENGTH:
             raise ValueError(f"{ipaddr!r} is wider than one IPv6 /{IPV6_SUBJECT_PREFIX_LENGTH}")
         return str(network.supernet(new_prefix=IPV6_SUBJECT_PREFIX_LENGTH))

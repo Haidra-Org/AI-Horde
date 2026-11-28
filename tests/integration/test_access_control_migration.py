@@ -38,7 +38,19 @@ EXISTING_KEY_ID = "00000000-0000-0000-0000-0000000000aa"
 """A key that existed before the migration, owned by a trusted account."""
 OTHER_KEY_ID = "00000000-0000-0000-0000-0000000000bb"
 """A key that existed before the migration, owned by a service account whose trusted role was removed."""
-NEW_SHAREDKEY_COLUMNS = ("roles",)
+EVERY_SCOPE = ["image_generation", "text_generation"]
+"""The scopes of every key that existed before the migration, and of a new key."""
+NEW_SHAREDKEY_COLUMNS = (
+    "scopes",
+    "roles",
+    "allowed_models",
+    "max_concurrency",
+    "allowed_networks",
+    "allowed_workers",
+    "status",
+    "status_reason",
+    "status_changed",
+)
 """The columns added to ``user_sharedkeys`` by the migration."""
 ABSENT = "<absent>"
 
@@ -94,22 +106,34 @@ def migrated_schema(pg_dsn: str) -> Iterator[sqlalchemy.Connection]:
         drop_schema(pg_dsn, schema_name)
 
 
-def _roles_of(connection: sqlalchemy.Connection, sharedkey_id: str) -> Any:
-    return connection.execute(
-        sqlalchemy.text("SELECT roles FROM user_sharedkeys WHERE id = CAST(:sharedkey_id AS uuid)"),
+def _scopes_and_roles_of(connection: sqlalchemy.Connection, sharedkey_id: str) -> tuple[Any, Any]:
+    scopes, roles = connection.execute(
+        sqlalchemy.text("SELECT scopes, roles FROM user_sharedkeys WHERE id = CAST(:sharedkey_id AS uuid)"),
         {"sharedkey_id": sharedkey_id},
-    ).scalar_one()
+    ).one()
+    return scopes, roles
 
 
-def test_a_trusted_owners_existing_key_keeps_the_trusted_role(migrated_schema: sqlalchemy.Connection) -> None:
-    """Keys in use on the day of the deploy must keep a trusted owner's trusted allowances."""
-    assert _roles_of(migrated_schema, EXISTING_KEY_ID) == ["trusted"]
+def test_a_trusted_owners_existing_key_keeps_working_with_every_scope_and_the_trusted_role(
+    migrated_schema: sqlalchemy.Connection,
+) -> None:
+    """Keys in use on the day of the deploy must stay active and unlimited, and a trusted owner's key keeps the trusted
+    allowances."""
+    row = migrated_schema.execute(
+        sqlalchemy.text(
+            "SELECT scopes, roles, allowed_models, allowed_networks, allowed_workers, max_concurrency, status, status_reason "
+            "FROM user_sharedkeys WHERE id = CAST(:sharedkey_id AS uuid)",
+        ),
+        {"sharedkey_id": EXISTING_KEY_ID},
+    ).one()
+
+    assert tuple(row) == (EVERY_SCOPE, ["trusted"], None, None, None, -1, "active", None)
 
 
 def test_an_existing_key_of_an_owner_without_the_trusted_role_does_not_get_any_role(migrated_schema: sqlalchemy.Connection) -> None:
     """The migration grants only ``trusted``, and only for a trusted role row with a true value. The owner's other roles
     apply to the key only when the owner grants them."""
-    assert _roles_of(migrated_schema, OTHER_KEY_ID) == []
+    assert _scopes_and_roles_of(migrated_schema, OTHER_KEY_ID) == (EVERY_SCOPE, [])
 
 
 def test_a_key_created_after_the_migration_does_not_have_any_role(migrated_schema: sqlalchemy.Connection) -> None:
@@ -123,7 +147,7 @@ def test_a_key_created_after_the_migration_does_not_have_any_role(migrated_schem
         {"sharedkey_id": new_key_id},
     )
 
-    assert _roles_of(migrated_schema, new_key_id) == []
+    assert _scopes_and_roles_of(migrated_schema, new_key_id) == (EVERY_SCOPE, [])
 
 
 def test_running_the_migration_again_keeps_an_owner_role_list(migrated_schema: sqlalchemy.Connection) -> None:
@@ -136,7 +160,7 @@ def test_running_the_migration_again_keeps_an_owner_role_list(migrated_schema: s
 
     _apply_migration(migrated_schema)
 
-    assert _roles_of(migrated_schema, EXISTING_KEY_ID) == []
+    assert _scopes_and_roles_of(migrated_schema, EXISTING_KEY_ID) == (EVERY_SCOPE, [])
 
 
 @dataclass
@@ -173,8 +197,8 @@ def test_an_existing_key_acts_with_the_trusted_role_and_not_with_the_service_rol
     the service role."""
     from horde.access_control import RequestPrincipal
 
-    trusted_owner_roles = _roles_of(migrated_schema, EXISTING_KEY_ID)
-    service_owner_roles = _roles_of(migrated_schema, OTHER_KEY_ID)
+    _, trusted_owner_roles = _scopes_and_roles_of(migrated_schema, EXISTING_KEY_ID)
+    _, service_owner_roles = _scopes_and_roles_of(migrated_schema, OTHER_KEY_ID)
     trusted_principal = RequestPrincipal(user=_StubOwner(trusted=True), sharedkey=_StoredRolesKey(trusted_owner_roles))
     service_principal = RequestPrincipal(user=_StubOwner(id=2, service=True), sharedkey=_StoredRolesKey(service_owner_roles))
 
