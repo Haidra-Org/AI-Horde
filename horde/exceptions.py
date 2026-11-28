@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 
 from flask import Response, has_request_context, request
+from pydantic import ValidationError
 from werkzeug import exceptions as wze
 
 from horde import metrics
@@ -968,6 +969,25 @@ _NUL_BYTE_VALUE_ERROR_SIGNATURE = "NUL (0x00)"
 
 # PostgreSQL SQLSTATE for a detected deadlock (``psycopg2.errors.DeadlockDetected``).
 _DEADLOCK_PGCODE = "40P01"
+
+
+def validation_reasons(error: ValidationError) -> str:
+    """Format a Pydantic validation error on one line for the client.
+
+    Args:
+        error: The Pydantic validation error.
+
+    Returns:
+        Semicolon-separated validation reasons with their field locations, when available.
+    """
+    reasons: list[str] = []
+    for detail in error.errors():
+        # Strip Pydantic's generic prefix from custom validation messages.
+        reason = detail["msg"].removeprefix("Value error, ")
+        location = ".".join(str(part) for part in detail["loc"])
+        reasons.append(f"{location}: {reason}" if location else reason)
+
+    return "; ".join(reasons)
 
 
 def is_nul_byte_value_error(error: BaseException) -> bool:
