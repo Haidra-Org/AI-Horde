@@ -634,7 +634,7 @@ class TextAsyncGenerate(GenerateTemplate):
         super().validate()
         self.decide_style_surcharge()
         self.report_style_application()
-        param_validator = ParamValidator(self.prompt, self.args.models, self.params, self.user)
+        param_validator = ParamValidator(self.prompt, self.args.models, self.params, user=self.user)
         self.warnings = param_validator.validate_text_params()
         if self.args.extra_source_images is not None and len(self.args.extra_source_images) > 0:
             raise e.BadRequest("This request type does not accept extra source images.", rc="InvalidExtraSourceImages")
@@ -1331,7 +1331,7 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         self.apply_context_fit()
         self.decide_style_surcharge()
         self.report_style_application()
-        param_validator = ParamValidator(self.prompt, self.args.models, self.params, self.user)
+        param_validator = ParamValidator(self.prompt, self.args.models, self.params, user=self.user)
         self.warnings = param_validator.validate_text_params()
         self.load_chat_images()
         self.prepare_messages_offload()
@@ -1359,8 +1359,8 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         """Fetch or decode every image, enforcing the size, total size and resolution caps, and encode each as JPEG.
 
         Runs after every other check, so a refused request never fetches. The total is
-        [`MAX_CHAT_IMAGE_TOTAL_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES] for trusted users and financial
-        supporters (see [`User.is_trustworthy`][horde.classes.base.user.User.is_trustworthy])
+        [`MAX_CHAT_IMAGE_TOTAL_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES] for requests with the trusted
+        allowances (see [`RequestPrincipal.is_trustworthy`][horde.access_control.RequestPrincipal.is_trustworthy])
         and [`MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED] for
         anyone else. The data URLs are held to it before anything is fetched; a URL image's size is known only once
         it is fetched, so the running total is checked after each fetch and before the next. A dry run checks the
@@ -1379,7 +1379,7 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         self.chat_images = ()
         if not image_urls:
             return
-        if self.user.is_trustworthy():
+        if self.principal.is_trustworthy:
             max_total_bytes = MAX_CHAT_IMAGE_TOTAL_BYTES
         else:
             max_total_bytes = MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED

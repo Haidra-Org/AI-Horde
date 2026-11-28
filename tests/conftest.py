@@ -29,6 +29,7 @@ from tests.dependency_runtime import (
     normalize_deps_mode,
     selected_object_store_tests,
 )
+from tests.fixture_types import SetSupporterCaches
 
 # --------------------------------------------------------------------------- #
 # Query-count assertions                                                      #
@@ -352,3 +353,28 @@ def object_store_ready(horde_test_runtime: HordeTestRuntime) -> None:
         horde_test_runtime.object_store_skip_reason
         or "Object-storage integration tests require a managed or external S3-compatible backend.",
     )
+
+
+@pytest.fixture
+def set_supporter_caches(monkeypatch: pytest.MonkeyPatch) -> SetSupporterCaches:
+    """Factory: replace this node's Patreon and Stripe supporter caches for the test.
+
+    Each call replaces both caches, so a later call with fewer IDs stands in for a refresh after support stopped. The
+    entries hold only the fields read from the caches.
+    """
+    from horde.patreon import patrons
+    from horde.stripe_subs import stripe_subs
+
+    def _set(*, patreon_ids: tuple[int, ...] = (), stripe_ids: tuple[int, ...] = ()) -> None:
+        monkeypatch.setattr(
+            patrons,
+            "patrons",
+            {user_id: {"name": f"patron {user_id}", "entitlement_amount": 10} for user_id in patreon_ids},
+        )
+        monkeypatch.setattr(
+            stripe_subs,
+            "patrons",
+            {user_id: {"name": f"subscriber {user_id}", "product_name": "Recognised"} for user_id in stripe_ids},
+        )
+
+    return _set

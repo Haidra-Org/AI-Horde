@@ -1,0 +1,35 @@
+-- Run with psql in its default autocommit mode and pass -v ON_ERROR_STOP=1 so a
+-- failure stops the migration. Every statement can be run again safely.
+--
+-- Shared key policy. The roles column has no default when it is added, so
+-- PostgreSQL adds it in the catalogue without rewriting user_sharedkeys. An
+-- existing key gets the trusted role when its owner holds the trusted role, and
+-- does not get any other role. A request through a key acts only with the roles
+-- that the key's owner holds.
+-- Apply this before deploying 6.1.0, because the new code reads this column.
+SET lock_timeout = '3s';
+
+ALTER TABLE user_sharedkeys
+  ADD COLUMN IF NOT EXISTS roles JSONB;
+
+-- A key inserted without a role list gets an empty one. The default is set before
+-- the backfill so that a key created by the running code during the migration
+-- does not stay null and block SET NOT NULL.
+ALTER TABLE user_sharedkeys ALTER COLUMN roles SET DEFAULT '[]'::jsonb;
+
+-- Existing keys keep the trusted allowances of a trusted owner. The supporter
+-- caches are not in the database, so only the stored trusted role counts here.
+-- The backfill fills only null role lists, so rerunning the migration does not
+-- overwrite a role list that an owner has edited since. It writes each existing
+-- key's row once.
+UPDATE user_sharedkeys AS k
+  SET roles = CASE
+    WHEN EXISTS (
+      SELECT 1 FROM user_roles AS r
+      WHERE r.user_id = k.user_id AND r.user_role = 'TRUSTED' AND r.value
+    ) THEN '["trusted"]'::jsonb
+    ELSE '[]'::jsonb
+  END
+  WHERE k.roles IS NULL;
+
+ALTER TABLE user_sharedkeys ALTER COLUMN roles SET NOT NULL;

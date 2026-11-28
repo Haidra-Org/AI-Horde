@@ -2,17 +2,28 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Define SQL expressions that compile differently per dialect, so model DDL and queries stay valid on SQLite and PostgreSQL."""
+"""Define SQL expressions and column types that compile differently per dialect.
+
+They keep model DDL and queries valid on SQLite and PostgreSQL.
+"""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime
+from sqlalchemy import JSON, Boolean, DateTime
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
+
+nullable_json_column_type: JSON = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+"""A JSON column type that stores Python None as SQL NULL: ``jsonb`` on PostgreSQL and ``JSON`` on SQLite.
+
+Without ``none_as_null`` a None is stored as the JSON text ``null``, which ``IS NULL`` does not match and the JSON array
+functions reject.
+"""
 
 
 class UtcNow(FunctionElement[datetime]):

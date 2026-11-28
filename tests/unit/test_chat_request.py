@@ -2566,21 +2566,33 @@ STUB_USER_ID: int = 1
 """The user ID of the stand-in user in the image total tests, and the key of its supporter cache entry."""
 
 
-def _load_dry_run_chat_images(*, trusted: bool, image_urls: list[str]) -> None:
+def _load_dry_run_chat_images(*, trusted: bool, image_urls: list[str], sharedkey_roles: list[str] | None = None) -> None:
     """Run the native route's image loading for a dry run on a stub request, which checks only the data URL total.
 
     The stand-in user runs the real ``User.is_trustworthy`` and ``User.is_supporter``, so for a user who is not trusted
     the total depends on the supporter caches.
+
+    Args:
+        trusted: Whether the requesting account is trusted.
+        image_urls: The image URLs of the request's messages.
+        sharedkey_roles: The roles granted to the shared key that the request is sent with, or None for a request sent
+            with the account's personal key.
     """
+    from horde.access_control import RequestPrincipal
     from horde.apis.v2.kobold import ChatAsyncGenerate
     from horde.classes.base.user import User
+    from horde.enums import UserRoleTypes
 
-    stub_user = SimpleNamespace(id=STUB_USER_ID, trusted=trusted)
+    stub_user = SimpleNamespace(id=STUB_USER_ID, trusted=trusted, has_role=lambda role_type: trusted and role_type is UserRoleTypes.TRUSTED)
     stub_user.is_supporter = functools.partial(User.is_supporter, stub_user)
     stub_user.is_trustworthy = functools.partial(User.is_trustworthy, stub_user)
+    stub_sharedkey = None
+    if sharedkey_roles is not None:
+        stub_sharedkey = SimpleNamespace(get_roles=lambda: [UserRoleTypes(role) for role in sharedkey_roles])
     stub_request = SimpleNamespace(
         messages=_image_messages(*image_urls),
         user=stub_user,
+        principal=RequestPrincipal(user=stub_user, sharedkey=stub_sharedkey),
         args=SimpleNamespace(dry_run=True),
         chat_images=None,
     )
@@ -2618,6 +2630,16 @@ class TestImageTotalByTrust:
         set_supporter_caches()
 
         _load_dry_run_chat_images(trusted=True, image_urls=[THREE_MIB_DATA_URL, THREE_MIB_DATA_URL])
+
+    def test_a_shared_key_without_the_trusted_role_is_held_to_the_untrusted_total(self, set_supporter_caches: SetSupporterCaches) -> None:
+        """A trusted owner's larger image total does not pass to the holders of a key unless the owner grants the role."""
+        set_supporter_caches()
+
+        with pytest.raises(e.ImageValidationFailed) as raised:
+            _load_dry_run_chat_images(trusted=True, image_urls=[THREE_MIB_DATA_URL, THREE_MIB_DATA_URL], sharedkey_roles=[])
+
+        assert raised.value.rc == "SourceImageSizeExceeded"
+        _load_dry_run_chat_images(trusted=True, image_urls=[THREE_MIB_DATA_URL, THREE_MIB_DATA_URL], sharedkey_roles=["trusted"])
 
 
 class TestImageTransport:

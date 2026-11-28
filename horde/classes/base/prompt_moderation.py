@@ -19,10 +19,9 @@ from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import CheckConstraint, column, false, text
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped
 
-from horde.classes.base.sql_constructs import UtcNow
+from horde.classes.base.sql_constructs import UtcNow, nullable_json_column_type
 from horde.flask import db
 
 MAX_NOTE_CHARACTERS: int = 2000
@@ -169,13 +168,8 @@ class PromptModerationEvent(db.Model):
     It is null when the origin had a subject, which ``ipaddr`` holds instead. It is clipped to
     ``MAX_ORIGIN_TEXT_CHARACTERS``.
     """
-    models: Mapped[list[str] | None] = db.Column(
-        db.JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"),
-    )
-    """The model names the request asked for.
-
-    ``none_as_null`` stores a missing list as SQL NULL, never as a JSON null the array functions reject.
-    """
+    models: Mapped[list[str] | None] = db.Column(nullable_json_column_type)
+    """Requested model names. A missing list is stored as SQL NULL."""
     reason: Mapped[str] = db.Column(db.String(32), nullable=False)
     """Why the evidence was retained, a ``PromptModerationReason`` value."""
     outcome: Mapped[str] = db.Column(db.String(16), nullable=False)

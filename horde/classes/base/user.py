@@ -28,6 +28,7 @@ from horde.classes.base.kudos import (
     get_kudos_trust_threshold,
 )
 from horde.classes.base.prompt_moderation import MAX_ORIGIN_TEXT_CHARACTERS
+from horde.classes.base.sql_constructs import nullable_json_column_type
 from horde.countermeasures import CounterMeasures
 from horde.database.kudos_legacy_projection import (
     consume_user_reservation,
@@ -250,6 +251,18 @@ class UserSharedKey(db.Model):
     max_image_pixels = db.Column(db.Integer, default=-1, nullable=False)
     max_image_steps = db.Column(db.Integer, default=-1, nullable=False)
     max_text_tokens = db.Column(db.Integer, default=-1, nullable=False)
+    roles = db.Column(
+        nullable_json_column_type,
+        default=list,
+        server_default="[]",
+        nullable=False,
+    )
+    """Roles granted to the key. A row inserted without a role list gets an empty list. The API gives a key created
+    without a role list the roles from [`default_sharedkey_roles`][horde.access_control.default_sharedkey_roles]."""
+
+    def get_roles(self) -> list[UserRoleTypes]:
+        """Return the owner roles granted to the key."""
+        return [UserRoleTypes(stored_role) for stored_role in self.roles]
 
     @logger.catch(reraise=True)
     def get_details(self, *, include_active_usage: bool = False) -> dict[str, Any]:
@@ -271,6 +284,7 @@ class UserSharedKey(db.Model):
             "max_image_pixels": self.max_image_pixels,
             "max_image_steps": self.max_image_steps,
             "max_text_tokens": self.max_text_tokens,
+            "roles": [role.value for role in self.get_roles()],
         }
         if include_active_usage:
             ret_dict["active_usage"] = asdict(self.get_active_usage())

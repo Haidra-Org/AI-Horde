@@ -7,6 +7,7 @@ from typing import Any, override
 
 from flask_restx import fields, reqparse
 
+from horde.access_control import SHAREDKEY_GRANTABLE_ROLES
 from horde.classes.base.prompt_moderation import (
     MAX_NOTE_CHARACTERS,
     EvidenceHoldSource,
@@ -1228,6 +1229,18 @@ class Models:
             },
         )
 
+        sharedkey_policy_fields = {
+            "roles": fields.List(
+                fields.String(enum=[role.value for role in SHAREDKEY_GRANTABLE_ROLES]),
+                required=False,
+                description=(
+                    "Roles granted to this key. You can grant only permissions available to your account. "
+                    "A key created without roles gets trusted when your account "
+                    "can grant it, and does not get any other role. "
+                    "Account restrictions still apply. You cannot grant the moderator, special or service role."
+                ),
+            ),
+        }
         self.input_model_sharedkey = api.model(
             "SharedKeyInput",
             {
@@ -1276,6 +1289,7 @@ class Models:
                     required=False,
                     description="The maximum amount of text tokens this key can generate per job. -1 means unlimited.",
                 ),
+                **sharedkey_policy_fields,
             },
         )
 
@@ -1326,6 +1340,7 @@ class Models:
                 "max_text_tokens": fields.Integer(
                     description="The maximum amount of text tokens this key can generate per job. -1 means unlimited.",
                 ),
+                **sharedkey_policy_fields,
             },
         )
 

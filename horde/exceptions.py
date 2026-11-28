@@ -242,6 +242,8 @@ KNOWN_RC = [
     "ChatProgressUnavailable",
     "ChatJobAborted",
     "NoEligibleWorker",
+    "InvalidSharedKeyPolicy",
+    "SharedKeyRoleNotHeld",
 ]
 
 
