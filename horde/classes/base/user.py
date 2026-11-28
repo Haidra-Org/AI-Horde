@@ -510,7 +510,7 @@ class User(db.Model):
     # SELECT; subsequent accesses use the in-session cache). Separate
     # ``UserRole.query.filter_by(...).first()`` calls per role type added
     # 5–15 ms per request under load via 6–7 round-trips.
-    def _has_role(self, role_type) -> bool:
+    def has_role(self, role_type) -> bool:
         for role in self.roles:
             if role.user_role == role_type:
                 return bool(role.value)
@@ -518,7 +518,7 @@ class User(db.Model):
 
     @hybrid_property
     def trusted(self) -> bool:
-        return self._has_role(UserRoleTypes.TRUSTED)
+        return self.has_role(UserRoleTypes.TRUSTED)
 
     @trusted.inplace.expression
     @classmethod
@@ -593,7 +593,7 @@ class User(db.Model):
 
     @hybrid_property
     def flagged(self) -> bool:
-        return self._has_role(UserRoleTypes.FLAGGED)
+        return self.has_role(UserRoleTypes.FLAGGED)
 
     @flagged.expression
     def flagged(cls):
@@ -611,7 +611,7 @@ class User(db.Model):
 
     @hybrid_property
     def moderator(self) -> bool:
-        return self._has_role(UserRoleTypes.MODERATOR)
+        return self.has_role(UserRoleTypes.MODERATOR)
 
     @moderator.expression
     def moderator(cls):
@@ -629,7 +629,7 @@ class User(db.Model):
 
     @hybrid_property
     def customizer(self) -> bool:
-        return self._has_role(UserRoleTypes.CUSTOMIZER)
+        return self.has_role(UserRoleTypes.CUSTOMIZER)
 
     @customizer.expression
     def customizer(cls):
@@ -647,7 +647,7 @@ class User(db.Model):
 
     @hybrid_property
     def vpn(self) -> bool:
-        return self._has_role(UserRoleTypes.VPN)
+        return self.has_role(UserRoleTypes.VPN)
 
     @vpn.expression
     def vpn(cls):
@@ -665,7 +665,7 @@ class User(db.Model):
 
     @hybrid_property
     def service(self) -> bool:
-        return self._has_role(UserRoleTypes.SERVICE)
+        return self.has_role(UserRoleTypes.SERVICE)
 
     @service.expression
     def service(cls):
@@ -683,7 +683,7 @@ class User(db.Model):
 
     @hybrid_property
     def education(self) -> bool:
-        return self._has_role(UserRoleTypes.EDUCATION)
+        return self.has_role(UserRoleTypes.EDUCATION)
 
     @education.expression
     def education(cls):

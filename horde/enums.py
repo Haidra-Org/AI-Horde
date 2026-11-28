@@ -197,16 +197,22 @@ class UserRecordTypes(enum.Enum):
     STYLE = 5
 
 
-class UserRoleTypes(enum.Enum):
-    MODERATOR = 0
-    TRUSTED = 1
-    FLAGGED = 3
-    CUSTOMIZER = 4
-    VPN = 5
-    SPECIAL = 6
-    SERVICE = 7
-    EDUCATION = 8
-    DELETED = 9
+class UserRoleTypes(enum.StrEnum):
+    """Represents a role that an account can hold.
+
+    A member's value is the role's name in the API and in a shared key's stored roles. The ``user_roles`` table stores
+    the member's name, in uppercase, so the values can differ from the database labels.
+    """
+
+    MODERATOR = "moderator"
+    TRUSTED = "trusted"
+    FLAGGED = "flagged"
+    CUSTOMIZER = "customizer"
+    VPN = "vpn"
+    SPECIAL = "special"
+    SERVICE = "service"
+    EDUCATION = "education"
+    DELETED = "deleted"
 
 
 class ReturnedEnum(enum.Enum):

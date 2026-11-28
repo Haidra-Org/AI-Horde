@@ -6,7 +6,7 @@
 
 The seven role hybrid_property getters (``trusted``/``flagged``/``moderator``/
 ``customizer``/``vpn``/``service``/``education``) read ``self.roles`` through
-``_has_role``, so reading every role costs one query. A query per role adds
+``has_role``, so reading every role costs one query. A query per role adds
 5–15 ms to a request under load through 6–7 round trips.
 
 ``User.is_trustworthy`` combines the stored trusted role with the financial
@@ -133,18 +133,30 @@ class TestRoleAccessQueryCount:
 
 
 class TestHasRoleHelper:
-    """Direct tests on the consolidated ``_has_role`` helper."""
+    """Direct tests on the consolidated ``has_role`` helper."""
 
     def test_returns_false_when_no_roles_loaded(self, make_user):
         user = make_user()
-        assert user._has_role(UserRoleTypes.TRUSTED) is False
+        assert user.has_role(UserRoleTypes.TRUSTED) is False
 
     def test_returns_value_when_role_present(self, user_with_roles):
-        assert user_with_roles._has_role(UserRoleTypes.TRUSTED) is True
-        assert user_with_roles._has_role(UserRoleTypes.FLAGGED) is False
+        assert user_with_roles.has_role(UserRoleTypes.TRUSTED) is True
+        assert user_with_roles.has_role(UserRoleTypes.FLAGGED) is False
 
     def test_returns_false_when_role_absent(self, user_with_roles):
-        assert user_with_roles._has_role(UserRoleTypes.SERVICE) is False
+        assert user_with_roles.has_role(UserRoleTypes.SERVICE) is False
+
+
+def test_roles_are_stored_under_their_uppercase_names() -> None:
+    """The ``userroletypes`` database type has the uppercase member names as labels, whatever the members' values are.
+
+    A member's value is the role's lowercase name in the API. The column must keep storing the member name, because
+    existing rows hold it.
+    """
+    from horde.classes.base.user import UserRole
+
+    assert UserRole.__table__.c.user_role.type.enums == [role.name for role in UserRoleTypes]
+    assert all(role.name == role.value.upper() for role in UserRoleTypes)
 
 
 class TestIsTrustworthy:
