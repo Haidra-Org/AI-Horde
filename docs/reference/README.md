@@ -20,6 +20,7 @@ The concepts they assume (what a worker is, what a job's lifecycle means) are in
 | [Operational constants](operational_constants.md) | Process budgets, scheduling and cache intervals, projection batches, retention controls and storage timeouts, with implementation references and rationale. |
 | [Prompt provenance reference](prompt_provenance.md) | What each stored prompt value means, who may read the original submission, and why a missing original is never filled in. |
 | [Moderation operations reference](moderation_operations.md) | Moderation evidence, retention and object storage, with API fields for event review, promotion queues and worker suspicion history. |
+| [Shared keys and account links reference](shared_keys_and_account_links.md) | Shared key permissions and limits, network link records, and the registration and reporting policies that use them. |
 | [Kudos accounting reference](kudos_accounting.md) | The mutation and consumption contract: accounting events, projection targets, reservations, the lock order, the read models, and event retention. |
 | [Worker listing reference](worker_listing.md) | What the full worker list, the paged list of registered workers and an owner's worker list return to each caller, how a cursor walk behaves while workers change, and the list metrics. |
 | [Samplers and schedulers reference](samplers_and_schedulers.md) | Sampler and scheduler controls, recorded SD1.5/SDXL measurements, compatibility caveats, work estimates, pricing and job leases. |
