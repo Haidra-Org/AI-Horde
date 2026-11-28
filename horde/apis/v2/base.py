@@ -44,6 +44,7 @@ from horde.access_control import (
     refuse_sharedkey_request,
     resolve_sharedkey_workers,
 )
+from horde.account_links import record_account_link
 from horde.apis.models.v2 import Models, Parsers
 from horde.apis.request_utils import get_current_passkey_owner, get_remoteaddr
 from horde.argparser import args
@@ -395,6 +396,7 @@ class GenerateTemplate(Resource):
                 raise
             finally:
                 generate_validate_duration.record(time.monotonic() - tv, {"horde.gentype": self.gentype})
+        self._record_generation_link()
         self.downgrade_wp_priority = False
         self.wp = None
         try:
@@ -792,6 +794,16 @@ class GenerateTemplate(Resource):
         #             message = (f"The trigger '{csam_trigger_check}' has been detected to generate "
         #                       "unethical images on its own and as such has had to be prevented from use. "
         #                        "Thank you for understanding.")
+
+    def _record_generation_link(self) -> None:
+        """Record the account on the request's network, for the linked-account policies.
+
+        Write the link in the same transaction as the inactive waiting prompt. Skip dry runs and
+        shared key requests. With a shared key, the address may belong to someone other than the owner.
+        """
+        if self.args.dry_run or self.sharedkey is not None:
+            return
+        record_account_link(self.user, self.user_ip, throttle=True)
 
     def _style_sharedkey_admits_request(self) -> bool:
         """Return whether the style's shared key allows this request.
@@ -1954,6 +1966,7 @@ class TransferKudos(Resource):
         user = database.find_user_by_api_key(self.args["apikey"])
         if not user:
             raise e.InvalidAPIKey("kudos transfer to: " + self.args["username"])
+        record_account_link(user, get_remoteaddr(), commit=True)
         ret = database.transfer_kudos_from_apikey_to_username(
             self.args["apikey"],
             self.args["username"],

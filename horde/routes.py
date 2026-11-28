@@ -15,6 +15,7 @@ from flask_dance.contrib.google import google
 from markdown import markdown
 
 from horde import vars as hv
+from horde.account_links import evaluate_registration, record_account_link, report_registration
 from horde.apis.request_utils import get_remoteaddr
 from horde.argparser import maintenance
 from horde.classes.base import settings
@@ -342,10 +343,11 @@ def register():
     if user:
         welcome = f"Welcome back {user.get_unique_alias()}"
     if request.method == "POST":
+        recaptcha_verdict = None
         if use_recaptcha:
             recaptcha_verdict = verify_registration_token(request.form.get("g-recaptcha-response"), secret_key)
             if not recaptcha_verdict.passed:
-                # The form is shown again with the submitted name, so the person can retry or sign in instead.
+                # Preserve the submitted display name when reCAPTCHA fails.
                 username = request.form.get("username", username)
                 status = 503 if recaptcha_verdict.outcome is RecaptchaOutcome.UNAVAILABLE else 400
                 return _render_register_page(
@@ -361,7 +363,7 @@ def register():
                 )
         else:
             record_recaptcha_disabled()
-        # The timeout is checked whether or not recaptcha is configured, on the same origin as the API checks.
+        # Use the same client address as the API timeout check, even if reCAPTCHA is disabled.
         registration_ip = get_remoteaddr()
         if CounterMeasures.retrieve_timeout(registration_ip):
             return render_template(
@@ -381,7 +383,6 @@ def register():
             # Each worker's row shows its owner's alias, which includes the username.
             mark_worker_rows_dirty(database.get_worker_ids_of_user(user.id))
         else:
-            # Triggered when the user created a username without logging in
             if is_profane(request.form["username"]):
                 return render_template("bad_username.html", page_title="Bad Username")
             if not oauth_id:
@@ -391,12 +392,29 @@ def register():
                     return render_template(
                         "error.html",
                         page_title="Not Allowed",
-                        error_message="We cannot allow anonymous registrations at the moment. "
-                        "Please use one of the oauth2 buttons to login first.",
+                        error_message="Registration currently requires sign-in. Sign in with a provider to continue.",
                     )
+                registration_decision = evaluate_registration(registration_ip, pseudonymous=True, recaptcha=recaptcha_verdict)
+                if not registration_decision.allowed:
+                    report_registration(registration_decision)
+                    return _render_register_page(
+                        use_recaptcha=use_recaptcha,
+                        welcome=welcome,
+                        user=None,
+                        api_key=None,
+                        username=request.form.get("username", ""),
+                        pseudonymous=False,
+                        oauth_id=None,
+                        registration_error=registration_decision.reason,
+                        status=403,
+                    )
+            else:
+                registration_decision = evaluate_registration(registration_ip, pseudonymous=False)
             username = sanitize_string(request.form["username"])
             user = User(username=username, oauth_id=oauth_id, api_key=hashed_api_key)
             user.create()
+            report_registration(registration_decision, user)
+        record_account_link(user, registration_ip, commit=True)
     if user:
         welcome = f"Welcome back {user.get_unique_alias()}"
     return _render_register_page(

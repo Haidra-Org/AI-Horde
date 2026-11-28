@@ -6,16 +6,19 @@
 
 The registration page uses reCAPTCHA v3, which does not show a puzzle. Google returns a score from 0.0 (likely
 automated) to 1.0 (likely a person) and the action name set by the page. A submission passes when the token is valid,
-the action is ``REGISTRATION_ACTION``, and the score is at least the minimum score. A submission that cannot be
-verified does not pass, including when the verification endpoint cannot be reached.
+the action is ``REGISTRATION_ACTION``, and the score meets the baseline threshold. Pseudonymous registration
+from a network with review signals requires a higher score. Registration requires successful verification when
+reCAPTCHA is enabled.
 
-The verification is enabled by ``RECAPTCHA_SECRET_KEY``. The minimum score comes from ``RECAPTCHA_MIN_SCORE``. Both are
-read when a submission is verified, so a change to the environment applies without a code change.
+The verification is enabled by ``RECAPTCHA_SECRET_KEY``. The thresholds come from ``RECAPTCHA_MIN_SCORE`` and
+``RECAPTCHA_LINKED_NETWORK_MIN_SCORE``. All three are read when a submission is verified, so a change to the environment
+applies without a code change.
 
 Public members:
 
 - [`verify_registration_token`][horde.recaptcha.verify_registration_token]: verify one submission.
 - [`record_recaptcha_disabled`][horde.recaptcha.record_recaptcha_disabled]: count a submission without reCAPTCHA.
+- [`linked_network_min_score`][horde.recaptcha.linked_network_min_score]: the linked-network score threshold.
 - [`refusal_message`][horde.recaptcha.refusal_message]: the message shown for a submission that did not pass.
 """
 
@@ -31,10 +34,12 @@ from horde.logger import logger
 from horde.metrics import recaptcha_scores, recaptcha_verifications
 
 __all__ = [
+    "DEFAULT_LINKED_NETWORK_MIN_SCORE",
     "DEFAULT_MIN_SCORE",
     "REGISTRATION_ACTION",
     "RecaptchaOutcome",
     "RecaptchaVerdict",
+    "linked_network_min_score",
     "min_score",
     "record_recaptcha_disabled",
     "refusal_message",
@@ -50,6 +55,9 @@ REGISTRATION_ACTION: str = "submit"
 DEFAULT_MIN_SCORE: float = 0.5
 """The minimum score of every registration, when ``RECAPTCHA_MIN_SCORE`` is not set. This is the default suggested by
 Google."""
+DEFAULT_LINKED_NETWORK_MIN_SCORE: float = 0.7
+"""The default score for pseudonymous registrations with network signals when ``RECAPTCHA_LINKED_NETWORK_MIN_SCORE``
+is not set."""
 
 
 class RecaptchaOutcome(StrEnum):
@@ -85,15 +93,28 @@ class RecaptchaVerdict:
         """Whether the submission passed the minimum score."""
         return self.outcome is RecaptchaOutcome.PASSED
 
+    def meets(self, required_score: float) -> bool:
+        """Return whether the submission passed and its score is at least ``required_score``.
+
+        A successful v2 verification satisfies the check without a score.
+
+        Args:
+            required_score: The score to meet.
+
+        Returns:
+            Whether the submission meets the score.
+        """
+        if not self.passed:
+            return False
+        return self.score is None or self.score >= required_score
+
 
 _REFUSAL_MESSAGES: dict[RecaptchaOutcome, str] = {
-    RecaptchaOutcome.UNAVAILABLE: "The reCAPTCHA check could not be completed just now. Please try again in a few minutes.",
-    RecaptchaOutcome.MISSING_TOKEN: (
-        "The form was sent without a reCAPTCHA token. The check needs JavaScript, so please allow scripts on this page and try again."
-    ),
-    RecaptchaOutcome.FAILED: "The reCAPTCHA check expired or was not valid. Please submit the form again.",
-    RecaptchaOutcome.WRONG_ACTION: "The reCAPTCHA check was not valid for this form. Please submit the form again.",
-    RecaptchaOutcome.LOW_SCORE: "reCAPTCHA could not confirm that this registration came from a person. Please try again.",
+    RecaptchaOutcome.UNAVAILABLE: "We could not complete the reCAPTCHA check. Please try again in a few minutes.",
+    RecaptchaOutcome.MISSING_TOKEN: "reCAPTCHA needs JavaScript. Allow scripts on this page and submit the form again.",
+    RecaptchaOutcome.FAILED: "Your reCAPTCHA verification is invalid or expired. Submit the form again.",
+    RecaptchaOutcome.WRONG_ACTION: "Your reCAPTCHA verification does not match this form. Submit the form again.",
+    RecaptchaOutcome.LOW_SCORE: "reCAPTCHA could not verify your registration. Try submitting the form again.",
 }
 
 
@@ -127,6 +148,14 @@ def _score_from_env(name: str, default: float) -> float:
 def min_score() -> float:
     """Return the minimum score of every registration, from ``RECAPTCHA_MIN_SCORE``."""
     return _score_from_env("RECAPTCHA_MIN_SCORE", DEFAULT_MIN_SCORE)
+
+
+def linked_network_min_score() -> float:
+    """Return the score required for pseudonymous registration with network signals.
+
+    Use the greater of ``RECAPTCHA_LINKED_NETWORK_MIN_SCORE`` and the baseline registration threshold.
+    """
+    return max(min_score(), _score_from_env("RECAPTCHA_LINKED_NETWORK_MIN_SCORE", DEFAULT_LINKED_NETWORK_MIN_SCORE))
 
 
 def _record(verdict: RecaptchaVerdict) -> RecaptchaVerdict:

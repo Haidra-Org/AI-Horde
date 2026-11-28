@@ -137,7 +137,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     {% if oauth_id is not none and pseudonymous is not true %}
       <h1 class="ah-h1">{{ welcome }}</h1>
       <h2 class="ah-h2">Set Display Name</h2>
-      <p class="ah-text">Changing your username will generate a new API key.</p>
+      <p class="ah-text">Submitting this form generates a new API key.</p>
     {% else %}
       <h1 class="ah-h1">Welcome</h1>
       <h2 class="ah-h2">Set Display Name</h2>
@@ -146,9 +146,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
         <strong>Warning:</strong> You are not currently signed in.
       </div>
 
-      <p class="ah-text">Submitting a username without signing in will create an anonymous account with a randomly generated API key. <strong>This key cannot be linked to you or recovered by our team.</strong></p>
-      <p class="ah-text">If you lose or forget this API key, it cannot be recovered, you will need to register a new account, and any kudos in the account will be lost.</p>
-      <p class="ah-text">To prevent this, sign in using one of the providers above before proceeding.</p>
+      <p class="ah-text">If you register without signing in, your API key is the only way to access your account. If you lose the key, you lose access to the account and its kudos.</p>
+      <p class="ah-text">Sign in with a provider before registering if you want to be able to reset your API key.</p>
     {% endif %}
 
     <div class="ah-callout-accent">
@@ -158,7 +157,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     {% if registration_error %}
       <div class="ah-alert ah-alert--danger" role="alert">
         {{ registration_error }}
-        {% if oauth_id is none %} You can sign in with one of the providers above instead.{% endif %}
+        {% if oauth_id is none %} You can sign in with a provider to continue.{% endif %}
       </div>
     {% endif %}
 
@@ -191,8 +190,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
     <h2 class="ah-h2">Privacy Policy</h2>
     <div class="ah-privacy">
-      <p>The only information we store is your provider account ID, used solely to identify your account within the service.</p>
-      <p>We do not use this information for any other purpose.</p>
+      <p>If you sign in with a provider, we store your provider account ID to identify your account. For details on data collection and retention, see the <a href="/privacy">AI Horde Privacy Policy</a>.</p>
     </div>
   </div>
 
