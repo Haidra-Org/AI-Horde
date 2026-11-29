@@ -3797,7 +3797,9 @@ def prune_expired_stats():
 
 
 def compile_regex_filter(filter_type):
-    all_filter_regex_query = db.session.query(Filter.regex).filter_by(filter_type=filter_type)
+    # The joined pattern reports the first alternative that matches at the leftmost position, so the row
+    # order decides which row's match is reported. Ordering by id keeps that stable when a row is edited.
+    all_filter_regex_query = db.session.query(Filter.regex).filter_by(filter_type=filter_type).order_by(Filter.id)
     all_filter_regex = [rfilter.regex for rfilter in all_filter_regex_query.all()]
     regex_string = "|".join(all_filter_regex)
     if not validate_regex(regex_string):
@@ -3807,7 +3809,9 @@ def compile_regex_filter(filter_type):
 
 
 def retrieve_regex_replacements(filter_type):
-    all_filter_regex_query = db.session.query(Filter.regex, Filter.replacement).filter_by(filter_type=filter_type)
+    # The replacements are applied one after another, and a row can rewrite text that a later row would
+    # have matched. Ordering by id makes the replaced prompt the same on every refresh.
+    all_filter_regex_query = db.session.query(Filter.regex, Filter.replacement).filter_by(filter_type=filter_type).order_by(Filter.id)
     return [
         {
             "regex": rfilter.regex,
