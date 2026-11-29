@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import heapq
 import json
 from datetime import datetime
 
@@ -17,6 +18,59 @@ from horde.flask import SQLITE_MODE, get_app
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
 from horde.model_reference import model_reference
+
+
+def _next_match(compiled, text, position):
+    """Return the first match of a pattern that starts at or after a position and is not empty."""
+    match = compiled.search(text, position)
+    while match is not None and match.end() == match.start():
+        if match.start() >= len(text):
+            return None
+        match = compiled.search(text, match.start() + 1)
+    return match
+
+
+def replace_longest_matches(text, replacements):
+    """Return the text with the matches of the replacement rows replaced in one pass.
+
+    The leftmost match is replaced first. When several rows match at the same position, the row
+    with the longest match is used, so a row for a longer phrase is not pre-empted by a row for a
+    word inside that phrase. Among rows with the same match, the earliest in the list is used.
+    Replaced text is not matched again, so the result does not depend on the order of the rows
+    apart from that tie.
+
+    Each row is searched through the text once, plus once more for every match of the row that an
+    earlier replacement overlaps, so the cost stays close to one pass of every row over the text.
+
+    Args:
+        text: The normalized prompt.
+        replacements: The rows, each with a compiled ``regex`` and its ``replacement`` template.
+
+    Returns:
+        The text after replacement.
+    """
+    # The heap holds the next match of each row. Its first entry is the leftmost match, then the longest,
+    # then the one from the earliest row, which is the match to replace next.
+    upcoming = []
+    for index, entry in enumerate(replacements):
+        match = _next_match(entry["regex"], text, 0)
+        if match is not None:
+            upcoming.append((match.start(), -match.end(), index, match))
+    heapq.heapify(upcoming)
+    parts = []
+    position = 0
+    while upcoming:
+        start, _, index, match = heapq.heappop(upcoming)
+        # A match that starts before the position lies in text that has been replaced, so it is dropped.
+        if start >= position:
+            parts.append(text[position:start])
+            parts.append(match.expand(replacements[index]["replacement"] or ""))
+            position = match.end()
+        match = _next_match(replacements[index]["regex"], text, position)
+        if match is not None:
+            heapq.heappush(upcoming, (match.start(), -match.end(), index, match))
+    parts.append(text[position:])
+    return "".join(parts)
 
 
 class PromptChecker:
@@ -313,9 +367,7 @@ class PromptChecker:
         # we also force the prompt to be normalized to avoid tricks, so nothing will escape the replacement regex
         # this means prompt weights are lost, but it is fine for textgen image prompts
         prompt = self.normalize_prompt(prompt)
-        # go through each filter rule and replace any matches sequentially
-        for filter_entry in self.replacements:
-            prompt = filter_entry["regex"].sub(filter_entry["replacement"], prompt)
+        prompt = replace_longest_matches(prompt, self.replacements)
         # if regex has eaten the entire prompt, we return None, which will use the previous approach of IP block.
         if prompt.strip() == "":
             return None

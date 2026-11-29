@@ -18,7 +18,7 @@ import pytest
 import regex as re
 
 from horde.argparser import args
-from horde.detection import prompt_checker
+from horde.detection import prompt_checker, replace_longest_matches
 
 
 @pytest.fixture
@@ -94,3 +94,93 @@ def test_negative_prompt_is_excluded_from_scan(checker):
 def test_disabled_filters_short_circuit(checker, monkeypatch):
     monkeypatch.setattr(args, "disable_filters", True)
     assert checker("zebracorn and vermillex") == (0, [])
+
+
+def _replacement_rows(*rows):
+    return [
+        {
+            "regex": re.compile(pattern, re.IGNORECASE),
+            "replacement": replacement,
+        }
+        for pattern, replacement in rows
+    ]
+
+
+OVERLAPPING_ROWS = (
+    ("zebracorn", "horse"),
+    ("little", "small"),
+    ("little zebracorn", "foal"),
+    ("very little zebracorn", "newborn"),
+    (r"\bzebracorn herd\b", "herd"),
+)
+"""Rows where the text of one row contains the text of another."""
+
+
+@pytest.mark.parametrize(
+    ("prompt", "replaced"),
+    [
+        ("a little zebracorn and a zebracorn", "a foal and a horse"),
+        ("a very little zebracorn", "a newborn"),
+        ("zebracorn herd of zebracorn herds", "herd of horse herds"),
+        ("little else", "small else"),
+        ("belittle zebracorns", "befoals"),
+        ("nothing to replace", "nothing to replace"),
+    ],
+)
+def test_replacement_takes_the_longest_match_in_any_row_order(prompt, replaced):
+    assert replace_longest_matches(prompt, _replacement_rows(*OVERLAPPING_ROWS)) == replaced
+    assert replace_longest_matches(prompt, _replacement_rows(*reversed(OVERLAPPING_ROWS))) == replaced
+
+
+def test_replacement_takes_the_leftmost_match_when_matches_overlap_partly():
+    rows = _replacement_rows(("zebracorn foal", "young"), ("little zebracorn", "small"))
+    assert replace_longest_matches("a little zebracorn foal", rows) == "a small foal"
+
+
+def test_replacement_of_equal_matches_uses_the_earlier_row():
+    rows = _replacement_rows(("zebracorn", "horse"), ("zebracor[n]", "pony"))
+    assert replace_longest_matches("a zebracorn", rows) == "a horse"
+
+
+def test_replaced_text_is_not_matched_again():
+    rows = _replacement_rows(("zebracorn", "quixotle"), ("quixotle", "vermillex"))
+    assert replace_longest_matches("zebracorn and quixotle", rows) == "quixotle and vermillex"
+
+
+def test_replacement_template_reads_the_groups_of_its_own_row():
+    rows = _replacement_rows(("(quix)otle", "none"), (r"(zebra)(?P<tail>corn)", r"\g<tail>\1"))
+    assert replace_longest_matches("a zebracorn", rows) == "a cornzebra"
+
+
+def test_row_with_a_lookbehind_sees_the_text_before_an_earlier_replacement():
+    rows = _replacement_rows(("quixotle", "x"), ("(?<=quixotle )zebracorn", "horse"))
+    assert replace_longest_matches("quixotle zebracorn and zebracorn", rows) == "x horse and zebracorn"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replaced"),
+    [
+        ("x*", "a zebracorn q"),
+        (r"\b", "a zebracorn q"),
+        ("zebracorn|", "a - q"),
+    ],
+)
+def test_empty_matches_are_not_replaced(pattern, replaced):
+    rows = _replacement_rows((pattern, "-"), ("quixotle", "q"))
+    assert replace_longest_matches("a zebracorn quixotle", rows) == replaced
+
+
+def test_missing_replacement_deletes_the_match():
+    rows = _replacement_rows(("zebracorn ", None), ("quixotle", ""))
+    assert replace_longest_matches("a zebracorn quixotle here", rows) == "a  here"
+
+
+def test_replacement_filter_replaces_the_normalized_prompt_and_keeps_the_negative_part(checker, monkeypatch):
+    monkeypatch.setattr(checker, "replacements", _replacement_rows(("zebracorn", "horse"), ("little zebracorn", "foal")))
+    replaced = checker.apply_replacement_filter("A (little:1.2) zebracorn, and a zebracorn###blurry")
+    assert replaced == "A foal and a horse###child, infant, underage, immature, teenager, tween, blurry"
+
+
+def test_replacement_filter_returns_none_when_nothing_is_left(checker, monkeypatch):
+    monkeypatch.setattr(checker, "replacements", _replacement_rows(("zebracorn", "")))
+    assert checker.apply_replacement_filter("zebracorn") is None
