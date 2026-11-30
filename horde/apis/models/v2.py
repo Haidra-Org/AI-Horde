@@ -307,7 +307,11 @@ class Parsers:
             type=bool,
             required=False,
             default=False,
-            help="If True, this worker will only pick up requests where the owner has the required kudos to consume already available.",
+            help=(
+                "If True, this worker only receives a request when its requester has enough kudos to pay for it "
+                "or the request already holds its kudos upfront. Trusted users, financial supporters and the users "
+                "listed in priority_usernames are exempt."
+            ),
             location="json",
         )
         self.job_pop_parser.add_argument(
@@ -881,8 +885,9 @@ class Models:
                     example=False,
                     default=False,
                     description=(
-                        "If True, this worker will only pick up requests where the owner "
-                        "has the required kudos to consume already available."
+                        "If True, this worker only receives a request when its requester has enough kudos to pay "
+                        "for it or the request already holds its kudos upfront. Trusted users, financial supporters and "
+                        "the users listed in priority_usernames are exempt."
                     ),
                 ),
                 "amount": fields.Integer(
