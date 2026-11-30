@@ -1,0 +1,36 @@
+-- Drops the workers indexes on the capability flags, extra_slow_worker,
+-- limit_max_steps, speed, contributions and bridge_agent. No query can use
+-- them. The queries that filter on these columns first narrow the table to
+-- recent check-ins through ix_workers_last_check_in, and the capability checks
+-- for a popping worker read its own row. Each extra index also stops HOT
+-- (heap-only tuple) updates of its column, so every write to contributions or
+-- speed adds a new entry to every index on the table.
+
+-- Earlier migrations created some of these indexes with an idx_ prefix, while
+-- db.create_all() names them ix_workers_<column>. This file drops both names, so
+-- existing and fresh databases end with the same indexes.
+
+-- CONCURRENTLY so a live apply never blocks writers. It cannot run inside a
+-- transaction block, so psql in autocommit mode applies each statement on its
+-- own.
+
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_allow_img2img;
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_allow_painting;
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_allow_post_processing;
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_allow_controlnet;
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_allow_extended_controlnet;
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_allow_sdxl_controlnet;
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_allow_lora;
+DROP INDEX CONCURRENTLY IF EXISTS idx_workers_extra_slow_worker;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_allow_img2img;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_allow_painting;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_allow_post_processing;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_allow_controlnet;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_allow_extended_controlnet;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_allow_sdxl_controlnet;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_allow_lora;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_extra_slow_worker;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_limit_max_steps;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_speed;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_contributions;
+DROP INDEX CONCURRENTLY IF EXISTS ix_workers_bridge_agent;

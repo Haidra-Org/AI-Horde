@@ -453,7 +453,7 @@ class WorkerTemplate(db.Model):
     last_aborted_job = db.Column(db.DateTime, default=datetime.utcnow)
 
     kudos = db.Column(db.BigInteger, default=0, nullable=False)
-    contributions = db.Column(db.BigInteger, default=0, nullable=False, index=True)
+    contributions = db.Column(db.BigInteger, default=0, nullable=False)
     fulfilments = db.Column(db.Integer, default=0, nullable=False)
     aborted_jobs = db.Column(db.Integer, default=0, nullable=False)
     uncompleted_jobs = db.Column(db.Integer, default=0, nullable=False)
@@ -463,12 +463,12 @@ class WorkerTemplate(db.Model):
     it cannot keep earns nothing for these jobs."""
     uptime = db.Column(db.BigInteger, default=0, nullable=False)
     threads = db.Column(db.Integer, default=1, nullable=False)
-    bridge_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False, index=True)
+    bridge_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False)
     last_reward_uptime = db.Column(db.BigInteger, default=0, nullable=False)
     # Used by all workers to record how much they can pick up to generate
     # The value of this column is dfferent per worker type
     max_power = db.Column(db.Integer, default=20, nullable=False)
-    extra_slow_worker = db.Column(db.Boolean, default=False, nullable=False, index=True)
+    extra_slow_worker = db.Column(db.Boolean, default=False, nullable=False)
 
     paused = db.Column(db.Boolean, default=False, nullable=False)
     maintenance = db.Column(db.Boolean, default=False, nullable=False)
@@ -533,7 +533,7 @@ class WorkerTemplate(db.Model):
     # zero and the baseline fall on the same side of all four thresholds
     # (``>= 500000``, ``>= 2``, ``>= slow_speed`` where slow_speed is 3 to 5, and
     # ``< 10``).
-    speed = db.Column(db.Float, nullable=False, index=True)
+    speed = db.Column(db.Float, nullable=False)
 
     def __init__(self, **kwargs: Any) -> None:
         """Seed the materialized ``speed`` to the per-type baseline on construction.

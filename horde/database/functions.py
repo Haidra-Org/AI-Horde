@@ -290,12 +290,6 @@ def get_top_contributor():
     return top_contributor
 
 
-def get_top_worker():
-    top_worker = None
-    top_worker = db.session.query(ImageWorker).order_by(ImageWorker.contributions.desc()).first()
-    return top_worker
-
-
 def get_active_workers(worker_type=None):
     active_workers = []
     if worker_type is None or worker_type == "image":
