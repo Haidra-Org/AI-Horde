@@ -126,6 +126,14 @@ DEFAULT_DROP_DEFER_MINUTES: Final[int] = 5
 """The lock holder transaction age that defers a drop when ``KUDOS_RETENTION_DROP_DEFER_MINUTES`` is unset."""
 DROP_LOCK_TIMEOUT: Final[str] = "30s"
 """The ``lock_timeout`` of the drop connection, so a lock queue behind a long transaction cannot hang the tick."""
+DROP_TABLE_LOCK_TIMEOUT: Final[str] = "500ms"
+"""The ``lock_timeout`` of the ``DROP TABLE`` that removes a detached partition.
+
+Dropping a detached ledger partition removes its foreign key and the key's triggers on ``users``, which takes
+``ACCESS EXCLUSIVE`` on ``users``. Every new query on ``users`` waits in the lock queue behind the waiting drop, so
+the wait is kept short. A timeout defers the drop to the next tick, which drops the detached table without detaching
+it again.
+"""
 LOCK_NOT_AVAILABLE_SQLSTATE: Final[str] = "55P03"
 """The SQLSTATE PostgreSQL reports when ``lock_timeout`` expires."""
 _DETACHED_LATE_ROWS_HINT: Final[str] = "The partition is detached, reattach it with retention reattach before unblocking"
@@ -467,7 +475,10 @@ class RetentionTickOutcome(enum.StrEnum):
     REFUSED = "refused"
     """The reference time is later than the real clock and the caller did not confirm it is a restored copy."""
     DEFERRED = "deferred"
-    """A drop waits because a long transaction holds a lock on the partition or its parent. The next tick retries."""
+    """A drop waits because a long transaction holds a lock on the partition, its parent or ``users``, or a lock wait timed out.
+
+    The next tick retries.
+    """
 
 
 class RetentionStep(enum.StrEnum):
@@ -1667,7 +1678,11 @@ def _relation_exists(name: str) -> bool:
 
 
 def _long_lock_holder(context: _StepContext, connection: Connection) -> str | None:
-    """Return the pid and transaction age of the oldest other session locking the partition or its parent past the age.
+    """Return the pid and transaction age of the oldest other session locking the partition, its parent or ``users`` past the age.
+
+    ``users`` is included because the detach and the drop of a ledger partition change its foreign key triggers on
+    ``users``. The detach waits for a session that writes to ``users``, and the drop waits for any session that holds
+    a lock on ``users``.
 
     Returns:
         A detail line, or None when no such session exists.
@@ -1676,7 +1691,7 @@ def _long_lock_holder(context: _StepContext, connection: Connection) -> str | No
         "SELECT activity.pid, extract(epoch FROM now() - activity.xact_start) FROM pg_locks AS locks "
         "JOIN pg_stat_activity AS activity ON activity.pid = locks.pid "
         "WHERE locks.granted AND locks.pid <> pg_backend_pid() "
-        "AND locks.relation IN (to_regclass(CAST(:partition AS text)), to_regclass(CAST(:parent AS text))) "
+        "AND locks.relation IN (to_regclass(CAST(:partition AS text)), to_regclass(CAST(:parent AS text)), to_regclass('users')) "
         "AND activity.xact_start < now() - make_interval(secs => :age_seconds) "
         "ORDER BY activity.xact_start LIMIT 1",
     )
@@ -1794,10 +1809,14 @@ def _drop_partition(context: _StepContext) -> RetentionTickResult:
     it, with or without a grace period, so a unit that recount blocks keeps ``detached_at``, its siblings stay
     ``DETACHED`` and the partition is not drop-ready until ``reattach_partition`` restores it.
 
-    A session whose transaction is older than ``policy.drop_defer_lock_age`` and that holds a lock on the partition
-    or its parent defers the drop, as does a ``lock_timeout`` while waiting, because the detach would otherwise wait
-    for that transaction to end while the tick holds the retention lock. The drop connection is discarded rather than
-    returned to the pool, so its ``lock_timeout`` does not reach other users of the pool.
+    A session whose transaction is older than ``policy.drop_defer_lock_age`` and that holds a lock on the partition,
+    its parent or ``users`` defers the drop, as does a ``lock_timeout`` while waiting, because the detach would
+    otherwise wait for that transaction to end while the tick holds the retention lock. The detach waits up to
+    ``DROP_LOCK_TIMEOUT``. The ``DROP TABLE`` waits only ``DROP_TABLE_LOCK_TIMEOUT``, because dropping a ledger
+    partition needs ``ACCESS EXCLUSIVE`` on ``users`` and new queries on ``users`` wait behind it. A timeout at the
+    ``DROP TABLE`` leaves the units ``DETACHED``, and a later tick drops the detached table without a second detach.
+    The drop connection is discarded rather than returned to the pool, so its ``lock_timeout`` does not reach other
+    users of the pool.
     """
     if context.policy.hold_drops:
         return _failed(context, "drops are held")
@@ -1823,7 +1842,8 @@ def _drop_partition(context: _StepContext) -> RetentionTickResult:
     db.session.commit()
     with db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as autocommit_connection:
         try:
-            autocommit_connection.execute(text(f"SET lock_timeout = '{DROP_LOCK_TIMEOUT}'"))
+            lock_timeout = DROP_LOCK_TIMEOUT
+            autocommit_connection.execute(text(f"SET lock_timeout = '{lock_timeout}'"))
             lock_holder = _long_lock_holder(context, autocommit_connection)
             if lock_holder is not None:
                 return _deferred(context, lock_holder)
@@ -1852,11 +1872,13 @@ def _drop_partition(context: _StepContext) -> RetentionTickResult:
                     archive_problem = _check_archive_before_drop(context, siblings)
                     if archive_problem is not None:
                         return archive_problem
+                    lock_timeout = DROP_TABLE_LOCK_TIMEOUT
+                    autocommit_connection.execute(text(f"SET lock_timeout = '{lock_timeout}'"))
                     autocommit_connection.execute(text(f"DROP TABLE IF EXISTS {context.partition_sql}"))
             except OperationalError as err:
                 if getattr(err.orig, "pgcode", None) != LOCK_NOT_AVAILABLE_SQLSTATE:
                     raise
-                return _deferred(context, f"lock_timeout {DROP_LOCK_TIMEOUT} expired: {err.orig}")
+                return _deferred(context, f"lock_timeout {lock_timeout} expired: {err.orig}")
         finally:
             # ``SET lock_timeout`` lasts for the database session, and the pool's reset on return does not undo it, so
             # the pool discards this connection instead of handing the setting to its next user.

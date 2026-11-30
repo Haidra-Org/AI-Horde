@@ -555,12 +555,16 @@ Units are selected by these rules:
   the detach, also without a grace period. A difference found then leaves the partition detached, the blocked unit
   keeps `detached_at`, its siblings stay `detached`, and the partition is not drop-ready. Run `retention reattach`
   before unblocking.
-- The drop connection sets `lock_timeout` to `DROP_LOCK_TIMEOUT`. The connection is discarded afterwards instead of
+- The drop connection sets `lock_timeout` to `DROP_LOCK_TIMEOUT` (30 s) for the detach, and to
+  `DROP_TABLE_LOCK_TIMEOUT` (500 ms) immediately before the `DROP TABLE`. Dropping a detached `kudos_ledger`
+  partition removes its foreign key triggers on `users` under `ACCESS EXCLUSIVE`, and every new query on `users`
+  waits behind the waiting drop, so that wait is kept short. The connection is discarded afterwards instead of
   returning to the pool, because the setting lasts for the database session. When another session holds a lock on the
-  partition or its parent in a transaction older than `KUDOS_RETENTION_DROP_DEFER_MINUTES`, or the timeout expires,
-  the tick outcome is `deferred` with the pid and transaction age, and the drop is tried again on the next tick. The
-  drop also checks that the connection holding the retention lock is alive, and fails without dropping when it is
-  not.
+  partition, its parent or `users` in a transaction older than `KUDOS_RETENTION_DROP_DEFER_MINUTES`, or a timeout
+  expires, the tick outcome is `deferred` with the pid and transaction age or the expired timeout, and the drop is
+  tried again on the next tick. A timeout at the `DROP TABLE` leaves the units `detached`, and the next tick drops
+  the detached table without detaching it again. The drop also checks that the connection holding the retention
+  lock is alive, and fails without dropping when it is not.
 - A tick whose reference time is later than the real clock is `refused` unless `confirm_live_data_loss` is set
   (`retention step --confirm-live-data-loss`).
 - A tick sends archive requests only for the step it makes, so a tick without a step does not wait on the object
@@ -647,7 +651,7 @@ that includes the variable.
 | `KUDOS_ARCHIVE_BUDGET_BYTES` | Unset, no limit | Positive whole number. Required when the archive is configured | Byte budget of the currency tier (`KudosRetentionPolicy.currency_budget_bytes`) |
 | `KUDOS_ARCHIVE_STATISTICS_BUDGET_BYTES` | Unset, no limit | Positive whole number | Byte budget of the statistics tier (`KudosRetentionPolicy.statistics_budget_bytes`) |
 | `KUDOS_RETENTION_DUMP_RETRY_DAYS` | 7 | Positive whole number | How long failed statistics dumps are retried, from the first failure, before the unit blocks |
-| `KUDOS_RETENTION_DROP_DEFER_MINUTES` | 5 | Positive whole number | Transaction age of another session's lock on the partition or its parent that defers a drop |
+| `KUDOS_RETENTION_DROP_DEFER_MINUTES` | 5 | Positive whole number | Transaction age of another session's lock on the partition, its parent or `users` that defers a drop |
 | `KUDOS_RETENTION_HOLD_DROPS` | `false` | `true`, `1`, `yes`, `false`, `0` or `no` | Keeps drop-ready partitions attached. Every other step runs |
 | `KUDOS_RETENTION_DROP_GRACE_DAYS` | 7 | Whole number, 0 or more | How long a detached partition is kept before it is dropped. 0 drops it right after the detach and has to be set explicitly, so an environment that lost the variable keeps a reattach window |
 | `KUDOS_ARCHIVE_ACCOUNT` | Unset | Required for the archive | S3 endpoint URL |

@@ -28,6 +28,7 @@ from horde.database.kudos_retention import (
     DROP_DEFER_LOCK_AGE_ENV,
     DROP_GRACE_ENV,
     DROP_LOCK_TIMEOUT,
+    DROP_TABLE_LOCK_TIMEOUT,
     DUMP_RETRY_WINDOW_ENV,
     FUTURE_REFERENCE_REFUSAL,
     HOLD_DROPS_ENV,
@@ -1903,6 +1904,30 @@ def test_old_transaction_holding_a_partition_lock_defers_the_drop(
     assert not _attached(db_session, partition)
 
 
+def test_old_transaction_holding_a_users_lock_defers_the_drop(
+    db_session: scoped_session[Session],
+    make_partition: Callable[..., str],
+) -> None:
+    import time
+
+    from horde.flask import db
+
+    partition = _waive_one_statistics_week(db_session, make_partition)
+
+    with db.engine.connect() as holder:
+        holder.execute(text("SELECT count(*) FROM users"))
+        time.sleep(0.05)
+        deferred = _tick(AFTER_WINDOW, drop_defer_lock_age=timedelta(milliseconds=10))
+        assert deferred.outcome == RetentionTickOutcome.DEFERRED
+        assert deferred.detail.startswith("pid ")
+        assert _attached(db_session, partition)
+        assert _catalog(db_session)[0].state == KudosRetentionState.DUMP_WAIVED
+        db_session.commit()
+        holder.rollback()
+    assert _tick(AFTER_WINDOW, drop_defer_lock_age=timedelta(milliseconds=10)).to_state == KudosRetentionState.DROPPED
+    assert not _relation_present(db_session, partition)
+
+
 def test_restore_into_a_schema_qualified_scratch_table(
     db_session: scoped_session[Session],
     make_partition: Callable[..., str],
@@ -3016,7 +3041,46 @@ def test_drop_connection_lock_timeout_does_not_reach_the_pool(
     monkeypatch.undo()
     assert _tick(AFTER_WINDOW).to_state == KudosRetentionState.DROPPED
     assert not _relation_present(db_session, partition)
-    assert DROP_LOCK_TIMEOUT not in _pooled_lock_timeouts()
+    assert not {DROP_LOCK_TIMEOUT, DROP_TABLE_LOCK_TIMEOUT} & _pooled_lock_timeouts()
+
+
+def test_drop_of_a_ledger_partition_defers_quickly_behind_a_users_reader_and_drops_on_the_next_tick(
+    db_session: scoped_session[Session],
+    make_partition: Callable[..., str],
+    make_user: MakeUser,
+) -> None:
+    import time
+
+    from horde.flask import db
+
+    partition = make_partition("kudos_ledger", MONDAY, MONDAY + WEEK)
+    user = make_user()
+    _seed_checkpoint(db_session, MONDAY, {user.id: ("0", "0")})
+    db_session.add(_posting(MONDAY + timedelta(hours=1), user.id, "5"))
+    db_session.commit()
+    archive = _fake_archive(_FakeObjectStore())
+    states = [_run(archive).to_state for _ in range(3)]
+    assert states == [KudosRetentionState.CHECKPOINTED, KudosRetentionState.EXPORTED, KudosRetentionState.VERIFIED]
+
+    # A reader of users in a transaction younger than the defer age. The detach does not wait for it, but the drop
+    # of the detached partition needs ACCESS EXCLUSIVE on users.
+    with db.engine.connect() as reader:
+        reader.execute(text("SELECT count(*) FROM users"))
+        started = time.monotonic()
+        deferred = _run(archive)
+        elapsed = time.monotonic() - started
+        assert deferred.outcome == RetentionTickOutcome.DEFERRED
+        assert deferred.detail.startswith(f"lock_timeout {DROP_TABLE_LOCK_TIMEOUT} expired")
+        assert elapsed < 5
+        assert not _attached(db_session, partition)
+        assert _relation_present(db_session, partition)
+        assert [unit.state for unit in _catalog(db_session)] == [KudosRetentionState.DETACHED]
+        db_session.commit()
+        reader.rollback()
+    dropped = _run(archive)
+    assert (dropped.from_state, dropped.to_state) == (KudosRetentionState.DETACHED, KudosRetentionState.DROPPED)
+    assert not _relation_present(db_session, partition)
+    assert [unit.state for unit in _catalog(db_session)] == [KudosRetentionState.DROPPED]
 
 
 # Operator eviction and the archive audit
