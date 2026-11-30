@@ -30,17 +30,26 @@ def _next_match(compiled, text, position):
     return match
 
 
+REPLACEMENT_PASS_LIMIT = 5
+"""How many passes the replacement rows make over a prompt.
+
+A pass replaces matches that do not overlap, so a match that shares a character with an earlier one
+waits for the next pass, and two passes handle a run of matches that each share a space with the
+next. The limit ends a prompt whose replacements keep producing text that a row matches.
+"""
+
+
 def replace_longest_matches(text, replacements):
-    """Return the text with the matches of the replacement rows replaced in one pass.
+    """Return the text with the matches of the replacement rows replaced, until no row matches or the pass limit.
 
-    The leftmost match is replaced first. When several rows match at the same position, the row
-    with the longest match is used, so a row for a longer phrase is not pre-empted by a row for a
-    word inside that phrase. Among rows with the same match, the earliest in the list is used.
-    Replaced text is not matched again, so the result does not depend on the order of the rows
-    apart from that tie.
+    Within a pass the leftmost match is replaced first. When several rows match at the same
+    position, the row with the longest match is used, so a row for a longer phrase is not
+    pre-empted by a row for a word inside that phrase. Among rows with the same match, the
+    earliest in the list is used.
 
-    Each row is searched through the text once, plus once more for every match of the row that an
-    earlier replacement overlaps, so the cost stays close to one pass of every row over the text.
+    A pass does not replace two matches that overlap. Rows that match the space on either side of
+    their text overlap whenever they are one space apart, so the passes repeat while a pass
+    replaces something. The text a replacement wrote is matched again by the next pass.
 
     Args:
         text: The normalized prompt.
@@ -48,6 +57,19 @@ def replace_longest_matches(text, replacements):
 
     Returns:
         The text after replacement.
+    """
+    for _ in range(REPLACEMENT_PASS_LIMIT):
+        text, replaced_count = _replace_longest_matches_once(text, replacements)
+        if replaced_count == 0:
+            break
+    return text
+
+
+def _replace_longest_matches_once(text, replacements):
+    """Return the text after one pass of the replacement rows, and the number of matches replaced.
+
+    Each row is searched through the text once, plus once more for every match of the row that an
+    earlier replacement overlaps, so the cost stays close to one search of every row over the text.
     """
     # The heap holds the next match of each row. Its first entry is the leftmost match, then the longest,
     # then the one from the earliest row, which is the match to replace next.
@@ -59,6 +81,7 @@ def replace_longest_matches(text, replacements):
     heapq.heapify(upcoming)
     parts = []
     position = 0
+    replaced_count = 0
     while upcoming:
         start, _, index, match = heapq.heappop(upcoming)
         # A match that starts before the position lies in text that has been replaced, so it is dropped.
@@ -66,11 +89,12 @@ def replace_longest_matches(text, replacements):
             parts.append(text[position:start])
             parts.append(match.expand(replacements[index]["replacement"] or ""))
             position = match.end()
+            replaced_count += 1
         match = _next_match(replacements[index]["regex"], text, position)
         if match is not None:
             heapq.heappush(upcoming, (match.start(), -match.end(), index, match))
     parts.append(text[position:])
-    return "".join(parts)
+    return "".join(parts), replaced_count
 
 
 class PromptChecker:

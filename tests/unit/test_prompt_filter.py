@@ -18,7 +18,7 @@ import pytest
 import regex as re
 
 from horde.argparser import args
-from horde.detection import prompt_checker, replace_longest_matches
+from horde.detection import REPLACEMENT_PASS_LIMIT, prompt_checker, replace_longest_matches
 
 
 @pytest.fixture
@@ -142,9 +142,42 @@ def test_replacement_of_equal_matches_uses_the_earlier_row():
     assert replace_longest_matches("a zebracorn", rows) == "a horse"
 
 
-def test_replaced_text_is_not_matched_again():
+SPACE_CONSUMING_ROWS = (
+    ("( |^)zebracorn( |$)", " horse "),
+    ("( |^)quixotle( |$)", " mill "),
+    ("( |^)vermillex( |$)", " red "),
+)
+"""Rows that match the space on either side of their word, so two matches one space apart overlap."""
+
+
+@pytest.mark.parametrize(
+    ("prompt", "replaced"),
+    [
+        ("zebracorn quixotle", " horse mill "),
+        ("a zebracorn quixotle vermillex b", "a horse mill red b"),
+        ("zebracorn zebracorn zebracorn zebracorn", " horse horse horse horse "),
+        ("a zebracorn b quixotle c", "a horse b mill c"),
+    ],
+)
+def test_matches_that_share_a_space_are_all_replaced_in_any_row_order(prompt, replaced):
+    assert replace_longest_matches(prompt, _replacement_rows(*SPACE_CONSUMING_ROWS)) == replaced
+    assert replace_longest_matches(prompt, _replacement_rows(*reversed(SPACE_CONSUMING_ROWS))) == replaced
+
+
+def test_no_row_matches_the_replaced_prompt_when_matches_share_a_space():
+    rows = _replacement_rows(*SPACE_CONSUMING_ROWS)
+    replaced = replace_longest_matches("zebracorn quixotle vermillex zebracorn", rows)
+    assert not any(row["regex"].search(replaced) for row in rows)
+
+
+def test_text_written_by_a_replacement_is_matched_by_the_next_pass():
     rows = _replacement_rows(("zebracorn", "quixotle"), ("quixotle", "vermillex"))
-    assert replace_longest_matches("zebracorn and quixotle", rows) == "quixotle and vermillex"
+    assert replace_longest_matches("zebracorn and quixotle", rows) == "vermillex and vermillex"
+
+
+def test_replacement_that_its_own_row_matches_stops_at_the_pass_limit():
+    rows = _replacement_rows(("zebracorn", "zebracorn foal"))
+    assert replace_longest_matches("a zebracorn", rows) == "a zebracorn" + " foal" * REPLACEMENT_PASS_LIMIT
 
 
 def test_replacement_template_reads_the_groups_of_its_own_row():
