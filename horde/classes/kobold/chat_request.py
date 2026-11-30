@@ -1081,8 +1081,8 @@ def _validate_image_urls(image_urls: Sequence[str]) -> None:
     """Validate the number of image parts, the form of each image URL and the total size of the data URLs.
 
     The total is held to [`MAX_CHAT_IMAGE_TOTAL_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES], the cap for
-    trusted users and patrons, since the user is not known when the body is parsed; the smaller cap for other users
-    is applied once the user is known.
+    trusted users and financial supporters, since the user is not known when the body is parsed; the smaller cap for
+    other users is applied once the user is known.
 
     Args:
         image_urls: Every image part's ``url``, in message order.

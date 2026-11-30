@@ -66,10 +66,8 @@ from horde.flask import SQLITE_MODE, db, get_app
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
 from horde.metrics import WorkerRowsTier, request_outcomes, request_time_to_expiry
-from horde.patreon import patrons
 from horde.r2 import delete_source_image
 from horde.request_scheduling import record_request_expiry_forecast
-from horde.stripe_subs import stripe_subs
 from horde.vars import horde_instance_id
 from horde.worker_rows import (
     WORKER_ROWS_DIRTY_CHUNK_SIZE,
@@ -122,15 +120,12 @@ def get_quorum():
 @logger.catch(reraise=True)
 def assign_monthly_kudos():
     with get_app().app_context():
-        patron_ids = patrons.get_ids()
-        stripe_ids = stripe_subs.get_ids()
+        supporter_ids = User.get_supporter_ids()
         or_conditions = []
         or_conditions.append(User.monthly_kudos > 0)
         or_conditions.append(User.moderator.is_(True))
-        if patron_ids:
-            or_conditions.append(User.id.in_(patron_ids))
-        if stripe_ids:
-            or_conditions.append(User.id.in_(stripe_ids))
+        if supporter_ids:
+            or_conditions.append(User.id.in_(supporter_ids))
         # receive_monthly_kudos() reads role properties per user; load every user's roles in one query.
         users = db.session.query(User).options(selectinload(User.roles)).filter(or_(*or_conditions))
         all_users = users.all()

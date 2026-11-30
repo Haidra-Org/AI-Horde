@@ -129,18 +129,18 @@ images cost; this bounds the per-image work, a fetch or decode, a re-encode and 
 [`CHAT_IMAGE_PROMPT_TOKENS`][horde.chat_contract.CHAT_IMAGE_PROMPT_TOKENS] each image adds to the prompt estimate."""
 
 MAX_CHAT_IMAGE_TOTAL_BYTES: int = 25 * 1024 * 1024
-"""The most decoded or fetched image bytes one chat request may carry in all, for trusted users and patrons. Five
-images at [`MAX_CHAT_IMAGE_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_BYTES], the extra source image cap on image
-requests, which bounds the same storage and transfer cost. Every request is held to it, since a request is parsed
-before its user is known.
+"""The most decoded or fetched image bytes one chat request may include in all, for trusted users and financial
+supporters. Five images at [`MAX_CHAT_IMAGE_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_BYTES], the extra source image
+cap on image requests, which bounds the same storage and transfer cost. Every request is held to it, since a request is
+parsed before its user is known.
 
 Both totals hold the images as sent and again as the JPEGs they are stored as: storage, transfer and the worker's
 download cost the stored bytes, and a compact PNG can re-encode to a far larger JPEG."""
 
 MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED: int = 5 * 1024 * 1024
-"""The most decoded or fetched image bytes one chat request may carry in all, for a user who is neither trusted nor a
-patron. One image at [`MAX_CHAT_IMAGE_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_BYTES], which keeps the storage and
-transfer cost of the extra source image rule on image requests while letting the bytes be split over several
+"""The most decoded or fetched image bytes one chat request may include in all, for a user who is neither trusted
+nor a financial supporter. One image at [`MAX_CHAT_IMAGE_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_BYTES], which keeps the
+storage and transfer cost of the extra source image rule on image requests while letting the bytes be split over several
 smaller images."""
 
 CHAT_IMAGE_PROMPT_TOKENS: int = 512

@@ -98,14 +98,16 @@ class InterrogationWorker(WorkerTemplate):
     def can_interrogate(self, interrogation_form: "InterrogationForms") -> tuple[bool, str | None]:
         if interrogation_form.interrogation.trusted_workers and not self.user.trusted:
             return False, "untrusted"
-        # We do not give untrusted workers VPN generations, to avoid anything slipping by and spooking them.
+        # A worker whose owner is not trusted does not get a request from an unsafe IP, so content that gets past the filters
+        # does not reach that operator. Requests from trusted users and current financial supporters are exempt (see
+        # `User.is_trustworthy`).
         if not self.user.trusted:
-            if not interrogation_form.interrogation.safe_ip and not interrogation_form.interrogation.user.trusted:
+            if not interrogation_form.interrogation.safe_ip and not interrogation_form.interrogation.user.is_trustworthy():
                 return False, "untrusted"
         if self.require_upfront_kudos:
             user_actual_kudos = available_kudos(interrogation_form.interrogation.user)
             if (
-                not interrogation_form.interrogation.user.trusted
+                not interrogation_form.interrogation.user.is_trustworthy()
                 and interrogation_form.interrogation.user.get_unique_alias() not in self.prioritized_users
                 and user_actual_kudos < interrogation_form.kudos + (2 if interrogation_form.interrogation.slow_workers else 1)
             ):

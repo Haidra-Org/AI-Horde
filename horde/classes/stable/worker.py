@@ -107,9 +107,7 @@ class ImageWorker(Worker["ImageWaitingPrompt"]):
         execution_contract_version = parse_sampler_execution_contract_version(
             kwargs.get("sampler_execution_contract_version"),
         )
-        self.sampler_execution_contract_version = (
-            execution_contract_version.value if execution_contract_version is not None else None
-        )
+        self.sampler_execution_contract_version = execution_contract_version.value if execution_contract_version is not None else None
         self.max_pixels = max_pixels
         self.allow_img2img = kwargs.get("allow_img2img", True)
         self.allow_painting = kwargs.get("allow_painting", True)
@@ -536,10 +534,12 @@ class ImageWorker(Worker["ImageWaitingPrompt"]):
             return EligibilitySkipReason.UNSAFE_IP
         if self.limit_max_steps and self._exceeds_step_limit(judgement):
             return EligibilitySkipReason.STEP_COUNT
-        # An untrusted worker does not get an untrusted user's request from an unsafe IP, so nothing slips by and spooks it.
+        # A worker whose owner is not trusted does not get a request from an unsafe IP, so content that gets past the filters
+        # does not reach that operator. Requests from trusted users and current financial supporters are exempt (see
+        # `User.is_trustworthy`).
         # The requesting user is loaded only when the other two conditions hold.
         unsafe_ip_request_to_untrusted_worker = not judgement.worker_inputs.owner_trusted and not waiting_prompt.safe_ip
-        if unsafe_ip_request_to_untrusted_worker and not waiting_prompt.user.trusted:
+        if unsafe_ip_request_to_untrusted_worker and not waiting_prompt.user.is_trustworthy():
             return EligibilitySkipReason.UNTRUSTED
         requests_post_processing = len(waiting_prompt.gen_payload.get("post_processing", [])) >= 1
         if not self.allow_post_processing and requests_post_processing:
@@ -591,7 +591,7 @@ class ImageWorker(Worker["ImageWaitingPrompt"]):
         spendable_kudos = requesting_user.kudos
         if spendable_kudos > 0:
             spendable_kudos -= requesting_user.get_min_kudos()
-        is_exempt = requesting_user.trusted or requesting_user.get_unique_alias() in self.prioritized_users
+        is_exempt = requesting_user.is_trustworthy() or requesting_user.get_unique_alias() in self.prioritized_users
         return not is_exempt and spendable_kudos < waiting_prompt.kudos
 
     def get_details(self, details_privilege=0):

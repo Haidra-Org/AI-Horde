@@ -902,7 +902,7 @@ class ImageModels(v2.Models):
                     default=False,
                     description=(
                         "When true, This request will not use batching. This will allow you to retrieve accurate seeds. "
-                        "Feature is restricted to Trusted users and Patreons."
+                        "Feature is restricted to trusted users and financial supporters."
                     ),
                 ),
                 "allow_downgrade": fields.Boolean(

@@ -159,7 +159,7 @@ The errors returned by the AI horde are always in this json format
 | SharedKeyExpired | This shared key has expired |
 | SharedKeyInsufficientKudos | This Shared key has insufficient kudos for this request |
 | OnlyServiceAccountProxy | This request requires a Service Account |
-| RequiresTrust | This request requires the user to be trusted or a patreon |
+| RequiresTrust | This request requires the user to be trusted or a financial supporter |
 | SamplerKnobInapplicable | The requested sampler has no such solver setting |
 | SamplerKnobOutOfRange | A solver setting is outside the range this sampler accepts |
 | SamplerSolverTypeUnsupported | This sampler does not accept the requested solver type |
@@ -198,7 +198,7 @@ The errors returned by the AI horde are always in this json format
 | MissingExtraTexts | This workflow requires the extra texts to be provided |
 | MissingFullSamplerOrder | A custom sampler order must list every sampler |
 | ModerationEventNotFound | No moderation event exists with the given ID |
-| MoreThanMinExtraSourceImage | Only trusted users and patrons can send more than one extra source image |
+| MoreThanMinExtraSourceImage | Only trusted users and financial supporters can send more than one extra source image |
 | NonServiceForbidden | Only service accounts can set a proxy passkey |
 | NotUserOrMod | Only the user themselves or a moderator can delete a user |
 | NulByteInPayload | The request payload may not contain NUL bytes |

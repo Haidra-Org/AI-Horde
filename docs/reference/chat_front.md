@@ -195,9 +195,10 @@ in `horde/chat_contract.py`:
 | 25 MiB of data URLs in all, decoded | `MAX_CHAT_IMAGE_TOTAL_BYTES` | 400 `SourceImageSizeExceeded`, `param` the path of the `url` that takes the total over the limit |
 
 The decoded size is estimated from the base64 length. Data URLs do not count toward `HORDE_OAI_MAX_TEXT_BYTES`. The
-front does not know the user's trust status. The Horde therefore enforces the smaller 5 MiB total for users who are
-neither trusted nor patrons, and checks images behind `http(s)` URLs. The Horde fetches, checks and stores each image,
-and charges the extra source image tax per image. It sends the image only to a worker that declares the `vision`
+front does not know whether the user is trusted or a
+[financial supporter](service_limits.md#trust-moderation-and-retained-history). The Horde therefore enforces the
+smaller 5 MiB total for users who are neither, and checks images behind `http(s)` URLs. The Horde fetches, checks and
+stores each image, and charges the extra source image tax per image. It sends the image only to a worker that declares the `vision`
 feature and an image transport. A model whose list entry shows `image` in `architecture.input_modalities` has such a
 worker online.
 

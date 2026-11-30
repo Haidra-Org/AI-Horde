@@ -19,9 +19,9 @@ class PatreonCache(PrimaryTimedFunction):
             return
         try:
             patrons_json = json.loads(hr.horde_r_get("patreon_cache"))
-            # json keys are always strings, so we need to convert them to ints to easily index user ids later
-            for pid in patrons_json:
-                self.patrons[int(pid)] = patrons_json[pid]
+            # json keys are always strings, so we need to convert them to ints to easily index user ids later.
+            # The refresh replaces the cache instead of merging into it, so a supporter whose support stopped is dropped.
+            self.patrons = {int(pid): patron for pid, patron in patrons_json.items()}
             # logger.debug(self.patrons)
         except (TypeError, AttributeError):
             logger.warning("Patreon cache could not be retrieved from redis. Leaving existing cache.")

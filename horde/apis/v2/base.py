@@ -581,9 +581,9 @@ class GenerateTemplate(Resource):
         if self.args.extra_source_images is not None and len(self.args.extra_source_images) > 0:
             if len(self.args.extra_source_images) > 5:
                 raise e.BadRequest("You can send a maximum of 5 extra source images.", rc="TooManyExtraSourceImages")
-            if len(self.args.extra_source_images) > 1 and not self.user.trusted and not patrons.is_patron(self.user.id):
+            if len(self.args.extra_source_images) > 1 and not self.user.is_trustworthy():
                 raise e.BadRequest(
-                    "Only trusted users and patrons can send more than 1 extra source images.",
+                    "Only trusted users and financial supporters can send more than one extra source image.",
                     rc="MoreThanMinExtraSourceImage",
                 )
         if self.user.education or self.user.trusted or self.user.service:
@@ -621,8 +621,8 @@ class GenerateTemplate(Resource):
         n = 1
         if self.args.params:
             n = self.args.params.get("n", 1)
-        if n > 1 and self.args["disable_batching"] is True and not self.user.trusted and not patrons.is_patron(self.user.id):
-            raise e.BadRequest(message="Only trusted users and patreon supporters can disable batching.", rc="RequiresTrust")
+        if n > 1 and self.args["disable_batching"] is True and not self.user.is_trustworthy():
+            raise e.BadRequest(message="Only trusted users and financial supporters can disable batching.", rc="RequiresTrust")
         user_limit = self.user.get_concurrency(self.args["models"], database.retrieve_available_models)
         # logger.warning(datetime.utcnow())
         if wp_count + n > user_limit:
@@ -1593,7 +1593,7 @@ class JobPopTemplate(Resource):
         if ip_timeout:
             raise e.TimeoutIP(self.worker_ip, ip_timeout, connect_type="Worker")
         self.safe_ip = True
-        if not self.user.trusted and not self.user.vpn and not patrons.is_patron(self.user.id):
+        if not self.user.is_trustworthy() and not self.user.vpn:
             # is_ip_safe() can make a blocking HTTP call to the external IP checker
             # (up to a 2s timeout) on a cache miss. The preceding lookups
             # (find_user_by_api_key / find_worker_by_name) have opened a read-only

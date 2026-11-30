@@ -21,6 +21,7 @@ from horde.classes.base.worker import EligibilityVerdict, WorkerModel
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
 from horde.classes.stable.worker import ImageWorker
 from horde.flask import db
+from tests.fixture_types import SetSupporterCaches
 from tests.unit.model_reference_seed import seed_image_reference
 
 pytestmark = pytest.mark.unit
@@ -652,3 +653,70 @@ def test_inputs_without_the_derived_facts_give_the_same_verdict(
 
     assert pop_verdict == ((False, "bridge_version") if holds_flux_on_old_bridge else (True, None))
     assert worker.can_generate_with_eligibility_inputs(request, request_inputs, query_inputs) == pop_verdict
+
+
+@pytest.mark.parametrize(
+    ("requester_kind", "expected"),
+    [
+        ("neither", (False, "untrusted")),
+        ("trusted", (True, None)),
+        ("supporter", (True, None)),
+        ("former-supporter", (False, "untrusted")),
+    ],
+)
+def test_a_request_from_an_unsafe_ip_reaches_an_untrusted_owners_worker_only_from_trusted_users_and_supporters(
+    db_session: Any,
+    make_user: Any,
+    make_user_role: Any,
+    set_supporter_caches: SetSupporterCaches,
+    requester_kind: str,
+    expected: tuple[bool, str | None],
+) -> None:
+    """A worker whose owner is not trusted gets a request from an unsafe IP only when the requesting user is trusted or
+    a current financial supporter. A supporter whose support stopped is treated like any other user."""
+    worker = _make_worker(make_user())
+    requester = make_user()
+    if requester_kind == "trusted":
+        make_user_role(requester, UserRoleTypes.TRUSTED, value=True)
+    if requester_kind in ("supporter", "former-supporter"):
+        set_supporter_caches(patreon_ids=(requester.id,))
+    if requester_kind == "former-supporter":
+        set_supporter_caches()
+    request = _make_request(requester)
+    request.safe_ip = False
+
+    assert _judge_with_model_names(worker, request, [_MODEL]) == expected
+
+
+@pytest.mark.parametrize(
+    ("supporter", "expected"),
+    [
+        (False, (False, "kudos")),
+        (True, (True, None)),
+    ],
+    ids=[
+        "not-a-supporter",
+        "supporter",
+    ],
+)
+def test_a_financial_supporter_is_exempt_from_a_workers_upfront_kudos_requirement(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    make_user_role: Any,
+    set_supporter_caches: SetSupporterCaches,
+    supporter: bool,
+    expected: tuple[bool, str | None],
+) -> None:
+    """A worker that requires kudos upfront takes a request from a current financial supporter who has too few kudos,
+    the same as from a trusted user."""
+    worker = _reload_policy_worker(make_user, make_user_role, debounced=False)
+    requester = make_user(kudos=10)
+    set_supporter_caches(stripe_ids=(requester.id,) if supporter else ())
+    request = _make_request(requester)
+    request.kudos = 100
+
+    _check_in_image_pop(app, worker, require_upfront_kudos=True)
+
+    assert _judge_with_model_names(worker, request, [_MODEL]) == expected

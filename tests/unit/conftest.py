@@ -24,7 +24,7 @@ import sqlalchemy
 import trustme
 
 from tests.dependency_runtime import create_schema, drop_schema, new_test_schema_name
-from tests.fixture_types import MakeUser, MakeUserRole
+from tests.fixture_types import MakeUser, MakeUserRole, SetSupporterCaches
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -240,3 +240,28 @@ def make_user_role(db_session: scoped_session[Session]) -> MakeUserRole:
         return role
 
     return _make
+
+
+@pytest.fixture
+def set_supporter_caches(monkeypatch: pytest.MonkeyPatch) -> SetSupporterCaches:
+    """Factory: replace this node's Patreon and Stripe supporter caches for the test.
+
+    Each call replaces both caches, so a later call with fewer IDs stands in for a refresh after support stopped. The
+    entries hold only the fields read from the caches.
+    """
+    from horde.patreon import patrons
+    from horde.stripe_subs import stripe_subs
+
+    def _set(*, patreon_ids: tuple[int, ...] = (), stripe_ids: tuple[int, ...] = ()) -> None:
+        monkeypatch.setattr(
+            patrons,
+            "patrons",
+            {user_id: {"name": f"patron {user_id}", "entitlement_amount": 10} for user_id in patreon_ids},
+        )
+        monkeypatch.setattr(
+            stripe_subs,
+            "patrons",
+            {user_id: {"name": f"subscriber {user_id}", "product_name": "Recognised"} for user_id in stripe_ids},
+        )
+
+    return _set

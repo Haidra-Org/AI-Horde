@@ -29,7 +29,7 @@ from horde.classes.base.user import User
 from horde.classes.stable.interrogation import Interrogation, InterrogationForms
 from horde.classes.stable.interrogation_worker import InterrogationWorker
 from horde.enums import State, UserRoleTypes
-from tests.fixture_types import MakeUser, MakeUserRole
+from tests.fixture_types import MakeUser, MakeUserRole, SetSupporterCaches
 
 
 @pytest.fixture(autouse=True)
@@ -164,4 +164,103 @@ class TestInterrogationUpfrontReservation:
         db_session.commit()
 
         assert form.pop(worker) is None
+        assert db_session.query(KudosReservation).count() == 0
+
+
+def _build_waiting_form(
+    db_session: Session,
+    requester: User,
+    owner: User,
+    *,
+    safe_ip: bool = True,
+    require_upfront_kudos: bool = False,
+) -> tuple[InterrogationForms, InterrogationWorker]:
+    """Create a persisted, waiting caption form of ``requester`` and a worker of ``owner`` that has not taken it.
+
+    The worker's upfront kudos setting is not stored in the database, so callers use the returned worker object.
+    """
+    interrogation = Interrogation(user_id=requester.id)
+    interrogation.safe_ip = safe_ip
+    worker = InterrogationWorker(name=f"iw_{uuid.uuid4().hex[:8]}", user_id=owner.id)
+    worker.require_upfront_kudos = require_upfront_kudos
+    worker.prioritized_users = []
+    db_session.add(worker)
+    db_session.flush()
+    form = InterrogationForms(i_id=interrogation.id, name="caption", kudos=3, state=State.WAITING)
+    db_session.add(form)
+    db_session.commit()
+    return form, worker
+
+
+class TestSupporterInterrogationAllowances:
+    """A current financial supporter gets the interrogation allowances of a trusted user."""
+
+    @pytest.mark.parametrize(
+        ("supporter", "expected"),
+        [
+            (False, (False, "untrusted")),
+            (True, (True, None)),
+        ],
+        ids=[
+            "not-a-supporter",
+            "supporter",
+        ],
+    )
+    def test_a_form_from_an_unsafe_ip_reaches_an_untrusted_owners_worker_only_from_a_supporter(
+        self,
+        db_session: Session,
+        make_user: MakeUser,
+        set_supporter_caches: SetSupporterCaches,
+        supporter: bool,
+        expected: tuple[bool, str | None],
+    ) -> None:
+        """A worker whose owner is not trusted takes a form requested from an unsafe IP only from a trusted user or a
+        current financial supporter."""
+        requester = make_user(kudos=1000)
+        set_supporter_caches(patreon_ids=(requester.id,) if supporter else ())
+        form, worker = _build_waiting_form(db_session, requester, make_user(), safe_ip=False)
+
+        assert worker.can_interrogate(form) == expected
+
+    @pytest.mark.parametrize(
+        ("supporter", "expected"),
+        [
+            (False, (False, "kudos")),
+            (True, (True, None)),
+        ],
+        ids=[
+            "not-a-supporter",
+            "supporter",
+        ],
+    )
+    def test_a_supporter_is_exempt_from_a_workers_upfront_kudos_requirement(
+        self,
+        db_session: Session,
+        make_user: MakeUser,
+        set_supporter_caches: SetSupporterCaches,
+        supporter: bool,
+        expected: tuple[bool, str | None],
+    ) -> None:
+        """A worker that requires kudos upfront takes a form from a current financial supporter who has too few kudos."""
+        requester = make_user(kudos=0)
+        set_supporter_caches(stripe_ids=(requester.id,) if supporter else ())
+        form, worker = _build_waiting_form(db_session, requester, make_user(), require_upfront_kudos=True)
+
+        assert worker.can_interrogate(form) == expected
+
+    def test_a_supporters_form_is_popped_without_an_upfront_hold(
+        self,
+        db_session: Session,
+        make_user: MakeUser,
+        set_supporter_caches: SetSupporterCaches,
+    ) -> None:
+        """Popping a supporter's form for a worker that requires kudos upfront does not reserve the supporter's kudos."""
+        requester = make_user(kudos=0)
+        set_supporter_caches(patreon_ids=(requester.id,))
+        form, worker = _build_waiting_form(db_session, requester, make_user(), require_upfront_kudos=True)
+
+        popped = form.pop(worker)
+
+        assert popped is not None
+        assert popped["id"] == form.id
         assert db_session.query(KudosReservation).count() == 0

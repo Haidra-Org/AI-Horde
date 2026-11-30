@@ -68,7 +68,7 @@ class InterrogationForms(db.Model):
             return None
         requires_hold = (
             worker.require_upfront_kudos
-            and not self.interrogation.user.trusted
+            and not self.interrogation.user.is_trustworthy()
             and self.interrogation.user.get_unique_alias() not in worker.prioritized_users
         )
         if requires_hold:

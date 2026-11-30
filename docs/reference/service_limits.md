@@ -186,7 +186,7 @@ declared value and reports the change. See [native chat contracts](chat_requests
 | --- | --- | --- |
 | Image-generation dimensions and batch | 64 through 3,072 per side, default 512; `n` 1 through 20; steps 1 through 500, default 30 | `horde/apis/models/stable_v2.py`: `ImageModels` request parameter models. Workers and baseline/sampler policy can narrow acceptance. Exact broad schema bounds are unrecorded |
 | Source-image pixels | 3,072 squared | `horde/image.py`: `MAX_SOURCE_IMAGE_PIXELS`; conversion paths bound decoding/re-encoding cost |
-| Chat image count and bytes | 20 images; 5 MiB per image; 25 MiB total for trusted users/patrons, 5 MiB for others | `horde/chat_contract.py`: `MAX_CHAT_IMAGE_COUNT`, `MAX_CHAT_IMAGE_BYTES`, `MAX_CHAT_IMAGE_TOTAL_BYTES`, `MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED`; validation bounds per-image work and transfer, both before and after JPEG conversion |
+| Chat image count and bytes | 20 images; 5 MiB per image; 25 MiB total for trusted users and [financial supporters](#trust-moderation-and-retained-history), 5 MiB for others | `horde/chat_contract.py`: `MAX_CHAT_IMAGE_COUNT`, `MAX_CHAT_IMAGE_BYTES`, `MAX_CHAT_IMAGE_TOTAL_BYTES`, `MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED`; validation bounds per-image work and transfer, both before and after JPEG conversion |
 | Chat body bytes | 36 MiB | `MAX_CHAT_BODY_BYTES`: leaves room for base64 expansion of 25 MiB of images, 1 MiB of text and JSON overhead |
 | Stored chat image | Longest side 2,048; JPEG quality 90; white background | `horde/image.py`: `MAX_CHAT_IMAGE_SIDE`, `CHAT_IMAGE_JPEG_QUALITY`, `CHAT_IMAGE_BACKGROUND`; matches the vision loader's resolution and JPEG support while preserving small text |
 | Image context allowance | 512 tokens/image | `horde/chat_contract.py`: `CHAT_IMAGE_PROMPT_TOKENS`; `estimate_chat_prompt_tokens` in `horde/classes/kobold/chat_request.py` matches the worker's overflow allowance |
@@ -238,9 +238,32 @@ and the [front error contract](chat_front.md#errors-the-front-returns).
 
 ## Trust, moderation and retained history
 
+Trusted users and financial supporters share some per-request allowances, but they are different kinds of user.
+
+- The **trusted** role records reputation. A user earns it by contributing enough work to pass automatic promotion, or a
+  moderator grants it. The role is stored and stays until a moderator removes it.
+- A **financial supporter** is a current Patreon member, Stripe subscriber or similar contributor, and every way of
+  supporting counts the same. Paying for the service is not a record of good conduct, so supporters do not get the
+  trusted role. A supporter gets the trusted user's per-request allowances only while they support the Horde, and
+  loses them when the support stops.
+
+`User.is_trustworthy` in `horde/classes/base/user.py` is true for a trusted user or a current financial supporter. The
+checks for these per-request allowances call it:
+
+- sending more than one extra source image
+- the 25 MiB chat image total
+- disabling batching
+- exemption from the IP safety check on worker pops and, during raids, on image and interrogation requests
+- exemption from a worker's upfront kudos requirement (`require_upfront_kudos`) for image and interrogation requests
+- having a request from an unsafe IP delivered to a worker whose owner is not trusted
+
+Checks that rest on reputation read the trusted role alone: worker counts and worker trust, kudos evaluation escrow,
+suspicion, moderation, and SQL filters on the role.
+
 | Property | Value and scope | Definition, use and rationale |
 | --- | --- | --- |
 | Automatic trust promotion | Account at least 7 days old, escrow strictly above configured `KUDOS_TRUST_THRESHOLD`; unset disables promotion | `horde/classes/base/user.py`: `User.PROMOTION_MIN_ACCOUNT_AGE`, `User.promotion_status`; `horde/classes/base/kudos.py`: `get_kudos_trust_threshold`. The age gives moderators time to notice new accounts; suspicious and anonymous accounts are excluded |
+| Financial supporter allowances | Patreon members, Stripe subscribers or similar contributors in this node's supporter caches, refreshed every hour (Patreon) and every 30 minutes (Stripe) | `horde/classes/base/user.py`: `User.is_supporter`, `User.get_supporter_ids`, `User.is_trustworthy`. Support is read from the caches on each check and is not stored on the user, so the allowances follow support without a grant or a removal. `get_supporter_ids` is the same rule as a set of IDs, used to select users for monthly kudos |
 | Suspicious account threshold | 5 recorded suspicions; trusted users exempt | `User.SUSPICION_THRESHOLD`, `User.is_suspicious`; affects eligibility and moderation-retention exemption. Exact count unrecorded |
 | Worker abort maintenance | More than 20 aborts in the counting window; threshold 10 in raid mode, 100 for interrogation workers and a legacy owner exception | `horde/classes/base/worker.py`: `WorkerTemplate.log_aborted_job`. The counter resets on an abort more than 1 hour after its window timestamp, and after threshold action. Raid mode suppresses maintenance; nonconformant-reply faults use separate accounting |
 | Model-rejection timeout trigger | More than the configured threshold (default 5) in a 1-hour IP-subject window; default action starts on the sixth rejection | `horde/database/prompt_moderation.py`: `DEFAULT_MODEL_REJECTION_TIMEOUT_THRESHOLD`; `horde/countermeasures.py`: `REJECTION_WINDOW`, `CounterMeasures.count_model_rejection`; `horde/apis/v2/base.py`: `GenerateTemplate._handle_prompt_rejection`. Bounds rejection floods; raid mode acts on each rejection, moderators exempt |
@@ -273,5 +296,6 @@ for an otherwise unrecorded number.
 | Front budgets, limits and recovery | `tests/unit/oai/test_settings.py`, `tests/unit/oai/test_lifecycle.py`, `tests/unit/oai/test_submit_recovery.py`, `tests/unit/test_chat_rate_limit.py` |
 | Stream caps and webhook delivery | `tests/unit/test_chat_progress.py`, `tests/integration/test_chat_progress.py`, `tests/unit/test_generation_webhook.py` |
 | Image URL bounds | `tests/unit/test_image_url_fetch.py`, `tests/unit/test_outbound.py` |
+| Financial supporter allowances | `tests/unit/test_user_roles.py`, `tests/unit/test_chat_request.py`, `tests/unit/test_image_worker_eligibility.py`, `tests/unit/test_kudos_interrogation.py` |
 | Trust promotion and moderation | `tests/unit/test_kudos_balance.py`, `tests/unit/test_moderation_retention_policy.py`, `tests/integration/test_rejection_countermeasures.py`, `tests/integration/test_prompt_moderation.py` |
 | Accounting windows and key expiry | `tests/unit/test_kudos_retention.py`, `tests/integration/test_kudos_retention_end_to_end.py` |

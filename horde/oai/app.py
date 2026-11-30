@@ -1395,7 +1395,7 @@ def _find_image_limit_error(chat_request: ChatCompletionRequest) -> ChatFrontErr
 
     Refusing here keeps a body the native route would refuse from being forwarded. A data URL's decoded size is
     estimated from its payload length, as the native route does; any other malformation is left to the native route.
-    The front does not know whether the user is trusted or a patron, so the total is
+    The front does not know whether the user is trusted or a financial supporter, so the total is
     [`MAX_CHAT_IMAGE_TOTAL_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES], the cap for those users; the
     smaller cap for other users, and the size of images behind http(s) URLs, are left to the native route.
     """

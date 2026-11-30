@@ -108,6 +108,7 @@ from horde.classes.kobold.request_fit import estimate_prompt_tokens
 from horde.exceptions import KNOWN_RC
 from horde.image import MAX_CHAT_IMAGE_SIDE, load_chat_image
 from horde.r2 import is_chat_messages_key
+from tests.fixture_types import SetSupporterCaches
 
 CHAT_MODEL = "koboldcpp/LLaMA2-13B-Tiefighter"
 
@@ -2561,13 +2562,25 @@ THREE_MIB_DATA_URL = "data:image/png;base64," + "A" * (3 * 1024 * 1024 * 4 // 3)
 """A data URL estimated at 3 MiB decoded, so two of them pass the untrusted total and stay within the trusted one."""
 
 
-def _load_dry_run_chat_images(*, trusted: bool, image_urls: list[str]) -> None:
-    """Run the native route's image loading for a dry run on a stub request, which checks only the data URL total."""
-    from horde.apis.v2.kobold import ChatAsyncGenerate
+STUB_USER_ID: int = 1
+"""The user ID of the stand-in user in the image total tests, and the key of its supporter cache entry."""
 
+
+def _load_dry_run_chat_images(*, trusted: bool, image_urls: list[str]) -> None:
+    """Run the native route's image loading for a dry run on a stub request, which checks only the data URL total.
+
+    The stand-in user runs the real ``User.is_trustworthy`` and ``User.is_supporter``, so for a user who is not trusted
+    the total depends on the supporter caches.
+    """
+    from horde.apis.v2.kobold import ChatAsyncGenerate
+    from horde.classes.base.user import User
+
+    stub_user = SimpleNamespace(id=STUB_USER_ID, trusted=trusted)
+    stub_user.is_supporter = functools.partial(User.is_supporter, stub_user)
+    stub_user.is_trustworthy = functools.partial(User.is_trustworthy, stub_user)
     stub_request = SimpleNamespace(
         messages=_image_messages(*image_urls),
-        user=SimpleNamespace(id=1, trusted=trusted),
+        user=stub_user,
         args=SimpleNamespace(dry_run=True),
         chat_images=None,
     )
@@ -2575,10 +2588,11 @@ def _load_dry_run_chat_images(*, trusted: bool, image_urls: list[str]) -> None:
 
 
 class TestImageTotalByTrust:
-    def test_an_untrusted_user_who_is_not_a_patron_is_held_to_the_untrusted_total(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from horde.patreon import patrons
-
-        monkeypatch.setattr(patrons, "is_patron", lambda user_id: False)
+    def test_a_user_who_is_neither_trusted_nor_a_financial_supporter_is_held_to_the_untrusted_total(
+        self,
+        set_supporter_caches: SetSupporterCaches,
+    ) -> None:
+        set_supporter_caches()
 
         with pytest.raises(e.ImageValidationFailed) as raised:
             _load_dry_run_chat_images(trusted=False, image_urls=[THREE_MIB_DATA_URL, THREE_MIB_DATA_URL])
@@ -2586,12 +2600,24 @@ class TestImageTotalByTrust:
         assert raised.value.rc == "SourceImageSizeExceeded"
         assert str(MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED) in raised.value.specific
 
-    def test_a_patron_who_is_not_trusted_gets_the_trusted_total(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from horde.patreon import patrons
-
-        monkeypatch.setattr(patrons, "is_patron", lambda user_id: True)
+    @pytest.mark.parametrize("service", ["patreon", "stripe"])
+    def test_a_financial_supporter_who_is_not_trusted_gets_the_trusted_total(
+        self,
+        set_supporter_caches: SetSupporterCaches,
+        service: str,
+    ) -> None:
+        """A Patreon member and a Stripe subscriber both get the larger total without holding the trusted role."""
+        if service == "patreon":
+            set_supporter_caches(patreon_ids=(STUB_USER_ID,))
+        else:
+            set_supporter_caches(stripe_ids=(STUB_USER_ID,))
 
         _load_dry_run_chat_images(trusted=False, image_urls=[THREE_MIB_DATA_URL, THREE_MIB_DATA_URL])
+
+    def test_a_trusted_user_gets_the_trusted_total(self, set_supporter_caches: SetSupporterCaches) -> None:
+        set_supporter_caches()
+
+        _load_dry_run_chat_images(trusted=True, image_urls=[THREE_MIB_DATA_URL, THREE_MIB_DATA_URL])
 
 
 class TestImageTransport:

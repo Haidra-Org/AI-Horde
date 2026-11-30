@@ -2,24 +2,27 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Regression tests for ``User._has_role`` consolidation.
+"""Tests for the user role reads and for ``User.is_trustworthy``.
 
 The seven role hybrid_property getters (``trusted``/``flagged``/``moderator``/
-``customizer``/``vpn``/``service``/``education``) used to issue one
-``UserRole.query.filter_by(...).first()`` per access. Under load this added
-5–15 ms / request via 6–7 round trips. The perf branch consolidated them onto
-``_has_role`` which iterates ``self.roles`` once.
+``customizer``/``vpn``/``service``/``education``) read ``self.roles`` through
+``_has_role``, so reading every role costs one query. A query per role adds
+5–15 ms to a request under load through 6–7 round trips.
 
-These tests pin that behaviour. If a future refactor reintroduces per-role
-queries, ``test_role_access_does_not_emit_per_role_select`` fails.
+``User.is_trustworthy`` combines the stored trusted role with the financial
+supporter caches, which are not stored on the user.
 """
 
 from __future__ import annotations
+
+import importlib
+import json
 
 import pytest
 
 from horde.classes.base.user import User
 from horde.enums import UserRoleTypes
+from tests.fixture_types import MakeUser, MakeUserRole, SetSupporterCaches
 
 pytestmark = pytest.mark.unit
 
@@ -142,3 +145,144 @@ class TestHasRoleHelper:
 
     def test_returns_false_when_role_absent(self, user_with_roles):
         assert user_with_roles._has_role(UserRoleTypes.SERVICE) is False
+
+
+class TestIsTrustworthy:
+    """``User.is_trustworthy`` is true for a trusted user or a current financial supporter.
+
+    A financial supporter gets the allowances without the trusted role, and only while the supporter caches list them.
+    """
+
+    def test_a_trusted_user_is_trustworthy(
+        self,
+        make_user: MakeUser,
+        make_user_role: MakeUserRole,
+        set_supporter_caches: SetSupporterCaches,
+    ) -> None:
+        user = make_user()
+        make_user_role(user, UserRoleTypes.TRUSTED, value=True)
+        set_supporter_caches()
+
+        assert user.is_supporter() is False
+        assert user.is_trustworthy() is True
+
+    @pytest.mark.parametrize("service", ["patreon", "stripe"])
+    def test_a_financial_supporter_is_trustworthy_without_the_trusted_role(
+        self,
+        make_user: MakeUser,
+        set_supporter_caches: SetSupporterCaches,
+        service: str,
+    ) -> None:
+        user = make_user()
+        if service == "patreon":
+            set_supporter_caches(patreon_ids=(user.id,))
+        else:
+            set_supporter_caches(stripe_ids=(user.id,))
+
+        assert user.is_supporter() is True
+        assert user.is_trustworthy() is True
+        assert user.trusted is False
+
+    def test_a_user_who_is_neither_trusted_nor_a_financial_supporter_is_not_trustworthy(
+        self,
+        make_user: MakeUser,
+        set_supporter_caches: SetSupporterCaches,
+    ) -> None:
+        user = make_user()
+        other_user = make_user()
+        set_supporter_caches(patreon_ids=(other_user.id,), stripe_ids=(other_user.id,))
+
+        assert user.is_supporter() is False
+        assert user.is_trustworthy() is False
+
+    def test_a_financial_supporter_whose_support_stops_is_no_longer_trustworthy(
+        self,
+        make_user: MakeUser,
+        set_supporter_caches: SetSupporterCaches,
+    ) -> None:
+        """A cache refresh that no longer lists the user ends the allowances, and leaves no trusted role behind."""
+        user = make_user()
+        set_supporter_caches(patreon_ids=(user.id,), stripe_ids=(user.id,))
+        assert user.is_trustworthy() is True
+
+        set_supporter_caches()
+
+        assert user.is_supporter() is False
+        assert user.is_trustworthy() is False
+        assert user.trusted is False
+
+    def test_supporter_ids_list_exactly_the_users_for_whom_is_supporter_is_true(
+        self,
+        make_user: MakeUser,
+        set_supporter_caches: SetSupporterCaches,
+    ) -> None:
+        patreon_member = make_user()
+        stripe_subscriber = make_user()
+        both = make_user()
+        neither = make_user()
+        set_supporter_caches(patreon_ids=(patreon_member.id, both.id), stripe_ids=(stripe_subscriber.id, both.id))
+
+        users = [patreon_member, stripe_subscriber, both, neither]
+
+        assert User.get_supporter_ids() == {user.id for user in users if user.is_supporter()}
+        assert User.get_supporter_ids() == {patreon_member.id, stripe_subscriber.id, both.id}
+
+
+SUPPORTER_CACHES = [
+    pytest.param("horde.patreon", "patrons", "PATREON_CREATOR_ACCESS_TOKEN", "patreon_cache", id="patreon"),
+    pytest.param("horde.stripe_subs", "stripe_subs", "STRIPE_API_KEY", "stripe_cache", id="stripe"),
+]
+"""Each supporter cache: its module, its instance, the setting that enables it and the Redis key it reads."""
+
+
+class TestSupporterCacheRefresh:
+    """A supporter cache refresh replaces the cache with what Redis holds, so a user who is no longer listed loses the
+    allowances at that refresh."""
+
+    @pytest.mark.parametrize(("module_name", "cache_name", "env_var", "redis_key"), SUPPORTER_CACHES)
+    def test_a_refresh_drops_a_supporter_who_is_no_longer_listed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        module_name: str,
+        cache_name: str,
+        env_var: str,
+        redis_key: str,
+    ) -> None:
+        module = importlib.import_module(module_name)
+        cache = getattr(module, cache_name)
+        stored = {redis_key: json.dumps({"1": {"name": "one"}, "2": {"name": "two"}})}
+        monkeypatch.setenv(env_var, "configured")
+        monkeypatch.setattr(module.hr, "horde_r_get", stored.get)
+        monkeypatch.setattr(cache, "patrons", {})
+
+        cache.call_function()
+        assert set(cache.patrons) == {1, 2}
+
+        stored[redis_key] = json.dumps({"2": {"name": "two"}})
+        cache.call_function()
+
+        assert set(cache.patrons) == {2}
+        assert cache.is_patron(1) is False
+
+    @pytest.mark.parametrize(("module_name", "cache_name", "env_var", "redis_key"), SUPPORTER_CACHES)
+    def test_an_unreadable_cache_keeps_the_last_refresh(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        module_name: str,
+        cache_name: str,
+        env_var: str,
+        redis_key: str,
+    ) -> None:
+        """A missing Redis entry does not empty the cache, so an outage does not end every supporter's allowances."""
+        module = importlib.import_module(module_name)
+        cache = getattr(module, cache_name)
+        stored = {redis_key: json.dumps({"1": {"name": "one"}})}
+        monkeypatch.setenv(env_var, "configured")
+        monkeypatch.setattr(module.hr, "horde_r_get", stored.get)
+        monkeypatch.setattr(cache, "patrons", {})
+        cache.call_function()
+
+        del stored[redis_key]
+        cache.call_function()
+
+        assert set(cache.patrons) == {1}

@@ -533,6 +533,64 @@ class User(db.Model):
             .correlate(cls)
         )
 
+    @staticmethod
+    def get_supporter_ids() -> set[int]:
+        """Return the user IDs of every financial supporter in this node's supporter caches.
+
+        This is the set form of [`is_supporter`][horde.classes.base.user.User.is_supporter], for queries over many
+        users. Both read the same caches, so a user is in this set exactly when `is_supporter` is true for them. The
+        caches hold user IDs that supporters entered themselves, so an ID may not match any user.
+
+        Returns:
+            The IDs of the users in any supporter cache.
+        """
+        # The Patreon cache's ID list is capped at an entitlement of 1000 by default, for the name lists on the front
+        # page. Lifting the cap keeps this set equal to `is_supporter`, which reads every cached member.
+        return set(patrons.get_ids(max_entitlement=math.inf)) | set(stripe_subs.get_ids())
+
+    def is_supporter(self) -> bool:
+        """Return whether the user currently supports the Horde financially.
+
+        Every way of supporting the Horde counts the same, such as a Patreon membership or a Stripe subscription. Each
+        support method keeps its own cache on this node, refreshed by its own job. This method and
+        [`get_supporter_ids`][horde.classes.base.user.User.get_supporter_ids] read every such cache, so adding a support
+        method means adding its cache to both. Support is not stored on the user, so there is nothing to grant when support
+        starts and nothing to remove when it stops.
+
+        Returns:
+            True when the user is in any supporter cache.
+        """
+        return patrons.is_patron(self.id) or stripe_subs.is_patron(self.id)
+
+    def is_trustworthy(self) -> bool:
+        """Return whether the user gets the per-request allowances of a trusted user.
+
+        Two kinds of user get these allowances, for different reasons:
+
+        - A trusted user holds the stored trusted role. The role records reputation: the user earned it by contributing
+          enough work to pass automatic promotion, or a moderator granted it. It stays until a moderator removes it.
+        - A financial supporter currently supports the Horde, for example through Patreon, a Stripe subscription or
+          another support method. Paying for the service is not a record of good conduct, so it does not grant the
+          trusted role. A supporter gets the allowances only while
+          [`is_supporter`][horde.classes.base.user.User.is_supporter] is true, and loses them when the support stops.
+
+        Use this for allowances checked on each request:
+
+        - sending more than one extra source image
+        - the larger chat image total
+        - disabling batching
+        - exemption from the IP safety check on worker pops and, during raids, on image and interrogation requests
+        - exemption from a worker's upfront kudos requirement for image and interrogation requests
+        - having a request from an unsafe IP delivered to a worker whose owner is not trusted
+
+        Checks that rest on reputation read [`trusted`][horde.classes.base.user.User.trusted] instead: worker counts and
+        worker trust, kudos evaluation escrow, suspicion, moderation, and every SQL filter on the role.
+
+        Returns:
+            True for a trusted user or a current financial supporter.
+        """
+        return self.trusted or self.is_supporter()
+
     @hybrid_property
     def flagged(self) -> bool:
         return self._has_role(UserRoleTypes.FLAGGED)

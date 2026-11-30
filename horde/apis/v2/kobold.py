@@ -135,7 +135,6 @@ from horde.image import decode_chat_image, encode_chat_image, read_chat_image_by
 from horde.limiter import limiter
 from horde.logger import logger
 from horde.model_reference import model_reference
-from horde.patreon import patrons
 from horde.r2 import upload_chat_image, upload_chat_messages
 from horde.request_scheduling import record_request_cancellation_forecast
 from horde.utils import get_db_uuid, hash_api_key, hash_dictionary
@@ -1360,7 +1359,8 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         """Fetch or decode every image, enforcing the size, total size and resolution caps, and encode each as JPEG.
 
         Runs after every other check, so a refused request never fetches. The total is
-        [`MAX_CHAT_IMAGE_TOTAL_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES] for trusted users and patrons
+        [`MAX_CHAT_IMAGE_TOTAL_BYTES`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES] for trusted users and financial
+        supporters (see [`User.is_trustworthy`][horde.classes.base.user.User.is_trustworthy])
         and [`MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED`][horde.chat_contract.MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED] for
         anyone else. The data URLs are held to it before anything is fetched; a URL image's size is known only once
         it is fetched, so the running total is checked after each fetch and before the next. A dry run checks the
@@ -1379,7 +1379,7 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         self.chat_images = ()
         if not image_urls:
             return
-        if self.user.trusted or patrons.is_patron(self.user.id):
+        if self.user.is_trustworthy():
             max_total_bytes = MAX_CHAT_IMAGE_TOTAL_BYTES
         else:
             max_total_bytes = MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED

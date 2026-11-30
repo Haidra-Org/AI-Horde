@@ -63,7 +63,6 @@ from horde.metrics import (
     submit_duration,
 )
 from horde.model_reference import model_reference
-from horde.patreon import patrons
 from horde.request_scheduling import record_request_cancellation_forecast
 from horde.sampler_constraints import published_sampler_constraints
 from horde.telemetry import (
@@ -211,7 +210,7 @@ class ImageAsyncGenerate(GenerateTemplate):
         self.warnings = param_validator.validate_image_params()
         param_validator.check_for_special()
         # During raids, we prevent VPNs
-        if settings.mode_raid() and not self.user.trusted and not patrons.is_patron(self.user.id):
+        if settings.mode_raid() and not self.user.is_trustworthy():
             self.safe_ip = CounterMeasures.is_ip_safe(self.user_ip)
             # We allow unsafe IPs when being rate limited as they're only temporary
             if self.safe_ip is None:
@@ -1222,7 +1221,7 @@ class Interrogate(Resource):
             user_limit = self.user.get_concurrency() * 10
             if i_count + len(self.forms) > user_limit:
                 raise e.TooManyPrompts(self.username, i_count + len(self.forms), user_limit)
-        if settings.mode_raid() and not self.user.trusted and not patrons.is_patron(self.user.id):
+        if settings.mode_raid() and not self.user.is_trustworthy():
             self.safe_ip = CounterMeasures.is_ip_safe(self.user_ip)
             # We allow unsafe IPs when being rate limited as they're only temporary
             if self.safe_ip is None:

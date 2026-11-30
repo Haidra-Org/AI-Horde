@@ -64,6 +64,14 @@ class MakeUserRole(Protocol):
         ...
 
 
+class SetSupporterCaches(Protocol):
+    """Call signature of the ``set_supporter_caches`` fixture factory."""
+
+    def __call__(self, *, patreon_ids: tuple[int, ...] = (), stripe_ids: tuple[int, ...] = ()) -> None:
+        """Replace this node's Patreon and Stripe supporter caches with entries for the given user IDs."""
+        ...
+
+
 class MakeApiUser(Protocol):
     """Call signature of the ``make_api_user`` fixture factory."""
 

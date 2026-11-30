@@ -288,7 +288,7 @@ at the level of the extra source image caps. The front uses the same caps from `
 | ---------------------------------------------------- | ------------------------------------------ |
 | At most 20 images per request, for every user (`MAX_CHAT_IMAGE_COUNT`) | `400 TooManyExtraSourceImages` |
 | At most 5 MiB decoded or fetched per image (`MAX_CHAT_IMAGE_BYTES`) | `400 SourceImageSizeExceeded` |
-| At most 25 MiB in all, decoded or fetched and again as stored JPEGs, for trusted users and patrons (`MAX_CHAT_IMAGE_TOTAL_BYTES`), 5 MiB for anyone else (`MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED`) | `400 SourceImageSizeExceeded`, whose message states the total reached and the cap |
+| At most 25 MiB in all, decoded or fetched and again as stored JPEGs, for trusted users and [financial supporters](service_limits.md#trust-moderation-and-retained-history) (`MAX_CHAT_IMAGE_TOTAL_BYTES`), 5 MiB for anyone else (`MAX_CHAT_IMAGE_TOTAL_BYTES_UNTRUSTED`) | `400 SourceImageSizeExceeded`, whose message states the total reached and the cap |
 | At most 3072*3072 pixels, read from the image header before decoding | `400 SourceImageResolutionExceeded` |
 | Readable as an image                                 | `400 SourceImageUnreadable`                |
 
