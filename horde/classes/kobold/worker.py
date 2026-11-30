@@ -552,6 +552,8 @@ class TextWorker(Worker["TextWaitingPrompt"]):
         lacks_requested_softprompt = bool(waiting_prompt.softprompt) and waiting_prompt.softprompt not in worker_inputs.softprompt_names
         if lacks_requested_softprompt:
             return EligibilitySkipReason.MATCHING_SOFTPROMPT
+        if self.require_upfront_kudos and self._requester_lacks_upfront_kudos(waiting_prompt):
+            return EligibilitySkipReason.KUDOS
         return None
 
     def _prompt_job_refusal_reason(self, waiting_prompt: TextWaitingPrompt) -> EligibilitySkipReason | None:

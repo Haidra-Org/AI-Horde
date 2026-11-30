@@ -1364,6 +1364,27 @@ class Worker[WaitingPromptT: WaitingPrompt](WorkerTemplate):
                 return EligibilityVerdict.refused(EligibilitySkipReason.WORKER_ID)
         return EligibilityVerdict.accepted()
 
+    def _requester_lacks_upfront_kudos(self, waiting_prompt: WaitingPromptT) -> bool:
+        """Return whether the requesting user lacks the kudos this worker requires upfront.
+
+        The user's balance is compared with the request's ``kudos`` column. A text or chat request stores its quote in
+        that column, which is the most the request can be charged. A positive balance is first reduced by the user's
+        minimum kudos. Users who pass ``User.is_trustworthy()`` and the worker's prioritized users are exempt. Each
+        call loads the requesting user, so callers check ``require_upfront_kudos`` first.
+
+        Args:
+            waiting_prompt: The request being evaluated.
+
+        Returns:
+            True when the user does not have enough kudos and is not exempt.
+        """
+        requesting_user = waiting_prompt.user
+        spendable_kudos = requesting_user.kudos
+        if spendable_kudos > 0:
+            spendable_kudos -= requesting_user.get_min_kudos()
+        is_exempt = requesting_user.is_trustworthy() or requesting_user.get_unique_alias() in self.prioritized_users
+        return not is_exempt and spendable_kudos < waiting_prompt.kudos
+
     # Should be extended by each specific horde
     @logger.catch(reraise=True)
     def get_details(self, details_privilege=0):
