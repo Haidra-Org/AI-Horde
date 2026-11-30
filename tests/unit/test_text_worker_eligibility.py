@@ -17,7 +17,7 @@ import pytest
 from horde_sdk.generation_parameters.text.chat_policy import ChatConformance, ChatFeature, ChatGuarantee
 
 from horde.apis.v2.base import GenerateTemplate
-from horde.apis.v2.kobold import TextAsyncGenerate, read_text_request_status
+from horde.apis.v2.kobold import TextAsyncGenerate, TextJobPop, parsers, read_text_request_status
 from horde.chat_contract import ChatImpossibleReason
 from horde.classes.base.user import UserRoleTypes
 from horde.classes.base.worker import EligibilityVerdict, WorkerBlackList, WorkerModel
@@ -174,6 +174,86 @@ def test_runtime_gate_rejects_a_model_the_worker_does_not_serve(
 
     assert can_generate is False
     assert reason == "models"
+
+
+UPFRONT_MODEL = "upfront-model"
+"""The model requested and served in the upfront kudos tests."""
+
+UPFRONT_QUOTE_KUDOS = 100.0
+"""The quote stored on the requests of the upfront kudos tests."""
+
+
+def _check_in_text_pop(app: Any, worker: TextWorker, *, require_upfront_kudos: bool, priority_usernames: list[str]) -> None:
+    """Check the worker in through the request parser and the check-in of the text pop."""
+    with app.test_request_context(
+        "/api/v2/generate/text/pop",
+        method="POST",
+        headers={"apikey": "test-worker-key"},
+        json={
+            "name": worker.name,
+            "models": [UPFRONT_MODEL],
+            "max_length": worker.max_length,
+            "max_context_length": worker.max_context_length,
+            "require_upfront_kudos": require_upfront_kudos,
+            "priority_usernames": priority_usernames,
+        },
+    ):
+        pop = TextJobPop()
+        pop.args = parsers.job_pop_parser.parse_args()
+        pop.worker = worker
+        pop.models = pop.args.models
+        pop.priority_usernames = pop.args.priority_usernames or []
+        pop.safe_ip = True
+        pop.worker_ip = "127.0.0.1"
+        pop.check_in()
+
+
+@pytest.mark.parametrize(
+    ("require_upfront_kudos", "trusted", "priority", "kudos", "expected"),
+    [
+        (True, False, False, 10, (False, "kudos")),
+        (True, False, False, 1000, (True, None)),
+        (False, False, False, 10, (True, None)),
+        (True, True, False, 10, (True, None)),
+        (True, False, True, 10, (True, None)),
+    ],
+    ids=[
+        "insufficient-kudos",
+        "sufficient-kudos",
+        "no-upfront-requirement",
+        "trusted-exception",
+        "priority-exception",
+    ],
+)
+def test_text_pop_applies_the_upfront_kudos_requirement(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    make_user_role: Any,
+    require_upfront_kudos: bool,
+    trusted: bool,
+    priority: bool,
+    kudos: int,
+    expected: tuple[bool, str | None],
+) -> None:
+    requester = make_user(kudos=kudos)
+    if trusted:
+        make_user_role(requester, UserRoleTypes.TRUSTED, value=True)
+    request = _make_text_request(requester, UPFRONT_MODEL)
+    request.slow_workers = True
+    request.kudos = UPFRONT_QUOTE_KUDOS
+    db.session.commit()
+    worker = _make_text_worker(make_user(), UPFRONT_MODEL, speed=10)
+
+    _check_in_text_pop(
+        app,
+        worker,
+        require_upfront_kudos=require_upfront_kudos,
+        priority_usernames=[requester.get_unique_alias()] if priority else [],
+    )
+
+    assert _judge_with_names(worker, request, model_names=[UPFRONT_MODEL]) == expected
 
 
 CHAT_MODEL = "koboldcpp/chat-eligibility-model"

@@ -1899,6 +1899,8 @@ class TextJobPop(JobPopTemplate):
             self.softprompts,
             models=models,
             nsfw=self.args.nsfw,
+            require_upfront_kudos=self.args.require_upfront_kudos,
+            priority_usernames=self.priority_usernames,
             safe_ip=self.safe_ip,
             ipaddr=self.worker_ip,
             threads=self.args.threads,

@@ -575,25 +575,6 @@ class ImageWorker(Worker["ImageWaitingPrompt"]):
                 return True
         return False
 
-    def _requester_lacks_upfront_kudos(self, waiting_prompt: "ImageWaitingPrompt") -> bool:
-        """Return whether the requesting user lacks the kudos this worker requires upfront.
-
-        The user's minimum kudos is not counted as spendable. Trusted users and the worker's prioritized users are
-        exempt.
-
-        Args:
-            waiting_prompt: The request being evaluated.
-
-        Returns:
-            True when the user does not have enough kudos and is not exempt.
-        """
-        requesting_user = waiting_prompt.user
-        spendable_kudos = requesting_user.kudos
-        if spendable_kudos > 0:
-            spendable_kudos -= requesting_user.get_min_kudos()
-        is_exempt = requesting_user.is_trustworthy() or requesting_user.get_unique_alias() in self.prioritized_users
-        return not is_exempt and spendable_kudos < waiting_prompt.kudos
-
     def get_details(self, details_privilege=0):
         ret_dict = super().get_details(details_privilege)
         ret_dict["max_pixels"] = self.max_pixels
