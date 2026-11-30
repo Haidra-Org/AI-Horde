@@ -1372,18 +1372,25 @@ class Worker[WaitingPromptT: WaitingPrompt](WorkerTemplate):
         minimum kudos. Users who pass ``User.is_trustworthy()`` and the worker's prioritized users are exempt. Each
         call loads the requesting user, so callers check ``require_upfront_kudos`` first.
 
+        A request whose upfront kudos hold still has kudos left counts as covered. Each generation of a request with
+        ``n`` above 1 is charged against the hold, so the balance can drop below the request's ``kudos`` before the
+        last generation is served. The hold lookup runs only when the balance falls short.
+
         Args:
             waiting_prompt: The request being evaluated.
 
         Returns:
-            True when the user does not have enough kudos and is not exempt.
+            True when the user does not have enough kudos, is not exempt and the request does not hold its kudos.
         """
         requesting_user = waiting_prompt.user
         spendable_kudos = requesting_user.kudos
         if spendable_kudos > 0:
             spendable_kudos -= requesting_user.get_min_kudos()
-        is_exempt = requesting_user.is_trustworthy() or requesting_user.get_unique_alias() in self.prioritized_users
-        return not is_exempt and spendable_kudos < waiting_prompt.kudos
+        if spendable_kudos >= waiting_prompt.kudos:
+            return False
+        if requesting_user.is_trustworthy() or requesting_user.get_unique_alias() in self.prioritized_users:
+            return False
+        return not waiting_prompt.holds_upfront_kudos()
 
     # Should be extended by each specific horde
     @logger.catch(reraise=True)

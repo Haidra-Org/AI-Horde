@@ -1353,6 +1353,19 @@ class WaitingPrompt(db.Model):
 
         return release_reservation(upfront_hold_id(self.id))
 
+    def holds_upfront_kudos(self) -> bool:
+        """Return whether this request has an upfront kudos hold that is not released and still has kudos left."""
+        return (
+            db.session.query(KudosReservation.id)
+            .filter(
+                KudosReservation.business_id == upfront_hold_id(self.id),
+                KudosReservation.released_at.is_(None),
+                KudosReservation.remaining_amount > 0,
+            )
+            .first()
+            is not None
+        )
+
     def upfront_hold_was_released(self) -> bool:
         """Return whether this request held kudos upfront and the hold has been released."""
         return (

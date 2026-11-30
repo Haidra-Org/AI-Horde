@@ -9,14 +9,16 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from horde_model_reference.meta_consts import KNOWN_IMAGE_GENERATION_BASELINE
 
 from horde.apis.v2.stable import ImageJobPop, parsers
+from horde.classes.base.kudos import KudosReservation
 from horde.classes.base.user import UserRoleTypes
-from horde.classes.base.waiting_prompt import WPModels
+from horde.classes.base.waiting_prompt import WPModels, upfront_hold_id
 from horde.classes.base.worker import EligibilityVerdict, WorkerModel
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
 from horde.classes.stable.worker import ImageWorker
@@ -385,6 +387,33 @@ def test_image_pop_applies_policy_to_a_fresh_worker(
     )
 
     assert _judge_with_model_names(worker, request, [_MODEL]) == expected
+
+
+def test_image_pop_counts_a_request_that_holds_its_kudos_as_covered(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    make_user_role: Any,
+) -> None:
+    """An image request with kudos left on its upfront hold is served after the requester's balance drops."""
+    worker = _reload_policy_worker(make_user, make_user_role)
+    requester = make_user(kudos=10)
+    request = _make_request(requester)
+    request.kudos = 100
+    db.session.add(
+        KudosReservation(
+            business_id=upfront_hold_id(request.id),
+            user_id=requester.id,
+            original_amount=Decimal("200.00"),
+            remaining_amount=Decimal("100.00"),
+        ),
+    )
+    db.session.commit()
+
+    _check_in_image_pop(app, worker, require_upfront_kudos=True)
+
+    assert _judge_with_model_names(worker, request, [_MODEL]) == (True, None)
 
 
 def test_debounced_image_policy_does_not_write_check_in_bookkeeping(

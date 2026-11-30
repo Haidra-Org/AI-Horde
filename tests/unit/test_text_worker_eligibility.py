@@ -10,6 +10,7 @@ import json
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,7 +20,9 @@ from horde_sdk.generation_parameters.text.chat_policy import ChatConformance, Ch
 from horde.apis.v2.base import GenerateTemplate
 from horde.apis.v2.kobold import TextAsyncGenerate, TextJobPop, parsers, read_text_request_status
 from horde.chat_contract import ChatImpossibleReason
+from horde.classes.base.kudos import KudosReservation
 from horde.classes.base.user import UserRoleTypes
+from horde.classes.base.waiting_prompt import upfront_hold_id
 from horde.classes.base.worker import EligibilityVerdict, WorkerBlackList, WorkerModel
 from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
 from horde.classes.kobold.worker import (
@@ -252,6 +255,59 @@ def test_text_pop_applies_the_upfront_kudos_requirement(
         require_upfront_kudos=require_upfront_kudos,
         priority_usernames=[requester.get_unique_alias()] if priority else [],
     )
+
+    assert _judge_with_names(worker, request, model_names=[UPFRONT_MODEL]) == expected
+
+
+def _add_upfront_hold(request: Any, *, remaining_kudos: Decimal, released: bool) -> None:
+    """Add an upfront kudos hold of ``UPFRONT_QUOTE_KUDOS`` to the request, with ``remaining_kudos`` left."""
+    db.session.add(
+        KudosReservation(
+            business_id=upfront_hold_id(request.id),
+            user_id=request.user_id,
+            original_amount=Decimal(str(UPFRONT_QUOTE_KUDOS)),
+            remaining_amount=remaining_kudos,
+            released_at=datetime.utcnow() if released else None,
+        ),
+    )
+    db.session.commit()
+
+
+@pytest.mark.parametrize(
+    ("remaining_kudos", "released", "expected"),
+    [
+        (Decimal("50.00"), False, (True, None)),
+        (Decimal("0.00"), True, (False, "kudos")),
+        (Decimal("0.00"), False, (False, "kudos")),
+    ],
+    ids=[
+        "partly-charged-hold",
+        "released-hold",
+        "spent-hold",
+    ],
+)
+def test_text_pop_counts_a_request_that_holds_its_kudos_as_covered(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    remaining_kudos: Decimal,
+    released: bool,
+    expected: tuple[bool, str | None],
+) -> None:
+    """A request with two generations stays servable after its first generation is charged against the hold, until
+    the hold is spent or released.
+    """
+    requester = make_user(kudos=10)
+    request = _make_text_request(requester, UPFRONT_MODEL)
+    request.slow_workers = True
+    request.kudos = UPFRONT_QUOTE_KUDOS
+    request.n = 2
+    db.session.commit()
+    _add_upfront_hold(request, remaining_kudos=remaining_kudos, released=released)
+    worker = _make_text_worker(make_user(), UPFRONT_MODEL, speed=10)
+
+    _check_in_text_pop(app, worker, require_upfront_kudos=True, priority_usernames=[])
 
     assert _judge_with_names(worker, request, model_names=[UPFRONT_MODEL]) == expected
 
