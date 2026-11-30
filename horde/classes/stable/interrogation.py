@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import JSON, Enum
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, relationship
 
 from horde.classes.base.kudos import kudos_event
 from horde.classes.base.processing_generation import enqueue_webhook
@@ -23,6 +24,7 @@ from horde.r2 import generate_procgen_download_url, generate_procgen_upload_url
 from horde.utils import get_db_uuid, get_expiry_date, get_interrogation_form_expiry_date
 
 if TYPE_CHECKING:
+    from horde.classes.base.user import User
     from horde.classes.stable.interrogation_worker import InterrogationWorker
 
 uuid_column_type = lambda: UUID(as_uuid=True) if not SQLITE_MODE else db.String(36)  # FIXME # noqa E731
@@ -241,7 +243,7 @@ class Interrogation(db.Model):
     id = db.Column(uuid_column_type(), primary_key=True, default=get_db_uuid)
     source_image = db.Column(db.Text, nullable=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    user = db.relationship("User", back_populates="interrogations")
+    user: Mapped[User] = relationship("User", back_populates="interrogations")
     ipaddr = db.Column(db.String(39))  # ipv6
     safe_ip = db.Column(db.Boolean, default=False, nullable=False)
     trusted_workers = db.Column(db.Boolean, default=False, nullable=False, index=True)

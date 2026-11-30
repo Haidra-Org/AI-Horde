@@ -38,7 +38,7 @@ from horde.worker_rows import mark_worker_rows_dirty, remove_worker_rows
 
 if TYPE_CHECKING:
     from horde.classes.base.user import User
-    from horde.classes.base.waiting_prompt import RequestEligibilityInputs
+    from horde.classes.base.waiting_prompt import RequestEligibilityInputs, WaitingPrompt
 
 uuid_column_type = lambda: UUID(as_uuid=True) if not SQLITE_MODE else db.String(36)  # FIXME # noqa E731
 
@@ -1051,8 +1051,12 @@ class WorkerTemplate(db.Model):
         return ret_dict
 
 
-class Worker(WorkerTemplate):
-    """A worker is meant to receive a text prompt and pass it though a generative model"""
+class Worker[WaitingPromptT: WaitingPrompt](WorkerTemplate):
+    """A worker receives a request and passes it through a generative model.
+
+    The type parameter is the request class served by this kind of worker. The eligibility rules of each subclass take a
+    request of that class, so type checkers and editors look up the request's attributes on that class.
+    """
 
     __mapper_args__ = {
         "polymorphic_identity": "worker",
@@ -1214,7 +1218,7 @@ class Worker(WorkerTemplate):
         del models[200:]
         return set(models)
 
-    def can_generate(self, waiting_prompt: Any) -> EligibilityVerdict:
+    def can_generate(self, waiting_prompt: WaitingPromptT) -> EligibilityVerdict:
         """Return whether this worker can serve a request, reading the eligibility inputs from the loaded rows.
 
         Args:
@@ -1229,7 +1233,7 @@ class Worker(WorkerTemplate):
             self.get_eligibility_inputs(waiting_prompt),
         )
 
-    def get_eligibility_inputs(self, waiting_prompt: Any) -> WorkerEligibilityInputs:
+    def get_eligibility_inputs(self, waiting_prompt: WaitingPromptT) -> WorkerEligibilityInputs:
         """Return the worker-side eligibility inputs for judging one request.
 
         Args:
@@ -1311,7 +1315,7 @@ class Worker(WorkerTemplate):
 
     def can_generate_with_eligibility_inputs(
         self,
-        waiting_prompt: Any,
+        waiting_prompt: WaitingPromptT,
         request_inputs: RequestEligibilityInputs,
         worker_inputs: WorkerEligibilityInputs,
     ) -> EligibilityVerdict:
@@ -1386,7 +1390,7 @@ def worker_ordered_names_clause(
     name_column: InstrumentedAttribute[str],
     id_column: InstrumentedAttribute[int],
     worker_id_column: InstrumentedAttribute[Any],
-    worker_class: type[Worker],
+    worker_class: type[Worker[Any]],
 ) -> ScalarSelect:
     """Return the correlated subquery aggregating one name column of a worker's rows, in the order they were stored.
 

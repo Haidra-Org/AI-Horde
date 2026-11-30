@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from horde.classes.base.kudos import emit_kudos_stat_event
 from horde.classes.base.worker import (
@@ -15,6 +15,9 @@ from horde.database.kudos_reservations import available_kudos
 from horde.enums import KudosAggregate, KudosEntryType, KudosUnit
 from horde.flask import db
 from horde.logger import logger
+
+if TYPE_CHECKING:
+    from horde.classes.stable.interrogation import InterrogationForms
 
 # from horde.suspicions import Suspicions
 
@@ -92,7 +95,7 @@ class InterrogationWorker(WorkerTemplate):
         # otherwise an untrusted owner could never make usable kudos.
         return True
 
-    def can_interrogate(self, interrogation_form):
+    def can_interrogate(self, interrogation_form: "InterrogationForms") -> tuple[bool, str | None]:
         if interrogation_form.interrogation.trusted_workers and not self.user.trusted:
             return False, "untrusted"
         # We do not give untrusted workers VPN generations, to avoid anything slipping by and spooking them.

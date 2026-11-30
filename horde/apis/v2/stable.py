@@ -6,7 +6,7 @@ import time
 from collections import defaultdict
 from collections.abc import Collection
 from datetime import datetime
-from typing import Any, override
+from typing import override
 
 import logfire
 import requests
@@ -889,7 +889,7 @@ class ImageJobPop(JobPopTemplate):
         """Return the image worker with the pop's name and its stored declaration, selected in one statement."""
         return database.find_image_worker_by_name(self.worker_name)
 
-    def get_sorted_wp(self, priority_user_ids: Collection[int] | None = None, *, page_size: int | None = None) -> list[Any]:
+    def get_sorted_wp(self, priority_user_ids: Collection[int] | None = None, *, page_size: int | None = None) -> list[ImageWaitingPrompt]:
         """We're sending the lists directly, to avoid having to join tables"""
         sorted_wps = database.get_sorted_wp_filtered_to_worker(
             self.worker,

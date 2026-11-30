@@ -1930,7 +1930,7 @@ class TextJobPop(JobPopTemplate):
         self.scan_clauses = text_database.text_wp_scan_clauses(self.worker, self.models)
 
     @override
-    def get_sorted_wp(self, priority_user_ids: Collection[int] | None = None, *, page_size: int | None = None) -> list[Any]:
+    def get_sorted_wp(self, priority_user_ids: Collection[int] | None = None, *, page_size: int | None = None) -> list[TextWaitingPrompt]:
         """Read one page of the pop's text queue scan with the clauses built by ``prepare_queue_scan``."""
         sorted_wps = text_database.read_text_scan_page(
             self.scan_clauses,

@@ -41,6 +41,7 @@ from horde.suspicions import Suspicions
 
 if TYPE_CHECKING:
     from horde.classes.base.waiting_prompt import RequestEligibilityInputs
+    from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
 
 MINIMUM_IMAGE_WORKER_SPEED: int = 500_000
 """The speed, in raw speed units (0.5 megapixelsteps per second), below which a worker gets only requests that allow
@@ -62,7 +63,7 @@ PAINTING_SOURCE_PROCESSING: frozenset[str] = frozenset(
 class _ImageJudgement:
     """Represents the facts that one judgement of an image request reads, worked out once for all the image rules."""
 
-    waiting_prompt: Any
+    waiting_prompt: "ImageWaitingPrompt"
     """The image request being judged."""
     request_inputs: "RequestEligibilityInputs"
     """The request's eligibility inputs."""
@@ -76,7 +77,7 @@ class _ImageJudgement:
     """The capabilities of the worker's bridge release."""
 
 
-class ImageWorker(Worker):
+class ImageWorker(Worker["ImageWaitingPrompt"]):
     __mapper_args__ = {
         "polymorphic_identity": "stable_worker",
     }
@@ -232,7 +233,7 @@ class ImageWorker(Worker):
     @override
     def can_generate_with_eligibility_inputs(
         self,
-        waiting_prompt: Any,
+        waiting_prompt: "ImageWaitingPrompt",
         request_inputs: "RequestEligibilityInputs",
         worker_inputs: WorkerEligibilityInputs,
     ) -> EligibilityVerdict:
@@ -574,7 +575,7 @@ class ImageWorker(Worker):
                 return True
         return False
 
-    def _requester_lacks_upfront_kudos(self, waiting_prompt: Any) -> bool:
+    def _requester_lacks_upfront_kudos(self, waiting_prompt: "ImageWaitingPrompt") -> bool:
         """Return whether the requesting user lacks the kudos this worker requires upfront.
 
         The user's minimum kudos is not counted as spendable. Trusted users and the worker's prioritized users are

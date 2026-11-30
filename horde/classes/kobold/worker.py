@@ -41,6 +41,7 @@ from horde.utils import sanitize_string
 
 if TYPE_CHECKING:
     from horde.classes.base.waiting_prompt import RequestEligibilityInputs
+    from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
 
 uuid_column_type = lambda: UUID(as_uuid=True) if not SQLITE_MODE else db.String(36)  # FIXME # noqa E731
 text_array_column_type = ARRAY(db.Text) if not SQLITE_MODE else JSON
@@ -225,7 +226,7 @@ class TextWorkerSoftprompts(db.Model):
     wtype = "text"
 
 
-class TextWorker(Worker):
+class TextWorker(Worker["TextWaitingPrompt"]):
     __mapper_args__ = {
         "polymorphic_identity": "text_worker",
     }
@@ -476,7 +477,7 @@ class TextWorker(Worker):
     @override
     def can_generate_with_eligibility_inputs(
         self,
-        waiting_prompt: Any,
+        waiting_prompt: TextWaitingPrompt,
         request_inputs: RequestEligibilityInputs,
         worker_inputs: WorkerEligibilityInputs,
     ) -> EligibilityVerdict:
@@ -503,7 +504,7 @@ class TextWorker(Worker):
 
     def _text_refusal_reason(
         self,
-        waiting_prompt: Any,
+        waiting_prompt: TextWaitingPrompt,
         request_inputs: RequestEligibilityInputs,
         worker_inputs: WorkerEligibilityInputs,
     ) -> EligibilitySkipReason | None:
@@ -548,7 +549,7 @@ class TextWorker(Worker):
             return EligibilitySkipReason.MATCHING_SOFTPROMPT
         return None
 
-    def _prompt_job_refusal_reason(self, waiting_prompt: Any) -> EligibilitySkipReason | None:
+    def _prompt_job_refusal_reason(self, waiting_prompt: TextWaitingPrompt) -> EligibilitySkipReason | None:
         """Return why this worker cannot serve a text prompt job under its text limits, if it cannot.
 
         Args:
@@ -565,7 +566,7 @@ class TextWorker(Worker):
             return EligibilitySkipReason.MAX_LENGTH
         return None
 
-    def chat_refusal_reason(self, waiting_prompt: Any, requested_models: Sequence[str]) -> EligibilitySkipReason | None:
+    def chat_refusal_reason(self, waiting_prompt: TextWaitingPrompt, requested_models: Sequence[str]) -> EligibilitySkipReason | None:
         """Return why this worker cannot serve a chat request under its chat declaration, if it cannot.
 
         Chat jobs are bounded by the chat limits, never by the text limits, which only bound text jobs.
@@ -606,7 +607,7 @@ class TextWorker(Worker):
             return EligibilitySkipReason.MAX_LENGTH
         return None
 
-    def missing_chat_declarations(self, waiting_prompt: Any) -> set[str]:
+    def missing_chat_declarations(self, waiting_prompt: TextWaitingPrompt) -> set[str]:
         """Return the declaration names the worker lacks for a chat request it refused with ``chat_features``.
 
         Args:

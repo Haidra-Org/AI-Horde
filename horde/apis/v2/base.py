@@ -1339,7 +1339,7 @@ class JobPopTemplate(Resource):
             built here.
         """
 
-    def get_sorted_wp(self, priority_user_ids: Collection[int] | None = None, *, page_size: int | None = None) -> list[Any]:
+    def get_sorted_wp(self, priority_user_ids: Collection[int] | None = None, *, page_size: int | None = None) -> list[WaitingPrompt]:
         """Extendable class to retrieve the sorted WP list for this worker.
 
         The requests in ``read_wp_ids`` are left out. Without ``page_size``, the first page size of
@@ -1353,7 +1353,7 @@ class JobPopTemplate(Resource):
             page_size=page_size or self.scan_page_sizes[0],
         )
 
-    def assign_from_candidates(self, candidates: Sequence[Any]) -> dict[str, Any] | None:
+    def assign_from_candidates(self, candidates: Sequence[WaitingPrompt]) -> dict[str, Any] | None:
         """Evaluate ``candidates`` in queue order and assign the first eligible request that this pop can claim.
 
         The eligible requests are claimed in batches of
@@ -1366,7 +1366,7 @@ class JobPopTemplate(Resource):
         Returns:
             The job payload for the worker, or None when the pop did not assign a candidate.
         """
-        eligible_batch: list[Any] = []
+        eligible_batch: list[WaitingPrompt] = []
         for wp in candidates:
             self.candidates_evaluated += 1
             check_gen = self.worker.can_generate_with_eligibility_inputs(
@@ -1385,7 +1385,7 @@ class JobPopTemplate(Resource):
                 eligible_batch = []
         return self.assign_from_batch(eligible_batch)
 
-    def assign_from_batch(self, eligible_batch: Sequence[Any]) -> dict[str, Any] | None:
+    def assign_from_batch(self, eligible_batch: Sequence[WaitingPrompt]) -> dict[str, Any] | None:
         """Claim the first free request of ``eligible_batch`` and start its generation for this worker.
 
         Args:

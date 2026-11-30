@@ -1899,13 +1899,13 @@ def queued_request_condition(waiting_prompt_class: type[WaitingPrompt]) -> Colum
     )
 
 
-def read_pop_scan_page(
+def read_pop_scan_page[WaitingPromptT: WaitingPrompt](
     candidate_query: Any,
-    waiting_prompt_class: type[WaitingPrompt],
+    waiting_prompt_class: type[WaitingPromptT],
     *,
     excluded_ids: Collection[Any],
     page_size: int,
-) -> list[Any]:
+) -> list[WaitingPromptT]:
     """Return the next page of a pop's queue scan, in queue order, without locking the rows read.
 
     A pop claims a request with
@@ -2019,7 +2019,7 @@ def claim_first_waiting_prompt(waiting_prompts: Sequence[WaitingPrompt], *, work
 
 
 def get_sorted_wp_filtered_to_worker(
-    worker: Any,
+    worker: ImageWorker,
     models_list: Any = None,
     blacklist: list[str] | None = None,
     priority_user_ids: Collection[int] | None = None,
@@ -2027,7 +2027,7 @@ def get_sorted_wp_filtered_to_worker(
     *,
     excluded_ids: Collection[Any] = (),
     page_size: int | None = None,
-) -> list[Any]:
+) -> list[ImageWaitingPrompt]:
     """Return one page of image requests for a worker's pop to evaluate, in queue order, without locking them.
 
     Args:
@@ -2563,12 +2563,12 @@ def count_skipped_image_wp(worker, models_list=None, blacklist=None, priority_us
 
 
 def get_sorted_forms_filtered_to_worker(
-    worker,
-    forms_list=None,
-    priority_user_ids=None,
-    excluded_forms=None,
-    annotation_types=None,
-):
+    worker: InterrogationWorker,
+    forms_list: Collection[str] | None = None,
+    priority_user_ids: Collection[int] | None = None,
+    excluded_forms: Sequence[InterrogationForms] | None = None,
+    annotation_types: Collection[str] | None = None,
+) -> list[InterrogationForms]:
     if forms_list is None:
         forms_list = []
     if annotation_types is None:

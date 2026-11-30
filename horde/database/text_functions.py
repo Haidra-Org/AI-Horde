@@ -275,7 +275,7 @@ def worker_may_be_speed_gated(worker, models_list) -> bool:
     return get_text_worker_lease_capacity(worker.speed) < worker.chat_max_length
 
 
-def text_wp_scan_clauses(worker: Any, models_list: list[str] | None) -> list[ColumnElement[bool]]:
+def text_wp_scan_clauses(worker: TextWorker, models_list: list[str] | None) -> list[ColumnElement[bool]]:
     """Return the clauses that limit a text pop's scan to the requests offered to the worker.
 
     A pop builds the clauses once and passes them to
@@ -309,7 +309,7 @@ def read_text_scan_page(
     *,
     excluded_ids: Collection[Any] = (),
     page_size: int | None = None,
-) -> list[Any]:
+) -> list[TextWaitingPrompt]:
     """Return one page of the text requests that pass ``scan_clauses``, in queue order, without locking them.
 
     Args:
@@ -346,14 +346,14 @@ def read_text_scan_page(
 
 
 def get_sorted_text_wp_filtered_to_worker(
-    worker: Any,
+    worker: TextWorker,
     models_list: list[str] | None = None,
     priority_user_ids: Collection[int] | None = None,
     page: int = 0,
     *,
     excluded_ids: Collection[Any] = (),
     page_size: int | None = None,
-) -> list[Any]:
+) -> list[TextWaitingPrompt]:
     """Return one page of text requests for a worker, building the scan's clauses for this page alone.
 
     A pop builds the clauses once with [`text_wp_scan_clauses`][horde.database.text_functions.text_wp_scan_clauses]
