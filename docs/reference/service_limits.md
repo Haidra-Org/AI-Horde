@@ -255,7 +255,7 @@ checks for these per-request allowances call it:
 - the 25 MiB chat image total
 - disabling batching
 - exemption from the IP safety check on worker pops and, during raids, on image and interrogation requests
-- exemption from a worker's upfront kudos requirement (`require_upfront_kudos`) for image and interrogation requests
+- exemption from a worker's upfront kudos requirement (`require_upfront_kudos`) for image, text and interrogation requests
 - having a request from an unsafe IP delivered to a worker whose owner is not trusted
 
 Checks that rest on reputation read the trusted role alone: worker counts and worker trust, kudos evaluation escrow,
