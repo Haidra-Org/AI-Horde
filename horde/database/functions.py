@@ -16,7 +16,7 @@ from typing import Any
 
 import logfire
 from horde_sdk.generation_parameters.text.chat_policy import ChatLimitField, ChatServiceGapKind
-from sqlalchemy import Boolean, ColumnElement, and_, case, delete, func, not_, null, or_, select
+from sqlalchemy import Boolean, ColumnElement, Text, and_, case, cast, delete, func, literal, not_, null, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased, contains_eager, joinedload, noload, selectinload, subqueryload, with_expression
@@ -32,11 +32,18 @@ from horde.bridge_reference import (
 )
 from horde.chat_contract import ChatImpossibleReason
 from horde.classes.base.detection import Filter
-from horde.classes.base.kudos import KudosIdempotencyKey, kudos_event
+from horde.classes.base.kudos import KudosIdempotencyKey, KudosReservation, kudos_event
 from horde.classes.base.processing_generation import ProcessingGeneration
 from horde.classes.base.style import Style, StyleCollection, StyleModel, StyleTag
 from horde.classes.base.user import KudosTransferLog, User, UserRecords, UserSharedKey
-from horde.classes.base.waiting_prompt import WaitingPrompt, WPAllowedWorkers, WPModels, WPTrickedWorkers
+from horde.classes.base.waiting_prompt import (
+    UPFRONT_HOLD_ID_PREFIX,
+    WaitingPrompt,
+    WPAllowedWorkers,
+    WPModels,
+    WPTrickedWorkers,
+    active_upfront_hold_condition,
+)
 from horde.classes.base.worker import (
     StoredWorkerDeclaration,
     Worker,
@@ -1918,6 +1925,140 @@ def queued_request_condition(waiting_prompt_class: type[WaitingPrompt]) -> Colum
     )
 
 
+UPFRONT_KUDOS_ANONYMOUS_MINIMUM: int = -50
+"""The anonymous user's minimum kudos, as in [`User.get_min_kudos`][horde.classes.base.user.User.get_min_kudos]."""
+
+UPFRONT_KUDOS_LOWEST_OTHER_MINIMUM: int = 14
+"""The lowest minimum kudos of any user who is not anonymous (a pseudonymous user's), as in
+[`User.get_min_kudos`][horde.classes.base.user.User.get_min_kudos]."""
+
+
+def _priority_user_ids_from_aliases(aliases: Iterable[str]) -> set[int]:
+    """Return the user ids in ``username#id`` aliases, skipping any alias without a numeric id."""
+    user_ids: set[int] = set()
+    for alias in aliases:
+        _, separator, id_text = alias.rpartition("#")
+        if separator and id_text.isdigit():
+            user_ids.add(int(id_text))
+    return user_ids
+
+
+@dataclass(frozen=True)
+class SupporterMembership:
+    """The supporter membership read once for a pop's upfront kudos rule.
+
+    The pop's SQL prefilter and the eligibility rule read the same snapshot, so both use the same membership even
+    when the supporter caches are refreshed during the pop. The refresh applies from the next pop.
+    """
+
+    user_ids: frozenset[int] | None
+    """The ids of the users in any supporter cache, or None when the caches could not be read."""
+
+
+def read_supporter_membership() -> SupporterMembership:
+    """Return a snapshot of the supporter membership for one pop's upfront kudos rule.
+
+    Returns:
+        The snapshot. Its ``user_ids`` is None when the supporter caches cannot be read, and the pop then does not
+        apply the upfront kudos prefilter.
+    """
+    try:
+        return SupporterMembership(user_ids=frozenset(User.get_supporter_ids()))
+    except Exception as error:
+        # A request excluded by the prefilter cannot be recovered by the eligibility rule, so a failed read must not
+        # stand in for an empty membership. Without the prefilter, every supporter's request still reaches the
+        # eligibility rule.
+        logger.warning(f"Upfront kudos prefilter skipped, supporter caches unreadable: {error}")
+        return SupporterMembership(user_ids=None)
+
+
+def upfront_kudos_candidate_condition(
+    worker: Worker[Any],
+    waiting_prompt_class: type[WaitingPrompt],
+    *,
+    supporter_ids: Collection[int],
+) -> ColumnElement[bool]:
+    """Return the condition that keeps the requests that an upfront-kudos worker may accept.
+
+    A worker that pops with ``require_upfront_kudos`` refuses a request when the requester's spendable kudos do not
+    cover it, unless the requester is trusted, a financial supporter or one of the worker's priority users, or the
+    request's upfront kudos hold is active (see
+    [`Worker._requester_lacks_upfront_kudos`][horde.classes.base.worker.Worker._requester_lacks_upfront_kudos]).
+    Without this condition, a queue of requests that such a worker cannot take is read and refused in full on every pop.
+
+    The condition keeps every request that the eligibility rule could accept, and may keep some that it refuses. The
+    eligibility rule stays the final decision. The minimum kudos is subtracted only from a positive balance, as in the
+    eligibility rule. It is the anonymous user's minimum for the anonymous user and the lowest other minimum for every
+    other user, because the pseudonymous test parses the OAuth id as a UUID in Python. A priority alias keeps a request
+    when its id matches the requester, even when its username does not. The eligibility rule compares whole aliases.
+
+    The hold test is the same as in
+    [`holds_upfront_kudos`][horde.classes.base.waiting_prompt.WaitingPrompt.holds_upfront_kudos], for every kind of
+    user. It compares the hold's business id with the request id cast to text, so the unique index on
+    ``business_id`` stays usable.
+
+    Args:
+        worker: The popping worker, after the pop's check-in has applied its declaration.
+        waiting_prompt_class: The request class read by the pop's scan.
+        supporter_ids: The pop's supporter membership snapshot.
+
+    Returns:
+        The condition, correlated to ``waiting_prompt_class``.
+    """
+    exempt_user_ids = set(supporter_ids) | _priority_user_ids_from_aliases(worker.prioritized_users or [])
+    minimum_kudos = case((User.oauth_id == "anon", UPFRONT_KUDOS_ANONYMOUS_MINIMUM), else_=UPFRONT_KUDOS_LOWEST_OTHER_MINIMUM)
+    highest_spendable_kudos = case((User.kudos > 0, User.kudos - minimum_kudos), else_=User.kudos)
+    # The hold subquery is nested in the user subquery. Explicit correlation makes both refer to the scanned request,
+    # so neither adds its own FROM of the request table, which would let one held request keep every other request.
+    request_hold_id = literal(UPFRONT_HOLD_ID_PREFIX, type_=Text) + cast(waiting_prompt_class.id, Text)
+    request_holds_kudos = (
+        select(KudosReservation.id)
+        .where(KudosReservation.business_id == request_hold_id, active_upfront_hold_condition())
+        .correlate(waiting_prompt_class)
+        .exists()
+    )
+    return (
+        select(User.id)
+        .where(
+            User.id == waiting_prompt_class.user_id,
+            or_(
+                highest_spendable_kudos >= waiting_prompt_class.kudos,
+                User.trusted,
+                User.id.in_(exempt_user_ids),
+                request_holds_kudos,
+            ),
+        )
+        .correlate(waiting_prompt_class)
+        .exists()
+    )
+
+
+def upfront_kudos_scan_condition(
+    worker: Worker[Any],
+    waiting_prompt_class: type[WaitingPrompt],
+    supporter_membership: SupporterMembership | None,
+) -> ColumnElement[bool] | None:
+    """Return the upfront kudos prefilter of a worker's scan, or None when the scan does not apply it.
+
+    Args:
+        worker: The popping worker, after the pop's check-in has applied its declaration.
+        waiting_prompt_class: The request class read by the scan.
+        supporter_membership: The pop's supporter membership snapshot, or None to read one for this scan.
+
+    Returns:
+        The condition from
+        [`upfront_kudos_candidate_condition`][horde.database.functions.upfront_kudos_candidate_condition]. None
+        when the worker does not require upfront kudos, or when the supporter caches could not be read.
+    """
+    if not worker.require_upfront_kudos:
+        return None
+    if supporter_membership is None:
+        supporter_membership = read_supporter_membership()
+    if supporter_membership.user_ids is None:
+        return None
+    return upfront_kudos_candidate_condition(worker, waiting_prompt_class, supporter_ids=supporter_membership.user_ids)
+
+
 def read_pop_scan_page[WaitingPromptT: WaitingPrompt](
     candidate_query: Any,
     waiting_prompt_class: type[WaitingPromptT],
@@ -2046,6 +2187,7 @@ def get_sorted_wp_filtered_to_worker(
     *,
     excluded_ids: Collection[Any] = (),
     page_size: int | None = None,
+    supporter_membership: SupporterMembership | None = None,
 ) -> list[ImageWaitingPrompt]:
     """Return one page of image requests for a worker's pop to evaluate, in queue order, without locking them.
 
@@ -2058,6 +2200,8 @@ def get_sorted_wp_filtered_to_worker(
         excluded_ids: The ids of the requests already read by this pop.
         page_size: The most requests to return. By default, the entry for ``page`` in
             [`POP_SCAN_PAGE_SIZES`][horde.database.functions.POP_SCAN_PAGE_SIZES].
+        supporter_membership: The pop's supporter membership snapshot, for the upfront kudos prefilter of a worker
+            that requires upfront kudos. When None, the snapshot is read for this page.
 
     Returns:
         The requests. Fewer than ``page_size`` means the worker's queue does not have more.
@@ -2210,6 +2354,9 @@ def get_sorted_wp_filtered_to_worker(
             ),
         )
     )
+    requester_may_cover = upfront_kudos_scan_condition(worker, ImageWaitingPrompt, supporter_membership)
+    if requester_may_cover is not None:
+        final_wp_list = final_wp_list.filter(requester_may_cover)
     # logger.debug(final_wp_list)
     if priority_user_ids:
         final_wp_list = final_wp_list.filter(ImageWaitingPrompt.user_id.in_(priority_user_ids))

@@ -32,10 +32,12 @@ from horde.classes.kobold.worker import (
 )
 from horde.database.functions import (
     TEXT_POP_SCAN_PAGE_SIZES,
+    SupporterMembership,
     pop_scan_page_size,
     query_prioritized_wps,
     queued_request_condition,
     read_pop_scan_page,
+    upfront_kudos_scan_condition,
 )
 from horde.flask import SQLITE_MODE, db
 from horde.horde_redis import horde_redis as hr
@@ -82,12 +84,18 @@ def convert_things_to_kudos(things, **kwargs):
     return round(things, 2)
 
 
-def text_wp_offer_clauses(worker, models_list):
+def text_wp_offer_clauses(worker, models_list, supporter_membership: SupporterMembership | None = None):
     """Return the filter clauses a text request has to meet to be offered to a worker, except the speed gate.
+
+    A worker that requires upfront kudos also gets the upfront kudos prefilter of
+    [`upfront_kudos_scan_condition`][horde.database.functions.upfront_kudos_scan_condition], for legacy text and
+    chat requests alike.
 
     Args:
         worker: The popping text worker.
         models_list: The models the worker advertises, in bridge preference order.
+        supporter_membership: The pop's supporter membership snapshot, for the upfront kudos prefilter. When None,
+            the snapshot is read for these clauses.
 
     Returns:
         The clauses, to be combined with [`text_wp_speed_gate_clause`][horde.database.text_functions.text_wp_speed_gate_clause]
@@ -153,7 +161,7 @@ def text_wp_offer_clauses(worker, models_list):
             wp_fits_chat_worker = and_(wp_fits_chat_worker, ~chat_images_clause())
         # A chat-only worker may leave its text limits at the pop defaults, which are not a capacity it serves at.
         wp_fits_worker = or_(wp_fits_worker, wp_fits_chat_worker) if worker.accepts_prompt_jobs else wp_fits_chat_worker
-    return [
+    offer_clauses = [
         queued_request_condition(TextWaitingPrompt),
         wp_fits_worker,
         or_(
@@ -195,6 +203,10 @@ def text_wp_offer_clauses(worker, models_list):
             TextWaitingPrompt.validated_backends.is_(False),
         ),
     ]
+    requester_may_cover = upfront_kudos_scan_condition(worker, TextWaitingPrompt, supporter_membership)
+    if requester_may_cover is not None:
+        offer_clauses.append(requester_may_cover)
+    return offer_clauses
 
 
 def text_wp_speed_gate_clause(worker, models_list):
@@ -278,7 +290,11 @@ def worker_may_be_speed_gated(worker, models_list) -> bool:
     return get_text_worker_lease_capacity(worker.speed) < worker.chat_max_length
 
 
-def text_wp_scan_clauses(worker: TextWorker, models_list: list[str] | None) -> list[ColumnElement[bool]]:
+def text_wp_scan_clauses(
+    worker: TextWorker,
+    models_list: list[str] | None,
+    supporter_membership: SupporterMembership | None = None,
+) -> list[ColumnElement[bool]]:
     """Return the clauses that limit a text pop's scan to the requests offered to the worker.
 
     A pop builds the clauses once and passes them to
@@ -292,6 +308,8 @@ def text_wp_scan_clauses(worker: TextWorker, models_list: list[str] | None) -> l
     Args:
         worker: The popping text worker.
         models_list: The worker's advertised models, in bridge preference order.
+        supporter_membership: The pop's supporter membership snapshot, for the upfront kudos prefilter. When None,
+            the snapshot is read for these clauses.
 
     Returns:
         The offer clauses and the speed gate.
@@ -300,7 +318,7 @@ def text_wp_scan_clauses(worker: TextWorker, models_list: list[str] | None) -> l
     # finish inside the base lease at the worker's speed is not paged while a capable worker is online, so it does not
     # take one of a page's slots.
     return [
-        *text_wp_offer_clauses(worker, models_list),
+        *text_wp_offer_clauses(worker, models_list, supporter_membership),
         text_wp_speed_gate_clause(worker, models_list),
     ]
 

@@ -31,6 +31,17 @@ class StripeCache(PrimaryTimedFunction):
     def is_patron(self, user_id):
         return user_id in self.patrons
 
+    def get_member_ids(self) -> frozenset[int]:
+        """Return the user ids of every member in this cache, the users for whom ``is_patron`` returns True.
+
+        The ids are read from one version of the cache, because a refresh replaces the cache instead of changing it.
+        Unlike ``get_ids``, this does not read any field of an entry, so a malformed entry does not change the result.
+
+        Returns:
+            The ids, as a snapshot that a later refresh does not change.
+        """
+        return frozenset(self.patrons)
+
     def get_patrons(self, product_name=None):
         matching_patrons = {}
         for pid in self.patrons:

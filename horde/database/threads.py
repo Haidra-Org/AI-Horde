@@ -120,7 +120,7 @@ def get_quorum():
 @logger.catch(reraise=True)
 def assign_monthly_kudos():
     with get_app().app_context():
-        supporter_ids = User.get_supporter_ids()
+        supporter_ids = User.get_monthly_kudos_supporter_ids()
         or_conditions = []
         or_conditions.append(User.monthly_kudos > 0)
         or_conditions.append(User.moderator.is_(True))

@@ -9,6 +9,7 @@ import random
 import time
 import uuid
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -70,7 +71,7 @@ from horde.classes.base.style_contract import (
 )
 from horde.classes.base.team import Team, find_team_by_id, find_team_by_name, get_all_teams
 from horde.classes.base.user import User, UserSharedKey
-from horde.classes.base.waiting_prompt import WaitingPrompt
+from horde.classes.base.waiting_prompt import WaitingPrompt, read_active_upfront_hold_ids, upfront_hold_id
 from horde.classes.base.worker import (
     MAX_WORKER_NAME_CHARACTERS,
     EligibilitySkipReason,
@@ -1388,6 +1389,9 @@ class JobPopTemplate(Resource):
     them from the caches. See [`StoredWorkerDeclaration`][horde.classes.base.worker.StoredWorkerDeclaration]."""
     scan_page_sizes: tuple[int, ...] = database.POP_SCAN_PAGE_SIZES
     """How many requests each page of the pop's queue scan reads, in page order. The last size repeats."""
+    supporter_membership: database.SupporterMembership | None = None
+    """The supporter membership read once for the pop of a worker that requires upfront kudos, or None for a worker
+    that does not. The scan's upfront kudos prefilter and the eligibility rule both use it."""
 
     def post(self):
         t0 = time.monotonic()
@@ -1449,6 +1453,10 @@ class JobPopTemplate(Resource):
         #     priority_user = database.find_user_by_username(priority_username)
         #     if priority_user:
         #        self.priority_users.append(priority_user)
+        # The check-in has applied the worker's upfront kudos flag. Without the flag, the pop does not read the supporter
+        # caches for the rule.
+        if self.worker.require_upfront_kudos:
+            self.supporter_membership = database.read_supporter_membership()
         # The worker-side inputs do not change during the pop, so they are read once and every candidate is judged
         # with them. The check-in left the stored declaration current, so a pop that selected it with the worker row
         # judges with it instead of reading the caches.
@@ -1459,6 +1467,8 @@ class JobPopTemplate(Resource):
                 self.stored_declaration,
                 maintenance_user_ids=self.priority_user_ids,
             )
+        if self.supporter_membership is not None:
+            self.worker_eligibility_inputs = replace(self.worker_eligibility_inputs, supporter_ids=self.supporter_membership.user_ids)
         worker_only_eligibility = self.worker.can_generate_any(self.worker_eligibility_inputs)
         self.wp_page = 0
         self.priority_wp_ids = set()
@@ -1569,6 +1579,7 @@ class JobPopTemplate(Resource):
             page=self.wp_page,
             excluded_ids=self.read_wp_ids,
             page_size=page_size or self.scan_page_sizes[0],
+            supporter_membership=self.supporter_membership,
         )
 
     def assign_from_candidates(self, candidates: Sequence[WaitingPrompt]) -> dict[str, Any] | None:
@@ -1584,12 +1595,16 @@ class JobPopTemplate(Resource):
         Returns:
             The job payload for the worker, or None when the pop did not assign a candidate.
         """
+        hold_evidence = self.read_upfront_hold_evidence(candidates)
         eligible_batch: list[WaitingPrompt] = []
         for wp in candidates:
             self.candidates_evaluated += 1
+            request_inputs = wp.get_eligibility_inputs()
+            if wp.id in hold_evidence:
+                request_inputs = replace(request_inputs, holds_upfront_kudos=hold_evidence[wp.id])
             check_gen = self.worker.can_generate_with_eligibility_inputs(
                 wp,
-                wp.get_eligibility_inputs(),
+                request_inputs,
                 self.worker_eligibility_inputs,
             )
             if not check_gen.eligible:
@@ -1602,6 +1617,31 @@ class JobPopTemplate(Resource):
                     return worker_ret
                 eligible_batch = []
         return self.assign_from_batch(eligible_batch)
+
+    def read_upfront_hold_evidence(self, candidates: Sequence[WaitingPrompt]) -> dict[uuid.UUID, bool]:
+        """Return whether each candidate that depends on its upfront kudos hold has an active hold, read in one statement.
+
+        A candidate depends on its hold when the worker requires upfront kudos, the requester's spendable kudos do not
+        cover the request, and the requester is not exempt. Without this read, the upfront kudos rule would look up
+        each such candidate's hold with its own statement. The result covers one page and is not kept after it, so a
+        later page or pop reads the holds again.
+
+        Args:
+            candidates: Requests from one scan page or from the priority pass.
+
+        Returns:
+            For each candidate that depends on its hold, its id and whether the hold is active. Empty when the worker
+            does not require upfront kudos or when every candidate is covered by its balance or exempt, and in that
+            case the method does not send a statement.
+        """
+        if not self.worker.require_upfront_kudos:
+            return {}
+        supporter_ids = self.worker_eligibility_inputs.supporter_ids
+        hold_dependent_ids = [wp.id for wp in candidates if self.worker.needs_upfront_hold_check(wp, supporter_ids=supporter_ids)]
+        if not hold_dependent_ids:
+            return {}
+        active_hold_ids = read_active_upfront_hold_ids(hold_dependent_ids)
+        return {wp_id: upfront_hold_id(wp_id) in active_hold_ids for wp_id in hold_dependent_ids}
 
     def assign_from_batch(self, eligible_batch: Sequence[WaitingPrompt]) -> dict[str, Any] | None:
         """Claim the first free request of ``eligible_batch`` and start its generation for this worker.

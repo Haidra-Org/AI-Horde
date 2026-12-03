@@ -286,6 +286,13 @@ class WorkerEligibilityInputs:
     A check looks up a model that is missing from the mapping in the model reference, so an empty mapping gives the
     same results. The field is left out of equality because it is derived from ``model_names``.
     """
+    supporter_ids: frozenset[int] | None = field(default=None, compare=False)
+    """The supporter membership read once by a pop of a worker that requires upfront kudos, or None.
+
+    The upfront kudos rule and the pop's SQL prefilter read the same snapshot, so both use the same membership even
+    when the supporter caches are refreshed during the pop. The change applies from the next pop. When None, the rule reads the
+    supporter caches for each request. The field is left out of equality because it is read from the caches.
+    """
 
 
 @dataclass
@@ -1364,7 +1371,13 @@ class Worker[WaitingPromptT: WaitingPrompt](WorkerTemplate):
                 return EligibilityVerdict.refused(EligibilitySkipReason.WORKER_ID)
         return EligibilityVerdict.accepted()
 
-    def _requester_lacks_upfront_kudos(self, waiting_prompt: WaitingPromptT) -> bool:
+    def _requester_lacks_upfront_kudos(
+        self,
+        waiting_prompt: WaitingPromptT,
+        *,
+        hold_is_active: bool | None = None,
+        supporter_ids: frozenset[int] | None = None,
+    ) -> bool:
         """Return whether the requesting user lacks the kudos this worker requires upfront.
 
         The user's balance is compared with the request's ``kudos`` column. A text or chat request stores its quote in
@@ -1374,13 +1387,35 @@ class Worker[WaitingPromptT: WaitingPrompt](WorkerTemplate):
 
         A request whose upfront kudos hold still has kudos left counts as covered. Each generation of a request with
         ``n`` above 1 is charged against the hold, so the balance can drop below the request's ``kudos`` before the
-        last generation is served. The hold lookup runs only when the balance falls short.
+        last generation is served. The hold is checked only when the balance falls short and the user is not exempt.
 
         Args:
             waiting_prompt: The request being evaluated.
+            hold_is_active: Whether the request's hold is active, as read for a pop's page. When None, the hold is
+                looked up with [`holds_upfront_kudos`][horde.classes.base.waiting_prompt.WaitingPrompt.holds_upfront_kudos].
+            supporter_ids: The pop's supporter membership snapshot. When None, the supporter caches are read.
 
         Returns:
             True when the user does not have enough kudos, is not exempt and the request does not hold its kudos.
+        """
+        if not self.needs_upfront_hold_check(waiting_prompt, supporter_ids=supporter_ids):
+            return False
+        if hold_is_active is not None:
+            return not hold_is_active
+        return not waiting_prompt.holds_upfront_kudos()
+
+    def needs_upfront_hold_check(self, waiting_prompt: WaitingPromptT, *, supporter_ids: frozenset[int] | None = None) -> bool:
+        """Return whether the request can pass this worker's upfront kudos rule only through its upfront kudos hold.
+
+        That is the case when the requester's spendable kudos do not cover the request and the requester is not
+        exempt. A pop reads the holds of these requests for a whole page in one statement.
+
+        Args:
+            waiting_prompt: The request being evaluated.
+            supporter_ids: The pop's supporter membership snapshot. When None, the supporter caches are read.
+
+        Returns:
+            True when the balance falls short and the requester is not exempt.
         """
         requesting_user = waiting_prompt.user
         spendable_kudos = requesting_user.kudos
@@ -1388,9 +1423,14 @@ class Worker[WaitingPromptT: WaitingPrompt](WorkerTemplate):
             spendable_kudos -= requesting_user.get_min_kudos()
         if spendable_kudos >= waiting_prompt.kudos:
             return False
-        if requesting_user.is_trustworthy() or requesting_user.get_unique_alias() in self.prioritized_users:
+        if supporter_ids is None:
+            requester_is_trustworthy = requesting_user.is_trustworthy()
+        else:
+            # The same test as User.is_trustworthy(), with supporter membership taken from the pop's snapshot.
+            requester_is_trustworthy = requesting_user.trusted or requesting_user.id in supporter_ids
+        if requester_is_trustworthy or requesting_user.get_unique_alias() in self.prioritized_users:
             return False
-        return not waiting_prompt.holds_upfront_kudos()
+        return True
 
     # Should be extended by each specific horde
     @logger.catch(reraise=True)

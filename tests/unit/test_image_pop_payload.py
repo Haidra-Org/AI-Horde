@@ -67,6 +67,7 @@ def test_pop_continues_after_an_assignment_returns_none(
     pop.worker = SimpleNamespace(
         id="worker",
         maintenance=False,
+        require_upfront_kudos=False,
         read_eligibility_inputs=Mock(return_value=SimpleNamespace()),
         can_generate_any=Mock(return_value=EligibilityVerdict.accepted()),
         can_generate_with_eligibility_inputs=Mock(return_value=EligibilityVerdict.accepted()),

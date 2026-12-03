@@ -552,7 +552,12 @@ class TextWorker(Worker["TextWaitingPrompt"]):
         lacks_requested_softprompt = bool(waiting_prompt.softprompt) and waiting_prompt.softprompt not in worker_inputs.softprompt_names
         if lacks_requested_softprompt:
             return EligibilitySkipReason.MATCHING_SOFTPROMPT
-        if self.require_upfront_kudos and self._requester_lacks_upfront_kudos(waiting_prompt):
+        requester_lacks_upfront_kudos = self.require_upfront_kudos and self._requester_lacks_upfront_kudos(
+            waiting_prompt,
+            hold_is_active=request_inputs.holds_upfront_kudos,
+            supporter_ids=worker_inputs.supporter_ids,
+        )
+        if requester_lacks_upfront_kudos:
             return EligibilitySkipReason.KUDOS
         return None
 

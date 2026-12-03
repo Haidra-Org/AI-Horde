@@ -239,6 +239,57 @@ class TestIsTrustworthy:
         assert User.get_supporter_ids() == {user.id for user in users if user.is_supporter()}
         assert User.get_supporter_ids() == {patreon_member.id, stripe_subscriber.id, both.id}
 
+    def test_supporter_ids_include_members_whose_entitlement_is_unusual_or_missing(
+        self,
+        make_user: MakeUser,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Membership is the only test. A Patreon member with a negative, very large or missing entitlement and a Stripe
+        subscriber without a product name are listed, as ``is_supporter`` accepts them."""
+        from horde.patreon import patrons
+        from horde.stripe_subs import stripe_subs
+
+        negative, above_cap, missing, subscriber = make_user(), make_user(), make_user(), make_user()
+        monkeypatch.setattr(
+            patrons,
+            "patrons",
+            {
+                negative.id: {"name": "negative", "entitlement_amount": -5},
+                above_cap.id: {"name": "above cap", "entitlement_amount": 5000},
+                missing.id: {"name": "missing"},
+            },
+        )
+        monkeypatch.setattr(stripe_subs, "patrons", {subscriber.id: {"name": "subscriber"}})
+
+        users = [negative, above_cap, missing, subscriber]
+
+        assert all(user.is_supporter() for user in users)
+        assert User.get_supporter_ids() == {user.id for user in users}
+
+    def test_monthly_kudos_supporter_ids_use_the_entitlement_filtered_lists(
+        self,
+        make_user: MakeUser,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The monthly kudos assignment leaves out a Patreon member with a negative entitlement, and includes a member
+        above the front page cap and every Stripe subscriber."""
+        from horde.patreon import patrons
+        from horde.stripe_subs import stripe_subs
+
+        negative, zero, above_cap, subscriber = make_user(), make_user(), make_user(), make_user()
+        monkeypatch.setattr(
+            patrons,
+            "patrons",
+            {
+                negative.id: {"name": "negative", "entitlement_amount": -5},
+                zero.id: {"name": "zero", "entitlement_amount": 0},
+                above_cap.id: {"name": "above cap", "entitlement_amount": 5000},
+            },
+        )
+        monkeypatch.setattr(stripe_subs, "patrons", {subscriber.id: {"name": "subscriber"}})
+
+        assert User.get_monthly_kudos_supporter_ids() == {zero.id, above_cap.id, subscriber.id}
+
 
 SUPPORTER_CACHES = [
     pytest.param("horde.patreon", "patrons", "PATREON_CREATOR_ACCESS_TOKEN", "patreon_cache", id="patreon"),

@@ -36,6 +36,7 @@ def _stub_worker(worker_only_verdict: EligibilityVerdict | None = None) -> Simpl
     return SimpleNamespace(
         id="priority-test-worker",
         maintenance=False,
+        require_upfront_kudos=False,
         read_eligibility_inputs=Mock(return_value=SimpleNamespace()),
         can_generate_any=Mock(return_value=worker_only_verdict or EligibilityVerdict.accepted()),
     )

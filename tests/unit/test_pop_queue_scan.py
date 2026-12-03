@@ -17,17 +17,21 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from horde_model_reference.meta_consts import KNOWN_IMAGE_GENERATION_BASELINE
+from horde_sdk.generation_parameters.text.chat_policy import ChatGuarantee
 from sqlalchemy import event, update
 from sqlalchemy.orm import Session
 
 from horde.apis.v2.kobold import TextJobPop
 from horde.apis.v2.stable import ImageJobPop
+from horde.classes.base.kudos import KudosReservation
 from horde.classes.base.user import User
-from horde.classes.base.waiting_prompt import WaitingPrompt, WPTrickedWorkers
+from horde.classes.base.waiting_prompt import WaitingPrompt, WPTrickedWorkers, upfront_hold_id
 from horde.classes.base.worker import EligibilitySkipReason, EligibilityVerdict, WorkerModel
 from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
 from horde.classes.kobold.worker import TextWorker
@@ -37,6 +41,8 @@ from horde.classes.stable.worker import ImageWorker
 from horde.database import functions as database
 from horde.database import text_functions as text_database
 from horde.flask import db
+from tests.fixture_types import SetSupporterCaches
+from tests.unit.model_reference_seed import seed_image_reference
 
 pytestmark = pytest.mark.unit
 
@@ -541,9 +547,9 @@ def test_a_text_pop_builds_its_scan_clauses_once_and_reads_what_a_fresh_scan_rea
     build_scan_clauses = text_database.text_wp_scan_clauses
     clause_builds: list[Any] = []
 
-    def count_clause_build(popping_worker: Any, models_list: list[str] | None) -> list[Any]:
+    def count_clause_build(popping_worker: Any, models_list: list[str] | None, supporter_membership: Any = None) -> list[Any]:
         clause_builds.append(popping_worker)
-        return build_scan_clauses(popping_worker, models_list)
+        return build_scan_clauses(popping_worker, models_list, supporter_membership)
 
     monkeypatch.setattr(text_database, "text_wp_scan_clauses", count_clause_build)
 
@@ -840,3 +846,341 @@ def test_the_pop_scan_reads_the_partial_queue_index(
     for statement, parameters in scan_statements:
         plan = _scan_plan(statement, parameters)
         assert "ix_waiting_prompts_active_queue" in plan, plan
+
+
+UPFRONT_QUOTE_KUDOS = 100
+"""The quote stored on every request of the upfront kudos pop tests."""
+
+FALSE_POSITIVE_BALANCE = 120
+"""A registered requester's balance that the prefilter counts as covering the quote and the eligibility rule does not.
+
+The prefilter subtracts the lowest minimum of 14 and keeps the request. The eligibility rule subtracts the registered
+user's minimum of 25 and refuses it."""
+
+
+@pytest.fixture
+def _image_model_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the real image eligibility rules independent of the network-backed model reference."""
+    seed_image_reference(monkeypatch, {_IMAGE_MODEL: KNOWN_IMAGE_GENERATION_BASELINE.stable_diffusion_1})
+
+
+def _make_upfront_pop(gentype: str, owner: User) -> tuple[Any, Any, str]:
+    """Make a pop resource and a worker of ``gentype`` (image, text or chat) that requires upfront kudos.
+
+    Returns:
+        The pop, its worker and the worker's model.
+    """
+    if gentype == "image":
+        image_worker = _make_image_worker(owner)
+        image_worker.require_upfront_kudos = True
+        image_worker.prioritized_users = []
+        return ImageJobPop(), image_worker, _IMAGE_MODEL
+    text_worker = _make_text_worker(owner)
+    if gentype == "chat":
+        text_worker.accepts_chat_jobs = True
+        text_worker.chat_model_id = _TEXT_MODEL
+        text_worker.chat_max_length = 1024
+        text_worker.chat_max_context_length = 8192
+        text_worker.chat_features = [ChatGuarantee.PROMPT_OVERFLOW_REFUSED.value]
+        db.session.commit()
+    text_worker.require_upfront_kudos = True
+    text_worker.prioritized_users = []
+    return TextJobPop(), text_worker, _TEXT_MODEL
+
+
+def _upfront_request_factory(gentype: str, requester: User) -> Callable[[], WaitingPrompt]:
+    """Return a factory of requests of ``gentype`` quoted at ``UPFRONT_QUOTE_KUDOS``."""
+    if gentype == "image":
+        make_family_request = _image_request_factory(requester)
+    elif gentype == "chat":
+        make_family_request = _chat_request_factory(requester)
+    else:
+        make_family_request = _text_request_factory(requester)
+
+    def make_request() -> WaitingPrompt:
+        request = make_family_request()
+        request.kudos = UPFRONT_QUOTE_KUDOS
+        request.slow_workers = True
+        # The test workers' owners are not trusted, and such a worker refuses a request from an unsafe IP first.
+        request.safe_ip = True
+        return request
+
+    return make_request
+
+
+def _prepare_upfront_pop(pop: Any, *, owner: User, worker: Any, model_name: str, monkeypatch: pytest.MonkeyPatch) -> _AssignmentStub:
+    """Set up a pop resource with validation and check-in done and its assignment stubbed. The eligibility rules are
+    the real ones.
+
+    Returns:
+        The stub that records the assignment.
+    """
+    pop.args = SimpleNamespace(priority_usernames=[], models=[model_name], amount=1)
+    pop.user = owner
+    pop.worker = worker
+    pop.models = [model_name]
+    pop.blacklist = []
+    pop.skipped = {}
+    monkeypatch.setattr(pop, "validate", lambda: None)
+    monkeypatch.setattr(pop, "check_in", lambda: None)
+    assignment = _AssignmentStub()
+    monkeypatch.setattr(pop, "start_worker", assignment)
+    return assignment
+
+
+def _add_active_upfront_hold(request: WaitingPrompt) -> None:
+    db.session.add(
+        KudosReservation(
+            business_id=upfront_hold_id(request.id),
+            user_id=request.user_id,
+            original_amount=Decimal(UPFRONT_QUOTE_KUDOS),
+            remaining_amount=Decimal(UPFRONT_QUOTE_KUDOS / 2),
+        ),
+    )
+    db.session.commit()
+
+
+def _hold_statements(statements: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split the reservation reads of a pop into the page reads and the reads of a single hold.
+
+    The candidate query also contains ``kudos_reservations``, in its prefilter, but it selects from the request table.
+
+    Returns:
+        The page reads, then the single-hold reads.
+    """
+    reservation_reads = [statement.lstrip() for statement in statements if statement.lstrip().startswith("SELECT kudos_reservations.")]
+    page_reads = [statement for statement in reservation_reads if "kudos_reservations.business_id IN" in statement]
+    single_reads = [statement for statement in reservation_reads if statement not in page_reads]
+    return page_reads, single_reads
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text", "chat"])
+def test_an_upfront_kudos_pop_reaches_a_held_request_behind_refused_requests_with_one_hold_read_per_page(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    assert_query_count: Any,
+    gentype: str,
+) -> None:
+    """A held request beyond the first page is assigned. The requests ahead of it pass the prefilter and are refused by
+    the eligibility rule, so each page with them costs one hold read, and the pop does not
+    read any of their holds singly."""
+    owner = make_user()
+    pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    refused_requests = _queue_requests(_upfront_request_factory(gentype, make_user(kudos=FALSE_POSITIVE_BALANCE)), 15)
+    (held_request,) = _queue_requests(
+        _upfront_request_factory(gentype, make_user(kudos=10)),
+        1,
+        first_created=refused_requests[-1].created + timedelta(seconds=1),
+    )
+    _add_active_upfront_hold(held_request)
+    assignment = _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+
+    with assert_query_count() as queries:
+        _run_pop(app, pop)
+
+    page_reads, single_reads = _hold_statements(queries.statements)
+    assert assignment.assignments == [(held_request.id, False)]
+    assert pop.wp_page >= 1
+    assert pop.skipped == {"kudos": len(refused_requests)}
+    assert single_reads == [], queries.describe()
+    # The priority page is empty, so only the general pages read holds.
+    assert len(page_reads) == pop.wp_page + 1, queries.describe()
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text", "chat"])
+def test_an_upfront_kudos_pop_does_not_read_holds_for_funded_requests(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    assert_query_count: Any,
+    gentype: str,
+) -> None:
+    owner = make_user()
+    pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    (funded_request,) = _queue_requests(_upfront_request_factory(gentype, make_user(kudos=1_000)), 1)
+    assignment = _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+
+    with assert_query_count() as queries:
+        _run_pop(app, pop)
+
+    page_reads, single_reads = _hold_statements(queries.statements)
+    assert assignment.assignments == [(funded_request.id, False)]
+    assert page_reads == [], queries.describe()
+    assert single_reads == [], queries.describe()
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text", "chat"])
+def test_an_upfront_kudos_pop_filters_an_unfunded_anonymous_backlog_in_sql(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    assert_query_count: Any,
+    gentype: str,
+) -> None:
+    """The prefilter leaves out every request of an unfunded anonymous backlog, so the pop does not evaluate any of them
+    or read any hold."""
+    owner = make_user()
+    pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    anonymous = make_user(username="Anonymous", oauth_id="anon", kudos=0)
+    _queue_requests(_upfront_request_factory(gentype, anonymous), 40)
+    assignment = _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+
+    with assert_query_count() as queries:
+        response = _run_pop(app, pop)
+
+    page_reads, single_reads = _hold_statements(queries.statements)
+    assert response["ids"] == []
+    assert assignment.assignments == []
+    assert pop.candidates_evaluated == 0
+    assert page_reads == [], queries.describe()
+    assert single_reads == [], queries.describe()
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text", "chat"])
+def test_a_pop_without_upfront_kudos_does_not_filter_or_read_holds(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    assert_query_count: Any,
+    gentype: str,
+) -> None:
+    owner = make_user()
+    pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    worker.require_upfront_kudos = False
+    (unfunded_request,) = _queue_requests(_upfront_request_factory(gentype, make_user(kudos=0)), 1)
+    assignment = _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+
+    with assert_query_count() as queries:
+        _run_pop(app, pop)
+
+    assert assignment.assignments == [(unfunded_request.id, False)]
+    assert pop.supporter_membership is None
+    assert not [statement for statement in queries.statements if "kudos_reservations" in statement], queries.describe()
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text"])
+def test_a_held_request_in_the_priority_pass_is_assigned_from_it(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    gentype: str,
+) -> None:
+    """The priority pass reads the holds of its own page, so a priority user's held request is assigned from it."""
+    owner = make_user(kudos=0)
+    pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    (held_request,) = _queue_requests(_upfront_request_factory(gentype, owner), 1)
+    _add_active_upfront_hold(held_request)
+    assignment = _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+
+    _run_pop(app, pop)
+
+    assert assignment.assignments == [(held_request.id, True)]
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text"])
+def test_each_upfront_kudos_pop_reads_the_hold_again(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    gentype: str,
+) -> None:
+    """A hold released after one pop no longer covers the request in the next pop."""
+    owner = make_user()
+    (held_request,) = _queue_requests(_upfront_request_factory(gentype, make_user(kudos=10)), 1)
+    _add_active_upfront_hold(held_request)
+    first_pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    first_assignment = _prepare_upfront_pop(first_pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+    _run_pop(app, first_pop)
+    db.session.query(KudosReservation).filter(KudosReservation.business_id == upfront_hold_id(held_request.id)).update(
+        {KudosReservation.released_at: datetime.utcnow()},
+    )
+    db.session.commit()
+    second_pop = ImageJobPop() if gentype == "image" else TextJobPop()
+    second_assignment = _prepare_upfront_pop(second_pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+
+    response = _run_pop(app, second_pop)
+
+    assert first_assignment.assignments == [(held_request.id, False)]
+    assert second_assignment.assignments == []
+    assert response["ids"] == []
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text"])
+def test_an_upfront_kudos_pop_uses_the_supporter_membership_read_at_its_start(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    set_supporter_caches: SetSupporterCaches,
+    gentype: str,
+) -> None:
+    """A supporter cache refresh after the pop's scan does not change the pop's verdict. The page kept the supporter's
+    request, and the eligibility rule is evaluated with the same membership."""
+    owner = make_user()
+    pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    supporter = make_user(kudos=0)
+    (supporter_request,) = _queue_requests(_upfront_request_factory(gentype, supporter), 1)
+    set_supporter_caches(patreon_ids=(supporter.id,))
+    assignment = _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+    _after_general_page(pop, 0, lambda _page_rows: set_supporter_caches(), monkeypatch)
+
+    _run_pop(app, pop)
+
+    assert supporter.is_supporter() is False
+    assert assignment.assignments == [(supporter_request.id, False)]
+
+
+@pytest.mark.usefixtures("_image_model_reference")
+@pytest.mark.parametrize("gentype", ["image", "text"])
+def test_an_upfront_kudos_pop_reads_every_request_when_the_supporter_caches_are_unreadable(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    gentype: str,
+) -> None:
+    """Without the supporter membership, the pop does not apply the prefilter and logs a warning. The eligibility rule
+    still refuses the unfunded requests."""
+    from horde.logger import logger
+
+    def _unreadable_supporter_ids() -> set[int]:
+        raise KeyError("patrons")
+
+    owner = make_user()
+    pop, worker, model_name = _make_upfront_pop(gentype, owner)
+    unfunded_requests = _queue_requests(_upfront_request_factory(gentype, make_user(kudos=0)), 3)
+    _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
+    monkeypatch.setattr(User, "get_supporter_ids", staticmethod(_unreadable_supporter_ids))
+    warnings: list[str] = []
+    sink_id = logger.add(lambda message: warnings.append(str(message)), level="WARNING")
+    try:
+        response = _run_pop(app, pop)
+    finally:
+        logger.remove(sink_id)
+
+    assert response["ids"] == []
+    assert pop.candidates_evaluated == len(unfunded_requests)
+    assert pop.skipped == {"kudos": len(unfunded_requests)}
+    assert any("supporter caches unreadable" in warning for warning in warnings)

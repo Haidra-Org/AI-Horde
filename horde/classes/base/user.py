@@ -633,8 +633,23 @@ class User(db.Model):
         Returns:
             The IDs of the users in any supporter cache.
         """
+        # Membership is the only test, as in `is_supporter`. The entitlement-filtered ID lists of the caches would leave
+        # out a member whose entitlement is outside their range or cannot be compared.
+        return set(patrons.get_member_ids() | stripe_subs.get_member_ids())
+
+    @staticmethod
+    def get_monthly_kudos_supporter_ids() -> set[int]:
+        """Return the user IDs of the supporters considered by the monthly kudos assignment.
+
+        Unlike [`get_supporter_ids`][horde.classes.base.user.User.get_supporter_ids], this reads the entitlement-filtered
+        ID lists of the caches. A Patreon member's monthly kudos are computed from the member's entitlement, so a member
+        whose entitlement is negative is not included.
+
+        Returns:
+            The IDs of the users in the entitlement-filtered supporter lists.
+        """
         # The Patreon cache's ID list is capped at an entitlement of 1000 by default, for the name lists on the front
-        # page. Lifting the cap keeps this set equal to `is_supporter`, which reads every cached member.
+        # page. Lifting the cap includes every member with an entitlement of 0 or more.
         return set(patrons.get_ids(max_entitlement=math.inf)) | set(stripe_subs.get_ids())
 
     def is_supporter(self) -> bool:

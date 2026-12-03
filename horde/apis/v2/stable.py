@@ -905,6 +905,7 @@ class ImageJobPop(JobPopTemplate):
             page=self.wp_page,
             excluded_ids=self.read_wp_ids,
             page_size=page_size or self.scan_page_sizes[0],
+            supporter_membership=self.supporter_membership,
         )
         return sorted_wps
 

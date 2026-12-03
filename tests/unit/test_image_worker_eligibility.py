@@ -10,6 +10,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -749,3 +750,298 @@ def test_a_financial_supporter_is_exempt_from_a_workers_upfront_kudos_requiremen
     _check_in_image_pop(app, worker, require_upfront_kudos=True)
 
     assert _judge_with_model_names(worker, request, [_MODEL]) == expected
+
+
+_UPFRONT_REQUEST_KUDOS = 100
+
+UPFRONT_HOLD_STATES = ["missing", "active", "released", "spent", "released-spent", "other-request", "unrelated-prefix"]
+"""The upfront hold cases of the prefilter tests. Only ``active`` is a hold that covers the request."""
+
+
+def _make_upfront_requester(make_user: Any, user_kind: str, kudos: int) -> Any:
+    """Make a requester of ``user_kind`` holding ``kudos``.
+
+    ``pseudonymous-noncanonical`` has a UUID OAuth id in a spelling that Python parses but that is not the canonical
+    form, so it is pseudonymous in Python as well.
+    """
+    if user_kind == "anonymous":
+        return make_user(username="Anonymous", oauth_id="anon", kudos=kudos)
+    if user_kind == "pseudonymous":
+        return make_user(oauth_id=str(uuid.uuid4()), kudos=kudos)
+    if user_kind == "pseudonymous-noncanonical":
+        return make_user(oauth_id=uuid.uuid4().hex.upper(), kudos=kudos)
+    return make_user(kudos=kudos)
+
+
+def _add_upfront_hold(request: Any, hold_state: str) -> None:
+    """Add a reservation for ``request`` in ``hold_state``. The ``missing`` state does not add one."""
+    if hold_state == "missing":
+        return
+    business_id = upfront_hold_id(request.id)
+    if hold_state == "other-request":
+        business_id = upfront_hold_id(uuid.uuid4())
+    elif hold_state == "unrelated-prefix":
+        business_id = f"event:{request.id}"
+    remaining_amount = Decimal("0.00") if hold_state in ("spent", "released-spent") else Decimal("50.00")
+    released_at = datetime.utcnow() if hold_state in ("released", "released-spent") else None
+    db.session.add(
+        KudosReservation(
+            business_id=business_id,
+            user_id=request.user_id,
+            original_amount=Decimal("100.00"),
+            remaining_amount=remaining_amount,
+            released_at=released_at,
+        ),
+    )
+    db.session.commit()
+
+
+def _set_supporter_exemption(
+    monkeypatch: pytest.MonkeyPatch, set_supporter_caches: SetSupporterCaches, user_id: int, exemption: str
+) -> None:
+    """Put ``user_id`` in the supporter cache named by ``exemption``, with the entry of that case."""
+    from horde.patreon import patrons
+
+    if exemption == "stripe":
+        set_supporter_caches(stripe_ids=(user_id,))
+        return
+    set_supporter_caches(patreon_ids=(user_id,) if exemption == "patreon" else ())
+    patreon_entries = {
+        "patreon-above-cap": {"name": "above cap", "entitlement_amount": 5000},
+        "patreon-negative": {"name": "negative", "entitlement_amount": -5},
+        "patreon-missing": {"name": "missing"},
+    }
+    if exemption in patreon_entries:
+        monkeypatch.setattr(patrons, "patrons", {user_id: patreon_entries[exemption]})
+
+
+def _paged_request_ids(worker: ImageWorker) -> list[int]:
+    from horde.database import functions as database
+
+    return [wp.id for wp in database.get_sorted_wp_filtered_to_worker(worker, [_MODEL], [])]
+
+
+def _make_upfront_worker(make_user: Any, make_user_role: Any) -> ImageWorker:
+    owner = make_user()
+    make_user_role(owner, UserRoleTypes.TRUSTED)
+    worker = _make_worker(owner)
+    worker.require_upfront_kudos = True
+    worker.prioritized_users = []
+    return worker
+
+
+def _make_upfront_request(requester: Any) -> ImageWaitingPrompt:
+    request = _make_request(requester)
+    request.kudos = _UPFRONT_REQUEST_KUDOS
+    _activate(request)
+    return request
+
+
+UPFRONT_EXEMPTIONS = [
+    "none",
+    "trusted",
+    "trusted-false",
+    "patreon",
+    "patreon-above-cap",
+    "patreon-negative",
+    "patreon-missing",
+    "stripe",
+    "priority",
+]
+"""The exemption cases of the prefilter tests. ``trusted-false`` is a trusted role stored as false, which is not an
+exemption. Each ``patreon-*`` case is a Patreon member whose entitlement is unusual or missing."""
+
+
+@pytest.mark.parametrize("exemption", UPFRONT_EXEMPTIONS)
+@pytest.mark.parametrize("user_kind", ["anonymous", "pseudonymous", "pseudonymous-noncanonical", "registered"])
+@pytest.mark.parametrize("kudos", [-100, -50, 0, 1, 49, 50, 51, 113, 114, 115, 124, 125, 126, 1_000])
+def test_upfront_kudos_prefilter_pages_every_request_accepted_by_the_eligibility_check(
+    db_session: Any,
+    make_user: Any,
+    make_user_role: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    set_supporter_caches: SetSupporterCaches,
+    exemption: str,
+    user_kind: str,
+    kudos: int,
+) -> None:
+    """Every request that a worker requiring upfront kudos would accept is in its pop page. A request is left out only
+    when its requester is not exempt and even the lowest possible minimum kudos leaves too little to cover it."""
+    worker = _make_upfront_worker(make_user, make_user_role)
+    requester = _make_upfront_requester(make_user, user_kind, kudos)
+    if exemption == "trusted":
+        make_user_role(requester, UserRoleTypes.TRUSTED)
+    if exemption == "trusted-false":
+        make_user_role(requester, UserRoleTypes.TRUSTED, value=False)
+    _set_supporter_exemption(monkeypatch, set_supporter_caches, requester.id, exemption)
+    worker.prioritized_users = [requester.get_unique_alias()] if exemption == "priority" else []
+    request = _make_upfront_request(requester)
+    db.session.expire_all()
+
+    eligibility_accepts = not worker._requester_lacks_upfront_kudos(request)
+    paged = request.id in _paged_request_ids(worker)
+
+    lowest_minimum = -50 if user_kind == "anonymous" else 14
+    highest_spendable = kudos - lowest_minimum if kudos > 0 else kudos
+    if eligibility_accepts:
+        assert paged
+    if exemption in ("none", "trusted-false") and highest_spendable < _UPFRONT_REQUEST_KUDOS:
+        assert not paged
+    else:
+        assert paged
+
+
+@pytest.mark.parametrize("hold_state", UPFRONT_HOLD_STATES)
+@pytest.mark.parametrize("user_kind", ["anonymous", "pseudonymous", "registered"])
+@pytest.mark.parametrize("kudos", [-100, 0, 1, 85, 86, 113, 114, 124, 125])
+def test_upfront_kudos_prefilter_pages_every_held_request_accepted_by_the_eligibility_check(
+    db_session: Any,
+    make_user: Any,
+    make_user_role: Any,
+    hold_state: str,
+    user_kind: str,
+    kudos: int,
+) -> None:
+    """A request whose upfront hold is active is paged and accepted whatever the requester's balance and kind. In any
+    other hold state, the balance rule applies, in SQL and in Python alike."""
+    worker = _make_upfront_worker(make_user, make_user_role)
+    requester = _make_upfront_requester(make_user, user_kind, kudos)
+    request = _make_upfront_request(requester)
+    _add_upfront_hold(request, hold_state)
+    db.session.expire_all()
+
+    eligibility_accepts = not worker._requester_lacks_upfront_kudos(request)
+    paged = request.id in _paged_request_ids(worker)
+
+    lowest_minimum = -50 if user_kind == "anonymous" else 14
+    highest_spendable = kudos - lowest_minimum if kudos > 0 else kudos
+    if eligibility_accepts:
+        assert paged
+    if hold_state == "active":
+        assert eligibility_accepts
+        assert paged
+    elif highest_spendable < _UPFRONT_REQUEST_KUDOS:
+        assert not paged
+
+
+def test_one_held_request_does_not_page_another_request(db_session: Any, make_user: Any, make_user_role: Any) -> None:
+    """The hold test refers to the request being paged. A held request does not keep an unheld request of the same
+    requester or of another requester."""
+    worker = _make_upfront_worker(make_user, make_user_role)
+    requester = make_user(kudos=0)
+    held_request = _make_upfront_request(requester)
+    unheld_request = _make_upfront_request(requester)
+    other_request = _make_upfront_request(make_user(kudos=0))
+    _add_upfront_hold(held_request, "active")
+
+    assert _paged_request_ids(worker) == [held_request.id]
+    assert {unheld_request.id, other_request.id}.isdisjoint(_paged_request_ids(worker))
+
+
+@pytest.mark.parametrize("waiting_prompt_class", ["image", "text"])
+def test_the_upfront_kudos_condition_refers_to_the_outer_request(waiting_prompt_class: str) -> None:
+    """The user and hold subqueries are correlated to the scanned request, so the statement reads the request table
+    once. The request id is cast to text, as the hold's business id is a string."""
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql
+
+    from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
+    from horde.database import functions as database
+
+    request_class = ImageWaitingPrompt if waiting_prompt_class == "image" else TextWaitingPrompt
+    worker = SimpleNamespace(prioritized_users=["renamed#7"], require_upfront_kudos=True)
+    condition = database.upfront_kudos_candidate_condition(worker, request_class, supporter_ids={5})
+
+    compiled = str(select(request_class.id).where(condition).compile(dialect=postgresql.dialect()))
+
+    assert compiled.count("FROM waiting_prompts") == 1, compiled
+    assert compiled.count("FROM kudos_reservations") == 1, compiled
+    assert "|| CAST(waiting_prompts.id AS TEXT)" in compiled, compiled
+    assert "kudos_reservations.released_at IS NULL" in compiled, compiled
+    assert "kudos_reservations.remaining_amount >" in compiled, compiled
+
+
+def test_the_upfront_hold_condition_matches_a_canonical_request_id_in_postgresql(db_session: Any, make_user: Any) -> None:
+    """PostgreSQL's text form of the request id is the form that ``upfront_hold_id`` writes."""
+    from sqlalchemy import Text, cast, literal
+
+    requester = make_user()
+    request = _make_request(requester)
+
+    request_hold_id = db.session.query(literal("upfront:", type_=Text) + cast(ImageWaitingPrompt.id, Text)).filter(
+        ImageWaitingPrompt.id == request.id,
+    )
+
+    assert request_hold_id.scalar() == upfront_hold_id(request.id)
+
+
+def test_upfront_kudos_prefilter_is_not_applied_without_the_requirement(db_session: Any, make_user: Any, make_user_role: Any) -> None:
+    worker = _make_upfront_worker(make_user, make_user_role)
+    request = _make_upfront_request(make_user(kudos=0))
+    worker.require_upfront_kudos = False
+
+    assert request.id in _paged_request_ids(worker)
+
+
+def test_upfront_kudos_prefilter_uses_the_flag_of_each_check_in(
+    app: Any,
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    make_user_role: Any,
+) -> None:
+    """The flag is sent with each pop. The prefilter applies after a check-in that sets it and not after one that
+    clears it."""
+    worker = _reload_policy_worker(make_user, make_user_role)
+    request = _make_upfront_request(make_user(kudos=0))
+    paged_by_flag: list[tuple[bool, bool]] = []
+
+    for require_upfront_kudos in (True, False, True):
+        _check_in_image_pop(app, worker, require_upfront_kudos=require_upfront_kudos)
+        paged_by_flag.append((require_upfront_kudos, request.id in _paged_request_ids(worker)))
+
+    assert paged_by_flag == [(True, False), (False, True), (True, False)]
+
+
+def test_upfront_kudos_prefilter_matches_a_priority_alias_by_id(db_session: Any, make_user: Any, make_user_role: Any) -> None:
+    """A priority alias keeps the requester's requests in the page when its id matches, even with another username. The
+    eligibility check, which compares whole aliases, still refuses them."""
+    worker = _make_upfront_worker(make_user, make_user_role)
+    requester = make_user(kudos=0)
+    request = _make_upfront_request(requester)
+    worker.prioritized_users = [f"renamed#{requester.id}", "not-an-alias", "missing-id#", f"#{requester.id}x"]
+
+    assert request.id in _paged_request_ids(worker)
+    assert worker._requester_lacks_upfront_kudos(request)
+
+
+def test_upfront_kudos_prefilter_keeps_an_exact_alias_with_several_separators(db_session: Any, make_user: Any, make_user_role: Any) -> None:
+    """A username may itself contain ``#``. The id after the last ``#`` keeps the request in the page, and the eligibility
+    check accepts the whole alias."""
+    worker = _make_upfront_worker(make_user, make_user_role)
+    requester = make_user(username="split#name", kudos=0)
+    request = _make_upfront_request(requester)
+    worker.prioritized_users = [requester.get_unique_alias()]
+
+    assert request.id in _paged_request_ids(worker)
+    assert not worker._requester_lacks_upfront_kudos(request)
+
+
+def test_upfront_kudos_prefilter_is_skipped_when_supporter_ids_cannot_be_listed(
+    db_session: Any,
+    make_user: Any,
+    make_user_role: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the supporter ids cannot be listed, the page does not leave any request out, so a supporter's request still
+    reaches the eligibility check."""
+    from horde.classes.base.user import User
+
+    def _unreadable_supporter_ids() -> set[int]:
+        raise KeyError("entitlement_amount")
+
+    worker = _make_upfront_worker(make_user, make_user_role)
+    request = _make_upfront_request(make_user(kudos=0))
+    monkeypatch.setattr(User, "get_supporter_ids", staticmethod(_unreadable_supporter_ids))
+
+    assert request.id in _paged_request_ids(worker)

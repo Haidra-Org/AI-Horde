@@ -8,7 +8,7 @@ import json
 import random
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -89,6 +89,10 @@ attempt, such as one no worker can build, is otherwise dispatched again after ea
 toward the aborted-job threshold that puts the worker serving it into maintenance."""
 
 
+UPFRONT_HOLD_ID_PREFIX: str = "upfront:"
+"""The prefix of the business id of a request's upfront kudos hold, followed by the request's id."""
+
+
 def upfront_hold_id(waiting_prompt_id: uuid.UUID | str) -> str:
     """Return the business id of a request's upfront kudos hold.
 
@@ -101,7 +105,43 @@ def upfront_hold_id(waiting_prompt_id: uuid.UUID | str) -> str:
     Returns:
         The hold's business id.
     """
-    return f"upfront:{waiting_prompt_id}"
+    return f"{UPFRONT_HOLD_ID_PREFIX}{waiting_prompt_id}"
+
+
+def active_upfront_hold_condition() -> ColumnElement[bool]:
+    """Return the condition that a reservation is not released and still has kudos left.
+
+    A request whose upfront hold meets it counts as covered by the upfront kudos rule of a worker. The scalar check,
+    the pop's batched read and the pop's SQL prefilter all use this condition, so they give the same result for each hold.
+
+    Returns:
+        The condition on ``KudosReservation``.
+    """
+    return and_(KudosReservation.released_at.is_(None), KudosReservation.remaining_amount > 0)
+
+
+def read_active_upfront_hold_ids(waiting_prompt_ids: Collection[uuid.UUID]) -> set[str]:
+    """Return the business ids of the active upfront kudos holds of these requests, read in one statement.
+
+    A pop reads the holds of a whole page of candidates at once, so a page of underfunded requests costs one statement
+    instead of one per request.
+
+    Args:
+        waiting_prompt_ids: The ids of the requests to look up.
+
+    Returns:
+        The business ids, as made by [`upfront_hold_id`][horde.classes.base.waiting_prompt.upfront_hold_id], of the
+        requests whose hold is not released and still has kudos left.
+    """
+    if not waiting_prompt_ids:
+        return set()
+    hold_ids = [upfront_hold_id(waiting_prompt_id) for waiting_prompt_id in waiting_prompt_ids]
+    held_rows = (
+        db.session.query(KudosReservation.business_id)
+        .filter(KudosReservation.business_id.in_(hold_ids), active_upfront_hold_condition())
+        .all()
+    )
+    return {held_row.business_id for held_row in held_rows}
 
 
 def estimate_queue_wait_seconds(
@@ -202,6 +242,12 @@ class RequestEligibilityInputs:
     """The ids of the listed workers; empty when ``has_targeted_workers`` is false."""
     tricked_worker_ids: frozenset[uuid.UUID]
     """The ids of the workers this request has already tricked."""
+    holds_upfront_kudos: bool | None = None
+    """Whether the request's upfront kudos hold is not released and still has kudos left, as read for a pop's page.
+
+    None when it was not read. The upfront kudos rule then looks the hold up itself. A pop reads the holds of a
+    page in one statement, and only for the requests that the rule would otherwise refuse.
+    """
 
 
 class WPAllowedWorkers(db.Model):
@@ -1359,8 +1405,7 @@ class WaitingPrompt(db.Model):
             db.session.query(KudosReservation.id)
             .filter(
                 KudosReservation.business_id == upfront_hold_id(self.id),
-                KudosReservation.released_at.is_(None),
-                KudosReservation.remaining_amount > 0,
+                active_upfront_hold_condition(),
             )
             .first()
             is not None

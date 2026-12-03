@@ -1924,7 +1924,7 @@ class TextJobPop(JobPopTemplate):
 
     @override
     def prepare_queue_scan(self) -> None:
-        self.scan_clauses = text_database.text_wp_scan_clauses(self.worker, self.models)
+        self.scan_clauses = text_database.text_wp_scan_clauses(self.worker, self.models, self.supporter_membership)
 
     @override
     def get_sorted_wp(self, priority_user_ids: Collection[int] | None = None, *, page_size: int | None = None) -> list[TextWaitingPrompt]:

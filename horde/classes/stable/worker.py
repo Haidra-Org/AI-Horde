@@ -544,7 +544,12 @@ class ImageWorker(Worker["ImageWaitingPrompt"]):
         requests_post_processing = len(waiting_prompt.gen_payload.get("post_processing", [])) >= 1
         if not self.allow_post_processing and requests_post_processing:
             return EligibilitySkipReason.POST_PROCESSING
-        if self.require_upfront_kudos and self._requester_lacks_upfront_kudos(waiting_prompt):
+        requester_lacks_upfront_kudos = self.require_upfront_kudos and self._requester_lacks_upfront_kudos(
+            waiting_prompt,
+            hold_is_active=judgement.request_inputs.holds_upfront_kudos,
+            supporter_ids=judgement.worker_inputs.supporter_ids,
+        )
+        if requester_lacks_upfront_kudos:
             return EligibilitySkipReason.KUDOS
         return None
 

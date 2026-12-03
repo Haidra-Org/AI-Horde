@@ -373,6 +373,150 @@ def _chat_eligibility(worker: TextWorker, request: TextWaitingPrompt) -> Eligibi
     return _judge_with_names(worker, request, model_names=[CHAT_MODEL])
 
 
+UPFRONT_HOLD_STATES = ["missing", "active", "released", "spent", "released-spent", "other-request", "unrelated-prefix"]
+"""The upfront hold cases of the text prefilter tests. Only ``active`` is a hold that covers the request."""
+
+
+def _add_upfront_hold_in_state(request: Any, hold_state: str) -> None:
+    """Add a reservation for ``request`` in ``hold_state``. The ``missing`` state does not add one."""
+    if hold_state == "missing":
+        return
+    business_id = upfront_hold_id(request.id)
+    if hold_state == "other-request":
+        business_id = upfront_hold_id(uuid.uuid4())
+    elif hold_state == "unrelated-prefix":
+        business_id = f"event:{request.id}"
+    db.session.add(
+        KudosReservation(
+            business_id=business_id,
+            user_id=request.user_id,
+            original_amount=Decimal(str(UPFRONT_QUOTE_KUDOS)),
+            remaining_amount=Decimal("0.00") if hold_state in ("spent", "released-spent") else Decimal("50.00"),
+            released_at=datetime.utcnow() if hold_state in ("released", "released-spent") else None,
+        ),
+    )
+    db.session.commit()
+
+
+def _make_upfront_text_requester(make_user: Any, user_kind: str, kudos: int) -> Any:
+    if user_kind == "anonymous":
+        return make_user(username="Anonymous", oauth_id="anon", kudos=kudos)
+    if user_kind == "pseudonymous":
+        return make_user(oauth_id=str(uuid.uuid4()), kudos=kudos)
+    return make_user(kudos=kudos)
+
+
+def _make_upfront_text_pair(make_user: Any, family: str, requester: Any) -> tuple[TextWorker, TextWaitingPrompt, str]:
+    """Make a flagged worker and a queued request of ``family`` (``text`` or ``chat``) that the worker can serve.
+
+    Returns:
+        The worker, the request and the model they share.
+    """
+    if family == "chat":
+        worker = _make_chat_worker(make_user())
+        request = _make_chat_request(requester)
+        model_name = CHAT_MODEL
+    else:
+        worker = _make_text_worker(make_user(), UPFRONT_MODEL, speed=10)
+        request = _make_text_request(requester, UPFRONT_MODEL)
+        model_name = UPFRONT_MODEL
+    request.slow_workers = True
+    request.active = True
+    request.kudos = UPFRONT_QUOTE_KUDOS
+    db.session.commit()
+    worker.require_upfront_kudos = True
+    worker.prioritized_users = []
+    return worker, request, model_name
+
+
+def _paged_text_request_ids(worker: TextWorker, model_name: str) -> set[uuid.UUID]:
+    from horde.database.text_functions import get_sorted_text_wp_filtered_to_worker
+
+    return {candidate.id for candidate in get_sorted_text_wp_filtered_to_worker(worker, [model_name])}
+
+
+@pytest.mark.parametrize("family", ["text", "chat"])
+@pytest.mark.parametrize("hold_state", UPFRONT_HOLD_STATES)
+@pytest.mark.parametrize("user_kind", ["anonymous", "pseudonymous", "registered"])
+@pytest.mark.parametrize("kudos", [-100, 0, 1, 85, 86, 113, 114, 124, 125])
+def test_the_text_pop_query_pages_every_request_accepted_by_the_upfront_kudos_rule(
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    family: str,
+    hold_state: str,
+    user_kind: str,
+    kudos: int,
+) -> None:
+    """The text pop query of a worker that requires upfront kudos pages every legacy text and chat request accepted by
+    the upfront kudos rule, including a request whose hold is active. A request that is not covered by any hold is left
+    out when even the lowest possible minimum kudos leaves too little to cover it."""
+    requester = _make_upfront_text_requester(make_user, user_kind, kudos)
+    worker, request, model_name = _make_upfront_text_pair(make_user, family, requester)
+    _add_upfront_hold_in_state(request, hold_state)
+    db.session.expire_all()
+
+    rule_accepts = not worker._requester_lacks_upfront_kudos(request)
+    paged = request.id in _paged_text_request_ids(worker, model_name)
+
+    lowest_minimum = -50 if user_kind == "anonymous" else 14
+    highest_spendable = kudos - lowest_minimum if kudos > 0 else kudos
+    if rule_accepts:
+        assert paged
+    if hold_state == "active":
+        assert rule_accepts
+        assert paged
+    elif highest_spendable < UPFRONT_QUOTE_KUDOS:
+        assert not paged
+
+
+@pytest.mark.parametrize("family", ["text", "chat"])
+@pytest.mark.parametrize("exemption", ["trusted", "patreon-negative", "stripe", "priority"])
+def test_the_text_pop_query_pages_an_exempt_requesters_unfunded_request(
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    make_user_role: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    family: str,
+    exemption: str,
+) -> None:
+    from horde.patreon import patrons
+    from horde.stripe_subs import stripe_subs
+
+    requester = make_user(kudos=0)
+    worker, request, model_name = _make_upfront_text_pair(make_user, family, requester)
+    if exemption == "trusted":
+        make_user_role(requester, UserRoleTypes.TRUSTED, value=True)
+    monkeypatch.setattr(
+        patrons, "patrons", {requester.id: {"name": "negative", "entitlement_amount": -5}} if exemption == "patreon-negative" else {}
+    )
+    monkeypatch.setattr(stripe_subs, "patrons", {requester.id: {"name": "subscriber"}} if exemption == "stripe" else {})
+    worker.prioritized_users = [requester.get_unique_alias()] if exemption == "priority" else []
+    db.session.expire_all()
+
+    assert not worker._requester_lacks_upfront_kudos(request)
+    assert request.id in _paged_text_request_ids(worker, model_name)
+
+
+@pytest.mark.parametrize("family", ["text", "chat"])
+def test_the_text_pop_query_applies_the_upfront_kudos_prefilter_only_with_the_flag(
+    db_session: Any,
+    fake_redis: Any,
+    make_user: Any,
+    family: str,
+) -> None:
+    worker, request, model_name = _make_upfront_text_pair(make_user, family, make_user(kudos=0))
+
+    flagged_page = _paged_text_request_ids(worker, model_name)
+    db.session.commit()
+    worker.require_upfront_kudos = False
+    unflagged_page = _paged_text_request_ids(worker, model_name)
+
+    assert request.id not in flagged_page
+    assert request.id in unflagged_page
+
+
 def test_a_chat_request_is_refused_by_a_worker_that_did_not_declare_chat_jobs(
     db_session: Any,
     fake_redis: Any,
