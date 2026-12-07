@@ -266,6 +266,7 @@ LLM_VALIDATED_BACKENDS = {
     "AI Horde Worker~aphrodite~kai",
     "KoboldCppEmbedWorker",
     "TabbyAPI",
+    "BasaltWorker",
 }
 
 
