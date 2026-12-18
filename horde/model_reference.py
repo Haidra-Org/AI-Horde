@@ -666,24 +666,48 @@ class ModelReference:
             return {}
         return model_record.requirements or {}
 
+    def _listed_text_model_name(self, model_name: str, listed_model_names: frozenset[str]) -> str | None:
+        """Return the name under which the text reference lists ``model_name``, or None when it does not list it.
+
+        A worker may advertise a listed model as ``name::user``, or with a quantization suffix that is not part of
+        the listed name. Both forms resolve to the listed name.
+
+        Args:
+            model_name: The model name as given by a request or a worker.
+            listed_model_names: The names from the text reference state read by the caller. A lookup then uses one
+                state even when a refresh replaces the loader's state midway.
+
+        Performance:
+            Pops, submissions and status reads call this once per model, so it only tests membership on the stored
+            names. Copying or iterating the names would cost time in proportion to the size of the reference.
+        """
+        name_and_user = model_name.split("::")
+        base_model_name = name_and_user[0] if len(name_and_user) == 2 else model_name
+        if base_model_name in listed_model_names:
+            return base_model_name
+        unquantized_model_name: str = self.no_q_regex.sub("", base_model_name)
+        if unquantized_model_name in listed_model_names:
+            return unquantized_model_name
+        return None
+
     def get_text_model_multiplier(self, model_name: str) -> float:
-        # To avoid doing this calculations all the time
-        usermodel = model_name.split("::")
-        if len(usermodel) == 2:
-            model_name = usermodel[0]
-        if not self.text_reference.get(model_name):
-            model_name_no_q = self.no_q_regex.sub("", model_name)
-            if model_name_no_q in self.get_text_model_names():
-                model_name = model_name_no_q
-            else:
-                return 1
-        parameters = self.text_reference[model_name].get("parameters")
-        if not isinstance(parameters, int | float | str):
-            logger.warning(f"Text model {model_name!r} has no numeric parameter count; using multiplier 1.")
+        """Return a text model's parameter count in billions.
+
+        The result is 1 when the text reference does not list the model, or lists it without a numeric parameter
+        count. Use ``is_known_text_model`` to check whether the model is listed.
+
+        Args:
+            model_name: The model name as given by a request or a worker.
+        """
+        text_state = self._text_state
+        listed_model_name = self._listed_text_model_name(model_name, text_state.model_names)
+        if listed_model_name is None:
             return 1
-        multiplier = int(parameters) / 1_000_000_000
-        logger.debug(f"{model_name} param multiplier: {multiplier}")
-        return multiplier
+        parameters = text_state.models[listed_model_name].get("parameters")
+        if not isinstance(parameters, int | float | str):
+            logger.warning(f"Text model {listed_model_name!r} has no numeric parameter count; using multiplier 1.")
+            return 1
+        return int(parameters) / 1_000_000_000
 
     def has_inpainting_models(self, model_names: Collection[str]) -> bool:
         """Return whether any of these models is an inpainting model."""
@@ -706,20 +730,22 @@ class ModelReference:
         return True
 
     def is_known_image_model(self, model_name: str) -> bool:
-        """Return whether the image reference carries a record under this name."""
-        return model_name in self.get_image_model_names()
+        """Return whether the image reference has a record under this name.
+
+        Performance:
+            The model list filter calls this once per listed model, so it tests membership on the stored names
+            and does not copy them.
+        """
+        return model_name in self._image_state.model_names
 
     def is_known_text_model(self, model_name: str) -> bool:
-        # If it's a named model, we check if we can find it without the username
-        usermodel = model_name.split("::")
-        if len(usermodel) == 2:
-            model_name = usermodel[0]
-        if model_name in self.get_text_model_names():
-            return True
-        model_name_no_q = self.no_q_regex.sub("", model_name)
-        if model_name_no_q in self.get_text_model_names():
-            return True
-        return False
+        """Return whether the text reference lists this model.
+
+        Args:
+            model_name: The model name as given by a request or a worker. A ``::user`` suffix and a quantization
+                suffix are ignored.
+        """
+        return self._listed_text_model_name(model_name, self._text_state.model_names) is not None
 
     def has_unknown_models(self, model_names: Collection[str]) -> bool:
         """Return whether any of these models is absent from the image reference."""

@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -302,3 +303,82 @@ def test_text_refresh_skips_invalid_entries_but_keeps_the_rest(monkeypatch: pyte
 
     assert loader.text_model_names == {"valid-text-model"}
     assert loader.nsfw_models == set()
+
+
+LISTED_TEXT_MODEL = "koboldcpp/listed-13b"
+"""A text model listed by the stubbed reference with 13 billion parameters."""
+
+TEXT_MODEL_WITHOUT_PARAMETERS = "koboldcpp/listed-without-parameters"
+"""A text model listed by the stubbed reference without a parameter count."""
+
+LISTED_IMAGE_MODEL = "Listed Image Model"
+"""An image model whose name is in the stubbed reference state."""
+
+
+class _MembershipOnlyNames:
+    """Stand in for the stored names of a reference state. A name can be looked up and the names cannot be iterated.
+
+    Copying the names iterates them, so a lookup that copies them raises ``TypeError`` against this stand-in.
+    """
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self._names = frozenset(names)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._names
+
+
+@pytest.fixture
+def text_loader() -> model_reference_module.ModelReference:
+    """Return a separate loader whose text reference lists two models."""
+    loader = model_reference_module.ModelReference()
+    loader.text_reference = {
+        LISTED_TEXT_MODEL: {"parameters": 13_000_000_000},
+        TEXT_MODEL_WITHOUT_PARAMETERS: {},
+    }
+    return loader
+
+
+@pytest.mark.parametrize(
+    ("model_name", "expected_known", "expected_multiplier"),
+    [
+        pytest.param(LISTED_TEXT_MODEL, True, 13, id="listed-name"),
+        pytest.param(f"{LISTED_TEXT_MODEL}::some-user", True, 13, id="user-suffix"),
+        pytest.param(f"{LISTED_TEXT_MODEL}.i1-Q4_K_M", True, 13, id="quantization-suffix"),
+        pytest.param(f"{LISTED_TEXT_MODEL}.i1-Q4_K_M::some-user", True, 13, id="quantization-and-user-suffix"),
+        pytest.param(TEXT_MODEL_WITHOUT_PARAMETERS, True, 1, id="listed-without-parameters"),
+        pytest.param("koboldcpp/unlisted", False, 1, id="unlisted-name"),
+        pytest.param("koboldcpp/unlisted.i1-Q4_K_M", False, 1, id="unlisted-with-quantization-suffix"),
+    ],
+)
+def test_a_text_model_is_found_under_its_listed_name_and_its_suffixed_forms(
+    text_loader: model_reference_module.ModelReference,
+    model_name: str,
+    expected_known: bool,
+    expected_multiplier: float,
+) -> None:
+    assert text_loader.is_known_text_model(model_name) is expected_known
+    assert text_loader.get_text_model_multiplier(model_name) == expected_multiplier
+
+
+def test_text_model_lookups_do_not_iterate_the_listed_names(text_loader: model_reference_module.ModelReference) -> None:
+    """A lookup costs the same for any reference size, since it only tests membership on the stored names."""
+    text_state = text_loader._text_state
+    text_loader._text_state = replace(text_state, model_names=_MembershipOnlyNames(text_state.model_names))  # type: ignore[arg-type]
+
+    assert text_loader.is_known_text_model(LISTED_TEXT_MODEL)
+    assert text_loader.is_known_text_model(f"{LISTED_TEXT_MODEL}.i1-Q4_K_M")
+    assert not text_loader.is_known_text_model("koboldcpp/unlisted")
+    assert text_loader.get_text_model_multiplier(f"{LISTED_TEXT_MODEL}.i1-Q4_K_M") == 13
+    assert text_loader.get_text_model_multiplier("koboldcpp/unlisted") == 1
+
+
+def test_image_model_lookups_do_not_iterate_the_listed_names() -> None:
+    """A lookup costs the same for any reference size, since it only tests membership on the stored names."""
+    loader = model_reference_module.ModelReference()
+    loader._image_state = replace(loader._image_state, model_names=_MembershipOnlyNames([LISTED_IMAGE_MODEL]))  # type: ignore[arg-type]
+
+    assert loader.is_known_image_model(LISTED_IMAGE_MODEL)
+    assert not loader.is_known_image_model("Unlisted Image Model")
+    assert not loader.has_unknown_models([LISTED_IMAGE_MODEL])
+    assert loader.has_unknown_models([LISTED_IMAGE_MODEL, "Unlisted Image Model"])
