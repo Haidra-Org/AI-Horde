@@ -2,7 +2,8 @@
 title: "Add style authoring and styled requests to a frontend"
 summary: "Build style authoring controls from the published style contract, build request inputs from a style's declarations, preview with a dry run, and handle collections and style errors."
 topics: [generation, requests]
-order: 52
+order: 50
+audience: client-developers
 ---
 
 <!--
@@ -25,6 +26,10 @@ Your frontend should already submit text or image requests and have request type
 - request inputs built from the declarations of the selected style or collection
 - a preview of the resolved request before the user spends kudos
 - recovery from style errors by return code
+
+[How styles work](../explanation/styles.md) explains each declaration in plain terms, which is a starting point
+for the help text beside your controls. [Create and manage a style](create_and_manage_a_style.md)
+and [Use a style](use_a_style.md) describe the same tasks from the user's side.
 
 A frontend that already integrates styles should first apply [the update for existing
 integrations](update_a_style_integration.md). The [style contract
@@ -156,10 +161,11 @@ to fit and charged for.
 
 Send the values as `params` and `template_fields` on the generate request with `style` set to the
 style's id. A param above a ceiling is refused with `StyleParameterAboveCeiling` instead of being
-lowered, so clamp the input to the ceiling before sending. Clients typically serialize every param
+lowered. Show the maximum and let the user correct the value. Clients typically serialize every param
 that has a default. Under `listed` the unlisted ones are ignored without an error, and under
-`all_except` the locked ones are ignored the same way. Send the picked models as `models`. Send an empty `models` list to run on
-the style's models. An image request that leaves out `models` runs on the default model instead.
+`all_except` the locked ones are ignored the same way. When `chosen_by` is `request`,
+send the selected models as `models` or an empty list to keep the style's models. Omitting
+`models` on an image request selects `stable_diffusion`, which can fail a baseline check.
 
 Verification: a dry run of the form's request returns 200, and `resolved.params` holds the form's
 values for the params that the request may set under the policy.

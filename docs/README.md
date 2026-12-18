@@ -6,21 +6,17 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # AI Horde service documentation
 
-How this repository's service is built and how it is run:
+[Find a guide](audiences.md) to generate images or text, build an app, run a worker,
+operate the Horde or contribute to the service.
 
-- [Explanation](explanation/README.md): why a subsystem is built the way it is.
-- [Reference](reference/README.md): contracts, schemas, gate orderings, and code maps.
-- [How-to](how-to/README.md): integration guides and procedures for AI-Horde operators and developers.
-- [Tutorial](tutorial/README.md): a first working result, step by step.
-- [Decisions](decisions/index.md): dated records of each choice, the alternatives, and
-  the consequences.
-- [Topics](topics.md): the same documents grouped by subject.
+- [Tutorials](tutorial/README.md) walk through a first working example.
+- [How-to guides](how-to/README.md) give steps for specific tasks.
+- [Explanations](explanation/README.md) describe how the Horde works.
+- [Reference](reference/README.md) covers API contracts, schemas and implementation details.
+- [Decisions](decisions/index.md) record design choices and alternatives.
+- [Topics](topics.md) group pages by subject.
 
-General Horde concepts (what the Horde is, workers, jobs, kudos) live in
-[`haidra-assets/docs`](haidra-assets/docs/README.md). This tree assumes them.
-
-Some subsystems are listed but not yet written up. Those pages describe the subsystem in
-a paragraph and point at the code that holds the behavior.
+For an introduction to workers, jobs and kudos, see [Horde concepts](haidra-assets/docs/README.md).
 
 <!-- Writing or regenerating these pages: see CONTRIBUTING.md and
      haidra-assets/docs/meta/documentation.md. -->

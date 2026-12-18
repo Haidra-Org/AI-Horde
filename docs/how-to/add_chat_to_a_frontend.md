@@ -2,7 +2,8 @@
 title: "Add chat completions to a web frontend"
 summary: "Call the chat front from a browser, parse streamed replies, run tool calls and display model limits and errors."
 topics: [chat, requests]
-order: 61
+order: 30
+audience: client-developers
 ---
 
 <!--

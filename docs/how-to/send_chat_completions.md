@@ -2,7 +2,8 @@
 title: "Send chat completions through the OpenAI-compatible front"
 summary: "Configure an OpenAI client for the Horde, choose a model, send chat requests and handle tools, images, reasoning, streams and errors."
 topics: [chat, requests]
-order: 60
+order: 20
+audience: client-developers
 ---
 
 <!--

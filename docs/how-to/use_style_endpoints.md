@@ -2,7 +2,8 @@
 title: "Use the style endpoints"
 summary: "Read the published style contract, create text and image styles that declare a policy and placeholders, and send requests under them."
 topics: [generation, requests]
-order: 50
+order: 40
+audience: client-developers
 ---
 
 <!--
@@ -23,6 +24,7 @@ generating. The text style also includes placeholders filled from the request.
 You need an API key for a trusted account or an account with the customizer role, since style creation requires one
 of those permissions. Run the commands against a Horde deployment with reachable `/api/v2` endpoints.
 
+[How styles work](../explanation/styles.md) shows how a style changes a request.
 The rules for these procedures are in the [style contract reference](../reference/style_contract.md).
 A frontend that builds authoring controls and request forms from the contract should follow [adding
 styles to a frontend](add_styles_to_a_frontend.md). A client that integrated styles before the contract
@@ -74,7 +76,7 @@ curl -s -X POST "$HORDE/styles/text" \
     "prompt": "{{[INPUT]}}Write in a {tone} tone about {subject}.\n{p}{{[OUTPUT]}}",
     "params": {"temperature": 0.7, "max_length": 200, "max_context_length": 4096},
     "models": ["<model-name>"],
-    "public": true,
+    "public": false,
     "nsfw": false,
     "parameter_policy": {
       "override": "listed",
@@ -105,8 +107,9 @@ with an `OK` message. Deleting a style is final. A deleted style cannot be resto
 
 ## Create an image style with a policy
 
-An image template's braces are all literal apart from `{p}`, `{np}` and its declared placeholders, so a
-wildcard or workflow string in braces passes through untouched.
+Include both `{p}` and `{np}` in an image template, even if the request has an empty negative
+prompt. A missing marker causes `StylePromptMissingVars`. The Horde preserves other braces
+unless they enclose a declared placeholder.
 
 ```bash
 curl -s -X POST "$HORDE/styles/image" \
@@ -119,7 +122,7 @@ curl -s -X POST "$HORDE/styles/image" \
     "prompt": "{p}, oil on canvas, {dramatic|soft} light ### {np}, blurry",
     "params": {"sampler_name": "k_euler_a", "steps": 30, "cfg_scale": 7.5, "width": 512, "height": 512},
     "models": ["<model-name>"],
-    "public": true,
+    "public": false,
     "nsfw": false,
     "parameter_policy": {
       "override": "listed",
@@ -179,6 +182,54 @@ and use image params such as `{"width": 768, "height": 512, "n": 2}`. Its `resol
 `negative_prompt`, the half of the prompt after `###`.
 
 A dry run does not create a generation request or charge kudos. It does increment the style's use count.
+
+## Test image settings and model choice
+
+Use the image style ID from [Create an image style with a policy](#create-an-image-style-with-a-policy).
+The style allows changes to width and height, caps each at 1024 and fixes the step count at 30.
+
+```bash
+curl -sS "$HORDE/generate/async" \
+  -H "apikey: $APIKEY" \
+  -H "Client-Agent: <your-client>:<version>:<contact>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "style": "<style-id>",
+    "prompt": "a lighthouse",
+    "dry_run": true,
+    "models": [],
+    "params": {"width": 768, "steps": 35}
+  }' | jq '{resolved, rc, message}'
+```
+
+Check `resolved.params`. Width should be 768 and steps should be 30. Retry with width 1088.
+Expect `StyleParameterAboveCeiling`. Restore width 768 before testing model choice.
+
+To try a different model, create a **separate** image style with a new name and one Stable Diffusion XL
+model. Use the same creation command with this replacement for the entire `parameter_policy` value.
+
+```json
+{
+  "override": "listed",
+  "overridable": ["steps"],
+  "ceilings": {"steps": 40},
+  "models": {"chosen_by": "request", "baseline": "stable_diffusion_xl"}
+}
+```
+
+Use the new ID in the dry run. Check that `resolved.params.steps` is 35 and the width stays at
+512. Try each of the following values and inspect `resolved.models` or the error code in `rc`.
+
+| Image request | Expected result |
+| --- | --- |
+| `"models": []` | The style's stored model |
+| One other model in the same family | The requested model |
+| A model outside the family | `StyleModelNotAllowed` |
+| Omit `models` | The parser supplies `stable_diffusion`, which fails this XL restriction |
+
+Use an empty list when the app offers a choice and the user wants the style's model. With the default
+`chosen_by: style`, the style supplies the models regardless of the request. See the
+[model policy](../reference/style_contract.md#models) for advisory baselines and text requests.
 
 ## Size a text request against its prompt
 

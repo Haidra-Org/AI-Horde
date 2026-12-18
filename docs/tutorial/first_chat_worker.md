@@ -2,7 +2,8 @@
 title: "Serve your first chat job with koboldcpp"
 summary: "Start koboldcpp as a Horde chat worker, verify registration and complete a chat request, then try a best-effort tool request."
 topics: [chat, workers]
-order: 20
+order: 10
+audience: worker-developers
 ---
 
 <!--

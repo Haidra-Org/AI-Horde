@@ -23,7 +23,7 @@ placeholders.
 Text requests can use `context_fit` to size context for the rendered prompt. A dry run returns the
 resolved request for either generation type.
 
-The contract includes write limits, shared-key visibility and partial `PATCH` behaviour. See [Use the style
+[How styles work](../explanation/styles.md) illustrates the effect of each part. The contract includes write limits, shared-key visibility and partial `PATCH` behaviour. See [Use the style
 endpoints](../how-to/use_style_endpoints.md) for examples and [Add styles to a
 frontend](../how-to/add_styles_to_a_frontend.md) for client integration.
 
@@ -78,11 +78,12 @@ same as the base horde tax. The owner keeps the amount that was collected.
 
 ### Shared keys
 
-A style may include a shared key. When the key is valid, applying the style adopts it as the
-request's key, so the style's owner pays. A collection adopts the shared key of the drawn style. The
-per-job limits on that key are then not enforced against the request, since its owner chose to
-attach the key to the style. Who can read a style's shared key is covered under [Shared key
-visibility](#shared-key-visibility).
+A style can fund a request through a shared key. A collection uses the selected style's key.
+If the key expires, runs out of kudos or refuses the request under its
+[access rules](shared_keys_and_account_links.md#owner-limits), the Horde tries the caller's
+credentials instead. A style's key bypasses per-job size and concurrency limits. Its model
+allowlist applies when the request supplies the models. See [shared key visibility](#shared-key-visibility)
+for who can read the key.
 
 ## Prompt template rules
 

@@ -2,7 +2,8 @@
 title: "Update an existing style integration"
 summary: "The changes in AI Horde 5.1.13 that a client already using styles can observe, what to change for each, and how to check it."
 topics: [generation, requests]
-order: 55
+order: 60
+audience: client-developers
 ---
 
 <!--

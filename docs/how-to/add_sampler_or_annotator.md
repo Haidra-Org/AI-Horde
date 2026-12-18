@@ -2,7 +2,8 @@
 title: "Add a sampler, scheduler, solver control, or annotator"
 summary: "Extend the image sampler and control-map vocabularies across hordelib, horde_sdk, AI-Horde, and the reGen bridge, in the order that keeps them compatible."
 topics: [generation]
-order: 30
+order: 10
+audience: contributors
 ---
 
 <!--

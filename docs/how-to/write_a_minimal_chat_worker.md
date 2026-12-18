@@ -2,7 +2,8 @@
 title: "Write a minimal chat worker"
 summary: "Run the example Python chat worker with an OpenAI-compatible backend, verify the token counter and check the worker declaration."
 topics: [chat, workers]
-order: 61
+order: 10
+audience: worker-developers
 ---
 
 <!--

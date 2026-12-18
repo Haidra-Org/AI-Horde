@@ -2,7 +2,8 @@
 title: "Run the OpenAI-compatible chat front"
 summary: "Configure and run horde.oai, verify its model list and completions, and diagnose availability errors and lost submissions."
 topics: [operations, requests]
-order: 60
+order: 10
+audience: operators
 ---
 
 <!--

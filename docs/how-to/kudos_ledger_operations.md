@@ -2,7 +2,8 @@
 title: "Kudos ledger operations"
 summary: "Operator procedures for the kudos ledger: mode cutover, health checks, rollback, recovery, partition conversion, and event retention."
 topics: [kudos, accounting, operations]
-order: 10
+order: 20
+audience: operators
 ---
 
 <!--

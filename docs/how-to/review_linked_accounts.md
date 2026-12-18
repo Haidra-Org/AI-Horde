@@ -2,7 +2,8 @@
 title: "Review linked accounts and registration signals"
 summary: "Turn on reCAPTCHA for the register page, tune its scores from the metrics, and read the linked-transfer, generation and registration events."
 topics: [moderation, operations]
-order: 20
+order: 30
+audience: operators
 ---
 
 <!--

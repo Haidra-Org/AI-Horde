@@ -2,7 +2,8 @@
 title: "Add extended image controls to a frontend"
 summary: "Integrate sampler discovery, schedules, solver controls, expanded ControlNet types, and control-map annotations into an existing image frontend."
 topics: [generation]
-order: 20
+order: 70
+audience: client-developers
 ---
 
 <!--

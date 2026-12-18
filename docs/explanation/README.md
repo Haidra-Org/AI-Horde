@@ -20,4 +20,5 @@ For the alternatives considered in an individual design choice, see [Decisions](
 | [Request feasibility and queue pressure](request_feasibility_and_queue_pressure.md) | Interpret request progress, worker compatibility, capacity counts, queue estimates and stall warnings. |
 | [Chat requests on the Horde](chat_requests.md) | How chat requests use the text queue, worker capability declarations and a separate OpenAI-compatible front, with the design tradeoffs and client guarantees. |
 | [Shared keys and linked accounts](shared_keys_and_linked_accounts.md) | How shared key grants work and how network links affect moderation and registration. |
+| [How styles work](styles.md) | Follow an ink sketch from a short prompt to a worker request. See which settings can change, how the Horde picks a model and who pays. |
 <!-- END GENERATED: documents -->

@@ -123,8 +123,9 @@ When the values differ, a deployment replaces every instance together instead of
 The `docs/` tree follows the [Haidra documentation standard](docs/haidra-assets/docs/meta/documentation.md), which
 covers how a document is filed, what its front matter declares, and how each class of document is written.
 
-Every index in the tree is generated from the documents' front matter, so after adding or changing a document,
-regenerate:
+Set `audience` on each tutorial and how-to. Choose an identifier from the comments in
+[the guide index](docs/audiences.md). Use `order` to sort pages within a group.
+After adding or changing a document, regenerate the indexes.
 
 ```bash
 python docs/haidra-assets/tools/gen_doc_index.py docs

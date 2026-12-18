@@ -3,6 +3,7 @@ title: "Your first chat completion through the Horde"
 summary: "Use the OpenAI Python SDK to pick a served model and send a completion, with optional streaming, tool and JSON exercises."
 topics: [chat, requests]
 order: 10
+audience: client-developers
 ---
 
 <!--

@@ -2,7 +2,8 @@
 title: "Add an image baseline"
 summary: "Publish the baseline record on the model reference, and add a bridge row only when a release adds the engine support."
 topics: [generation, kudos, workers]
-order: 40
+order: 20
+audience: contributors
 ---
 
 <!--

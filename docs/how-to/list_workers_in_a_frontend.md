@@ -2,7 +2,8 @@
 title: "List workers in a front end"
 summary: "Browse every registered worker one page at a time, load later pages, search and filter them, list an owner's workers, and handle the refusals by return code."
 topics: [workers]
-order: 60
+order: 80
+audience: client-developers
 ---
 
 <!--

@@ -56,7 +56,7 @@ jobs:
           fi
 
       - name: Cited code paths exist
-        run: python3 docs/haidra-assets/tools/check_code_refs.py docs/README.md docs/topics.md docs/explanation docs/reference docs/how-to docs/decisions
+        run: python3 docs/haidra-assets/tools/check_code_refs.py docs/README.md docs/topics.md docs/audiences.md docs/tutorial docs/explanation docs/reference docs/how-to docs/decisions
 
       # zensical's strict link check is nondeterministic: identical input can yield
       # phantom "page does not exist" warnings (observed with 0.0.51: clean builds of the
@@ -79,7 +79,7 @@ jobs:
       # consumed as metadata, and the build itself reports no error when that happens.
       - name: Front matter is consumed rather than rendered
         run: |
-          if grep -rnE --include='*.html' -e '<p>(title|summary|status|topics|order):' site; then
+          if grep -rnE --include='*.html' -e '<p>(title|summary|status|topics|order|audience):' site; then
             echo "::error::Front matter rendered as page content. It is not valid YAML."
             exit 1
           fi

@@ -2,7 +2,8 @@
 title: "Send text generation requests through the native API"
 summary: "Submit a prompt to the native text API, choose models and parameters, poll the status, read or cancel the generations and handle errors."
 topics: [generation, requests]
-order: 60
+order: 10
+audience: client-developers
 ---
 
 <!--

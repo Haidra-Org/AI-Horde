@@ -2,7 +2,8 @@
 title: "Serve chat jobs from a text worker"
 summary: "Add chat support to a text worker, declare capabilities, check prompt fit and submit replies or faults, with koboldcpp as an example."
 topics: [chat, workers]
-order: 62
+order: 20
+audience: worker-developers
 ---
 
 <!--
