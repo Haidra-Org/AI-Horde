@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from functools import cached_property
 from typing import Any
 
 import logfire
@@ -195,6 +196,18 @@ class EligibleTextWorkerProfile:
     """The most tokens the worker generates for a chat request; None when it declared no chat limit."""
     chat_max_context_length: int | None
     """The largest context the worker takes for a chat request; None when it declared no chat limit."""
+
+    @cached_property
+    def serves_only_commodity_models(self) -> bool:
+        """Whether every one of the worker's models is a commodity model, so that the worker may take a request
+        without a model (ADR 0046).
+
+        Performance:
+            The model reference is read on the first access and the result is kept on the profile. A queue scan
+            reads this once per queued request without a model, so the reference lookups do not grow with the
+            queue. A profile is built for one request, so the kept result is as current as the profile's fields.
+        """
+        return pricing.serves_only_commodity_models(self.model_names)
 
     @classmethod
     def from_worker(cls, worker: TextWorker, model_names: Sequence[str]) -> "EligibleTextWorkerProfile":
@@ -2816,7 +2829,7 @@ class QueuedRequest:
         if self.model_names and self.model_names.isdisjoint(worker_profile.model_names):
             return False
         # A request without a model accepts only workers whose models are all commodity models (ADR 0046).
-        if not self.model_names and not pricing.serves_only_commodity_models(worker_profile.model_names):
+        if not self.model_names and not worker_profile.serves_only_commodity_models:
             return False
         if not self.is_chat:
             return (

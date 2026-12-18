@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -1792,3 +1793,85 @@ def test_a_queued_request_without_a_model_does_not_compete_for_a_worker_above_th
 ) -> None:
     assert _queued_request([]).can_be_taken_by(_text_worker_profile([SMALL_MODEL]))
     assert not _queued_request([]).can_be_taken_by(_text_worker_profile([LARGE_MODEL]))
+
+
+@pytest.fixture
+def commodity_reference_lookups(commodity_reference: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Return the model names looked up in the stubbed text model reference, in lookup order."""
+    from horde.model_reference import model_reference
+
+    looked_up_model_names: list[str] = []
+    stubbed_is_known_text_model = model_reference.is_known_text_model
+
+    def record_lookup(model_name: str) -> bool:
+        looked_up_model_names.append(model_name)
+        return stubbed_is_known_text_model(model_name)
+
+    monkeypatch.setattr(model_reference, "is_known_text_model", record_lookup)
+    return looked_up_model_names
+
+
+def _commodity_scan_worker_profiles() -> list[functions.EligibleTextWorkerProfile]:
+    """Return three eligible workers of which only the last can take a 200-token request without a model.
+
+    The first serves a model above the commodity ceiling and the second generates at most 100 tokens, so a queue
+    scan checks a request without a model against all three.
+    """
+    return [
+        _text_worker_profile([LARGE_MODEL]),
+        _text_worker_profile([SMALL_MODEL, UNLISTED_MODEL], max_length=100),
+        _text_worker_profile([SMALL_MODEL]),
+    ]
+
+
+COMMODITY_SCAN_MODEL_LOOKUPS = sorted([LARGE_MODEL, SMALL_MODEL, UNLISTED_MODEL, SMALL_MODEL])
+"""The lookups made when each worker of ``_commodity_scan_worker_profiles`` is checked once, which is one lookup per
+model of each worker."""
+
+
+def _hold_modelless_text_queue(monkeypatch: pytest.MonkeyPatch, queued_count: int) -> list[str]:
+    """Mutate the in-process copy of the text queue to hold ``queued_count`` 200-token requests without a model.
+
+    The copy is marked as just refreshed, so reads use it and do not load the stored queue.
+
+    Returns:
+        The ids of the queued requests, highest priority first.
+    """
+    request_ids = [str(uuid.uuid4()) for _ in range(queued_count)]
+    queue = functions.CachedWPQueue(
+        requests=tuple(_queued_request([]) for _ in request_ids),
+        index_by_id={request_id: index for index, request_id in enumerate(request_ids)},
+    )
+    monkeypatch.setitem(functions._wp_queue_cache, "text", queue)
+    monkeypatch.setitem(functions._wp_queue_positions_time, "text", time.time() + 3600)
+    return request_ids
+
+
+@pytest.mark.parametrize("queued_count", [1, 200])
+def test_a_new_request_reads_the_model_reference_once_per_eligible_worker_for_any_queue_length(
+    commodity_reference_lookups: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    queued_count: int,
+) -> None:
+    """The commodity check depends only on the worker, so queued requests without a model do not repeat its lookups."""
+    _hold_modelless_text_queue(monkeypatch, queued_count)
+
+    competing_work = functions.measure_competing_queued_work("text", _commodity_scan_worker_profiles())
+
+    assert competing_work == functions.CompetingQueuedWork(queued_things=queued_count * 200, queued_jobs=queued_count)
+    assert sorted(commodity_reference_lookups) == COMMODITY_SCAN_MODEL_LOOKUPS
+
+
+def test_a_status_read_reads_the_model_reference_once_per_eligible_worker_for_any_queue_length(
+    commodity_reference_lookups: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The requests ahead of the request being read do not repeat the commodity lookups of its eligible workers."""
+    queued_count = 200
+    request_ids = _hold_modelless_text_queue(monkeypatch, queued_count)
+    last_queued_request = SimpleNamespace(id=request_ids[-1], wp_type="text", needs_gen=lambda: True)
+
+    queue_stats = functions.get_wp_queue_stats(last_queued_request, eligible_worker_profiles=_commodity_scan_worker_profiles())
+
+    assert queue_stats == (queued_count - 1, queued_count * 200, queued_count)
+    assert sorted(commodity_reference_lookups) == COMMODITY_SCAN_MODEL_LOOKUPS
