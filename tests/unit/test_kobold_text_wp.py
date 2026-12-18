@@ -31,6 +31,7 @@ from horde import vars as hv
 from horde.apis.v2 import kobold as text_api_module
 from horde.apis.v2.kobold import TextAsyncGenerate
 from horde.chat_contract import ChatImpossibleReason
+from horde.classes.base.user import User
 from horde.classes.base.waiting_prompt import estimate_queue_wait_seconds
 from horde.classes.kobold import processing_generation as text_processing_generation
 from horde.classes.kobold.processing_generation import TextProcessingGeneration
@@ -764,7 +765,7 @@ class TestFreeAllowanceRecords:
         with pytest.raises(e.KudosUpfront):
             _queue_allowance_request(
                 monkeypatch,
-                make_user(oauth_id="anon"),
+                make_user(oauth_id=User.ANONYMOUS_OAUTH_ID),
                 max_length=2048,
                 estimated_wait_seconds=FLOOR_WAIT_SECONDS,
                 reservation_granted=False,
@@ -900,7 +901,7 @@ class TestFreeInputAllowance:
         with pytest.raises(e.KudosUpfront) as refusal:
             _queue_allowance_request(
                 monkeypatch,
-                make_user(oauth_id="anon"),
+                make_user(oauth_id=User.ANONYMOUS_OAUTH_ID),
                 max_length=80,
                 estimated_wait_seconds=0.0,
                 reservation_granted=False,
@@ -1040,7 +1041,7 @@ class TestFreeInputAllowance:
         longest wait."""
         _queue_allowance_request(
             monkeypatch,
-            make_user(oauth_id="anon"),
+            make_user(oauth_id=User.ANONYMOUS_OAUTH_ID),
             max_length=512,
             estimated_wait_seconds=FLOOR_WAIT_SECONDS,
             reservation_granted=False,
@@ -1080,7 +1081,7 @@ class TestNoEligibleWorkerRefusal:
         with pytest.raises(e.NoEligibleWorker) as refusal:
             _queue_allowance_request(
                 monkeypatch,
-                make_user(oauth_id="anon"),
+                make_user(oauth_id=User.ANONYMOUS_OAUTH_ID),
                 max_length=2048,
                 estimated_wait_seconds=None,
                 reservation_granted=False,
@@ -1115,7 +1116,7 @@ class TestNoEligibleWorkerRefusal:
         with pytest.raises(e.NoEligibleWorker) as refusal:
             _queue_allowance_request(
                 monkeypatch,
-                make_user(oauth_id="anon"),
+                make_user(oauth_id=User.ANONYMOUS_OAUTH_ID),
                 max_length=2048,
                 estimated_wait_seconds=None,
                 reservation_granted=False,
@@ -1172,7 +1173,7 @@ class TestNoEligibleWorkerRefusal:
         with pytest.raises(e.KudosUpfront) as refusal:
             _queue_allowance_request(
                 monkeypatch,
-                make_user(oauth_id="anon"),
+                make_user(oauth_id=User.ANONYMOUS_OAUTH_ID),
                 max_length=2048,
                 estimated_wait_seconds=FLOOR_WAIT_SECONDS,
                 reservation_granted=False,

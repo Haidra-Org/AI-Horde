@@ -172,7 +172,7 @@ class TestBalanceFloor:
 
     def test_anonymous_floor_is_negative_fifty(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
         """The anonymous user's balance floor is -50 kudos."""
-        anon = make_user(username="Anonymous", oauth_id="anon", kudos=10)
+        anon = make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=10)
         assert anon.get_min_kudos() == -50
         anon.modify_kudos(-100, "accumulated")
         settle_kudos()
@@ -196,7 +196,7 @@ class TestBalanceFloor:
 
     def test_debit_at_floor_stays_at_floor(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
         """A further debit applied at the floor leaves the balance at the floor."""
-        anon = make_user(username="Anonymous", oauth_id="anon", kudos=10)
+        anon = make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=10)
         anon.modify_kudos(-100, "accumulated")
         settle_kudos()
         assert anon.kudos == -50

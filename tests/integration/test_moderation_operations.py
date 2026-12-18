@@ -139,7 +139,7 @@ def test_promotion_queues_match_check_for_trust(
             db.session.add(UserSuspicions(user_id=blocked.id, suspicion_id=int(Suspicions.UNREASONABLY_FAST)))
         for _ in range(User.SUSPICION_THRESHOLD - 1):
             db.session.add(UserSuspicions(user_id=near_suspicious.id, suspicion_id=int(Suspicions.UNREASONABLY_FAST)))
-        anon = db.session.query(User).filter_by(oauth_id="anon").one()
+        anon = db.session.query(User).filter_by(oauth_id=User.ANONYMOUS_OAUTH_ID).one()
         anon_id = anon.id
         anon_state = (anon.created, anon.evaluating_kudos)
         anon.created = old

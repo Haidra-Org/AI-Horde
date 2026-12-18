@@ -11,6 +11,7 @@ against an N+1 regression sneaking onto the auth path.
 
 from __future__ import annotations
 
+from horde.classes.base.user import User
 from horde.database import functions as f
 from horde.utils import hash_api_key
 
@@ -75,7 +76,7 @@ class TestFindUserByOauthId:
 
     def test_anon_blocked_when_disallowed(self, db_session, monkeypatch):
         monkeypatch.setattr(f, "ALLOW_ANONYMOUS", False)
-        assert f.find_user_by_oauth_id("anon") is None
+        assert f.find_user_by_oauth_id(User.ANONYMOUS_OAUTH_ID) is None
 
 
 class TestWorkerLookups:

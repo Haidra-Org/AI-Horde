@@ -137,7 +137,7 @@ class TestUptimeOwnerRouting:
 
     def test_anonymous_owner_credited_on_balance(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
         """An anonymous owner's uptime credit lands on the spendable balance."""
-        anon = make_user(username="Anonymous", oauth_id="anon", kudos=1000)
+        anon = make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=1000)
         anon.record_uptime(100)
         settle_kudos()
         assert anon.kudos == 1100

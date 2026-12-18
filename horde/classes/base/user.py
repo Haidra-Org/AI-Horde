@@ -826,6 +826,9 @@ class User(db.Model):
     # is followed by the account's own id. Every reader that must skip wiped accounts uses ``is_wiped``.
     WIPED_OAUTH_ID_PREFIX = "<wiped>"
 
+    ANONYMOUS_OAUTH_ID: str = "anon"
+    """The OAuth id of the anonymous account (user id 0)."""
+
     @hybrid_property
     def is_wiped(self) -> bool:
         return self.oauth_id.startswith(self.WIPED_OAUTH_ID_PREFIX)
@@ -1228,7 +1231,7 @@ class User(db.Model):
         return and_(
             cls.evaluating_kudos > integer_threshold,
             ~cls.trusted,
-            cls.oauth_id != "anon",
+            cls.oauth_id != cls.ANONYMOUS_OAUTH_ID,
             cls.created <= datetime.utcnow() - cls.PROMOTION_MIN_ACCOUNT_AGE,
             suspicion_criterion,
         )
@@ -1375,7 +1378,7 @@ class User(db.Model):
     #     return db.session.query(UserStats).filter_by(user_id=self.id).filter_by(action=action).first()
 
     def is_anon(self) -> bool:
-        if self.oauth_id == "anon":
+        if self.oauth_id == self.ANONYMOUS_OAUTH_ID:
             return True
         return False
 

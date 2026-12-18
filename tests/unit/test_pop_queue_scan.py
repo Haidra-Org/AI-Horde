@@ -1031,7 +1031,7 @@ def test_an_upfront_kudos_pop_filters_an_unfunded_anonymous_backlog_in_sql(
     or read any hold."""
     owner = make_user()
     pop, worker, model_name = _make_upfront_pop(gentype, owner)
-    anonymous = make_user(username="Anonymous", oauth_id="anon", kudos=0)
+    anonymous = make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=0)
     _queue_requests(_upfront_request_factory(gentype, anonymous), 40)
     assignment = _prepare_upfront_pop(pop, owner=owner, worker=worker, model_name=model_name, monkeypatch=monkeypatch)
 

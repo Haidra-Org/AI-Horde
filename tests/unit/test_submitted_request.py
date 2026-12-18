@@ -236,7 +236,7 @@ class TestSubmittingKeyCheck:
             assert_submitting_key("not-a-real-key", wp)
 
     def test_the_anonymous_key_is_refused_even_for_anonymous_requests(self, fake_redis, make_user) -> None:
-        anon, _ = self._user_with_key(make_user, oauth_id="anon")
+        anon, _ = self._user_with_key(make_user, oauth_id=User.ANONYMOUS_OAUTH_ID)
         anon.api_key = hash_api_key("0000000000")
         db.session.flush()
         wp = _make_image_wp(anon)

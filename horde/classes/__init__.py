@@ -100,12 +100,12 @@ def init_db(app):
         if args.convert_flag == "SQL":
             raise NotImplementedError("SQL conversion not implemented")
 
-        anon = db.session.query(User).filter_by(oauth_id="anon").first()
+        anon = db.session.query(User).filter_by(oauth_id=User.ANONYMOUS_OAUTH_ID).first()
         if not anon:
             anon = User(
                 id=0,
                 username="Anonymous",
-                oauth_id="anon",
+                oauth_id=User.ANONYMOUS_OAUTH_ID,
                 api_key=hash_api_key("0000000000"),
                 public_workers=True,
                 concurrency=500,

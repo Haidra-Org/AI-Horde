@@ -71,12 +71,12 @@ def _seed_core_rows() -> None:
     from horde.flask import db
     from horde.utils import hash_api_key
 
-    anon = db.session.query(User).filter_by(oauth_id="anon").first()
+    anon = db.session.query(User).filter_by(oauth_id=User.ANONYMOUS_OAUTH_ID).first()
     if not anon:
         anon = User(
             id=0,
             username="Anonymous",
-            oauth_id="anon",
+            oauth_id=User.ANONYMOUS_OAUTH_ID,
             api_key=hash_api_key("0000000000"),
             public_workers=True,
             concurrency=500,

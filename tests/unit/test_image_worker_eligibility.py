@@ -18,7 +18,7 @@ from horde_model_reference.meta_consts import KNOWN_IMAGE_GENERATION_BASELINE
 
 from horde.apis.v2.stable import ImageJobPop, parsers
 from horde.classes.base.kudos import KudosReservation
-from horde.classes.base.user import UserRoleTypes
+from horde.classes.base.user import User, UserRoleTypes
 from horde.classes.base.waiting_prompt import WPModels, upfront_hold_id
 from horde.classes.base.worker import EligibilityVerdict, WorkerModel
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
@@ -765,7 +765,7 @@ def _make_upfront_requester(make_user: Any, user_kind: str, kudos: int) -> Any:
     form, so it is pseudonymous in Python as well.
     """
     if user_kind == "anonymous":
-        return make_user(username="Anonymous", oauth_id="anon", kudos=kudos)
+        return make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=kudos)
     if user_kind == "pseudonymous":
         return make_user(oauth_id=str(uuid.uuid4()), kudos=kudos)
     if user_kind == "pseudonymous-noncanonical":

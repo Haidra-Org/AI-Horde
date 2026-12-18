@@ -185,7 +185,7 @@ class TestUntrustedEscrowSplit:
 
     def test_anonymous_owner_is_not_escrowed(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
         """An anonymous owner receives the whole contribution credit on the balance."""
-        anon = make_user(username="Anonymous", oauth_id="anon", kudos=1000)
+        anon = make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=1000)
         worker = _make_worker(db_session, anon)
 
         worker.record_contribution(raw_things=1000, kudos=100, things_per_sec=1)

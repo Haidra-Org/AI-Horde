@@ -21,7 +21,7 @@ from horde.apis.v2.base import GenerateTemplate
 from horde.apis.v2.kobold import TextAsyncGenerate, TextJobPop, parsers, read_text_request_status
 from horde.chat_contract import ChatImpossibleReason
 from horde.classes.base.kudos import KudosReservation
-from horde.classes.base.user import UserRoleTypes
+from horde.classes.base.user import User, UserRoleTypes
 from horde.classes.base.waiting_prompt import upfront_hold_id
 from horde.classes.base.worker import EligibilityVerdict, WorkerBlackList, WorkerModel
 from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
@@ -400,7 +400,7 @@ def _add_upfront_hold_in_state(request: Any, hold_state: str) -> None:
 
 def _make_upfront_text_requester(make_user: Any, user_kind: str, kudos: int) -> Any:
     if user_kind == "anonymous":
-        return make_user(username="Anonymous", oauth_id="anon", kudos=kudos)
+        return make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=kudos)
     if user_kind == "pseudonymous":
         return make_user(oauth_id=str(uuid.uuid4()), kudos=kudos)
     return make_user(kudos=kudos)

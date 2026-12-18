@@ -619,7 +619,7 @@ class TestFloorClampReproduction:
         assert user.kudos == 14
 
     def test_anonymous_user_clamps_to_negative_50(self, db_session, make_user):
-        anon = make_user(username="Anonymous", oauth_id="anon", kudos=-40)
+        anon = make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=-40)
         emit_kudos_ledger_entry(KudosEntryType.GENERATION, -100, user_id=anon.id)
         db_session.commit()
 

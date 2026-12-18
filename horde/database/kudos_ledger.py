@@ -630,7 +630,7 @@ def _promote_eligible_users(now: datetime) -> list[str]:
             ~trusted_role_exists,
             User.evaluating_kudos > threshold,
             User.created <= now - timedelta(days=7),
-            User.oauth_id != "anon",
+            User.oauth_id != User.ANONYMOUS_OAUTH_ID,
             suspicion_count < User.SUSPICION_THRESHOLD,
         )
         .order_by(User.id.asc())

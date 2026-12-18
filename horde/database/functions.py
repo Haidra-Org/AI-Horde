@@ -271,11 +271,11 @@ class RequestWorkerAvailability:
 
 
 def get_anon():
-    # The anonymous account is identified by oauth_id "anon" (id 0). Looking it
+    # The anonymous account is identified by User.ANONYMOUS_OAUTH_ID (id 0). Looking it
     # up by api_key("anon") never matched - anon is seeded with the api_key
     # hash of "0000000000" - so this silently returned None, disabling guards
     # such as the kudos-transfer-to-anon block. Query the canonical identifier.
-    return db.session.query(User).filter_by(oauth_id="anon").first()
+    return db.session.query(User).filter_by(oauth_id=User.ANONYMOUS_OAUTH_ID).first()
 
 
 # TODO: Switch this to take this node out of operation instead?
@@ -949,7 +949,7 @@ def _coerce_user_id(value):
 
 
 def find_user_by_oauth_id(oauth_id):
-    if oauth_id == "anon" and not ALLOW_ANONYMOUS:
+    if oauth_id == User.ANONYMOUS_OAUTH_ID and not ALLOW_ANONYMOUS:
         return None
     return db.session.query(User).filter_by(oauth_id=oauth_id).first()
 
@@ -2006,7 +2006,10 @@ def upfront_kudos_candidate_condition(
         The condition, correlated to ``waiting_prompt_class``.
     """
     exempt_user_ids = set(supporter_ids) | _priority_user_ids_from_aliases(worker.prioritized_users or [])
-    minimum_kudos = case((User.oauth_id == "anon", UPFRONT_KUDOS_ANONYMOUS_MINIMUM), else_=UPFRONT_KUDOS_LOWEST_OTHER_MINIMUM)
+    minimum_kudos = case(
+        (User.oauth_id == User.ANONYMOUS_OAUTH_ID, UPFRONT_KUDOS_ANONYMOUS_MINIMUM),
+        else_=UPFRONT_KUDOS_LOWEST_OTHER_MINIMUM,
+    )
     highest_spendable_kudos = case((User.kudos > 0, User.kudos - minimum_kudos), else_=User.kudos)
     # The hold subquery is nested in the user subquery. Explicit correlation makes both refer to the scanned request,
     # so neither adds its own FROM of the request table, which would let one held request keep every other request.
