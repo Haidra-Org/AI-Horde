@@ -170,29 +170,29 @@ class TestAccumulatorComposition:
 class TestBalanceFloor:
     """A debit below a user-class floor clamps the balance to that floor."""
 
-    def test_anonymous_floor_is_negative_fifty(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
-        """The anonymous user's balance floor is -50 kudos."""
+    def test_anonymous_floor(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
+        """The anonymous user's balance floor is `User.ANONYMOUS_MIN_KUDOS`."""
         anon = make_user(username="Anonymous", oauth_id=User.ANONYMOUS_OAUTH_ID, kudos=10)
-        assert anon.get_min_kudos() == -50
+        assert anon.get_min_kudos() == User.ANONYMOUS_MIN_KUDOS
         anon.modify_kudos(-100, "accumulated")
         settle_kudos()
-        assert anon.kudos == -50
+        assert anon.kudos == User.ANONYMOUS_MIN_KUDOS
 
-    def test_named_floor_is_twenty_five(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
-        """A named user's balance floor is 25 kudos."""
-        user = make_user(kudos=30)
-        assert user.get_min_kudos() == 25
+    def test_named_floor(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
+        """A named user's balance floor is `User.REGISTERED_MIN_KUDOS`."""
+        user = make_user(kudos=User.REGISTERED_MIN_KUDOS + 5)
+        assert user.get_min_kudos() == User.REGISTERED_MIN_KUDOS
         user.modify_kudos(-100, "accumulated")
         settle_kudos()
-        assert user.kudos == 25
+        assert user.kudos == User.REGISTERED_MIN_KUDOS
 
-    def test_pseudonymous_floor_is_fourteen(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
-        """A pseudonymous user's balance floor is 14 kudos."""
-        user = make_user(oauth_id=str(uuid.uuid4()), kudos=20)
-        assert user.get_min_kudos() == 14
+    def test_pseudonymous_floor(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
+        """A pseudonymous user's balance floor is `User.PSEUDONYMOUS_MIN_KUDOS`."""
+        user = make_user(oauth_id=str(uuid.uuid4()), kudos=User.PSEUDONYMOUS_MIN_KUDOS + 6)
+        assert user.get_min_kudos() == User.PSEUDONYMOUS_MIN_KUDOS
         user.modify_kudos(-100, "accumulated")
         settle_kudos()
-        assert user.kudos == 14
+        assert user.kudos == User.PSEUDONYMOUS_MIN_KUDOS
 
     def test_debit_at_floor_stays_at_floor(self, db_session: Session, make_user: MakeUser, settle_kudos: Callable[[], int]) -> None:
         """A further debit applied at the floor leaves the balance at the floor."""

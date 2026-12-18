@@ -851,11 +851,11 @@ def test_the_pop_scan_reads_the_partial_queue_index(
 UPFRONT_QUOTE_KUDOS = 100
 """The quote stored on every request of the upfront kudos pop tests."""
 
-FALSE_POSITIVE_BALANCE = 120
+FALSE_POSITIVE_BALANCE = UPFRONT_QUOTE_KUDOS + User.LOWEST_NON_ANONYMOUS_MIN_KUDOS
 """A registered requester's balance that the prefilter counts as covering the quote and the eligibility rule does not.
 
-The prefilter subtracts the lowest minimum of 14 and keeps the request. The eligibility rule subtracts the registered
-user's minimum of 25 and refuses it."""
+The prefilter subtracts `User.LOWEST_NON_ANONYMOUS_MIN_KUDOS` and keeps the request. The eligibility rule subtracts the
+higher `User.REGISTERED_MIN_KUDOS` and refuses it."""
 
 
 @pytest.fixture

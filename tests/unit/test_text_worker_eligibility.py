@@ -34,6 +34,7 @@ from horde.classes.kobold.worker import (
 )
 from horde.database import functions, threads
 from horde.flask import db
+from tests.unit.upfront_kudos_balances import balances_around_covering_balances
 
 pytestmark = pytest.mark.unit
 
@@ -184,6 +185,9 @@ UPFRONT_MODEL = "upfront-model"
 
 UPFRONT_QUOTE_KUDOS = 100.0
 """The quote stored on the requests of the upfront kudos tests."""
+
+UPFRONT_HOLD_BALANCES = sorted({-100, 0, 1, 85, 86, *balances_around_covering_balances(int(UPFRONT_QUOTE_KUDOS))})
+"""The requester balances of the upfront hold tests."""
 
 
 def _check_in_text_pop(app: Any, worker: TextWorker, *, require_upfront_kudos: bool, priority_usernames: list[str]) -> None:
@@ -438,7 +442,7 @@ def _paged_text_request_ids(worker: TextWorker, model_name: str) -> set[uuid.UUI
 @pytest.mark.parametrize("family", ["text", "chat"])
 @pytest.mark.parametrize("hold_state", UPFRONT_HOLD_STATES)
 @pytest.mark.parametrize("user_kind", ["anonymous", "pseudonymous", "registered"])
-@pytest.mark.parametrize("kudos", [-100, 0, 1, 85, 86, 113, 114, 124, 125])
+@pytest.mark.parametrize("kudos", UPFRONT_HOLD_BALANCES)
 def test_the_text_pop_query_pages_every_request_accepted_by_the_upfront_kudos_rule(
     db_session: Any,
     fake_redis: Any,
@@ -459,7 +463,7 @@ def test_the_text_pop_query_pages_every_request_accepted_by_the_upfront_kudos_ru
     rule_accepts = not worker._requester_lacks_upfront_kudos(request)
     paged = request.id in _paged_text_request_ids(worker, model_name)
 
-    lowest_minimum = -50 if user_kind == "anonymous" else 14
+    lowest_minimum = User.ANONYMOUS_MIN_KUDOS if user_kind == "anonymous" else User.LOWEST_NON_ANONYMOUS_MIN_KUDOS
     highest_spendable = kudos - lowest_minimum if kudos > 0 else kudos
     if rule_accepts:
         assert paged

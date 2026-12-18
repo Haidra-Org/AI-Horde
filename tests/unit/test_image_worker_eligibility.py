@@ -26,6 +26,7 @@ from horde.classes.stable.worker import ImageWorker
 from horde.flask import db
 from tests.fixture_types import SetSupporterCaches
 from tests.unit.model_reference_seed import seed_image_reference
+from tests.unit.upfront_kudos_balances import balances_around_covering_balances
 
 pytestmark = pytest.mark.unit
 
@@ -754,6 +755,15 @@ def test_a_financial_supporter_is_exempt_from_a_workers_upfront_kudos_requiremen
 
 _UPFRONT_REQUEST_KUDOS = 100
 
+UPFRONT_PREFILTER_BALANCES = sorted(
+    {-100, User.ANONYMOUS_MIN_KUDOS, 0, 1, 1_000, *balances_around_covering_balances(_UPFRONT_REQUEST_KUDOS)},
+)
+"""The requester balances of the prefilter tests: each account's covering balance and its neighbours, the anonymous
+minimum, and balances far from any boundary."""
+
+UPFRONT_HOLD_BALANCES = sorted({-100, 0, 1, 85, 86, *balances_around_covering_balances(_UPFRONT_REQUEST_KUDOS)})
+"""The requester balances of the upfront hold tests."""
+
 UPFRONT_HOLD_STATES = ["missing", "active", "released", "spent", "released-spent", "other-request", "unrelated-prefix"]
 """The upfront hold cases of the prefilter tests. Only ``active`` is a hold that covers the request."""
 
@@ -854,7 +864,7 @@ exemption. Each ``patreon-*`` case is a Patreon member whose entitlement is unus
 
 @pytest.mark.parametrize("exemption", UPFRONT_EXEMPTIONS)
 @pytest.mark.parametrize("user_kind", ["anonymous", "pseudonymous", "pseudonymous-noncanonical", "registered"])
-@pytest.mark.parametrize("kudos", [-100, -50, 0, 1, 49, 50, 51, 113, 114, 115, 124, 125, 126, 1_000])
+@pytest.mark.parametrize("kudos", UPFRONT_PREFILTER_BALANCES)
 def test_upfront_kudos_prefilter_pages_every_request_accepted_by_the_eligibility_check(
     db_session: Any,
     make_user: Any,
@@ -881,7 +891,7 @@ def test_upfront_kudos_prefilter_pages_every_request_accepted_by_the_eligibility
     eligibility_accepts = not worker._requester_lacks_upfront_kudos(request)
     paged = request.id in _paged_request_ids(worker)
 
-    lowest_minimum = -50 if user_kind == "anonymous" else 14
+    lowest_minimum = User.ANONYMOUS_MIN_KUDOS if user_kind == "anonymous" else User.LOWEST_NON_ANONYMOUS_MIN_KUDOS
     highest_spendable = kudos - lowest_minimum if kudos > 0 else kudos
     if eligibility_accepts:
         assert paged
@@ -893,7 +903,7 @@ def test_upfront_kudos_prefilter_pages_every_request_accepted_by_the_eligibility
 
 @pytest.mark.parametrize("hold_state", UPFRONT_HOLD_STATES)
 @pytest.mark.parametrize("user_kind", ["anonymous", "pseudonymous", "registered"])
-@pytest.mark.parametrize("kudos", [-100, 0, 1, 85, 86, 113, 114, 124, 125])
+@pytest.mark.parametrize("kudos", UPFRONT_HOLD_BALANCES)
 def test_upfront_kudos_prefilter_pages_every_held_request_accepted_by_the_eligibility_check(
     db_session: Any,
     make_user: Any,
@@ -913,7 +923,7 @@ def test_upfront_kudos_prefilter_pages_every_held_request_accepted_by_the_eligib
     eligibility_accepts = not worker._requester_lacks_upfront_kudos(request)
     paged = request.id in _paged_request_ids(worker)
 
-    lowest_minimum = -50 if user_kind == "anonymous" else 14
+    lowest_minimum = User.ANONYMOUS_MIN_KUDOS if user_kind == "anonymous" else User.LOWEST_NON_ANONYMOUS_MIN_KUDOS
     highest_spendable = kudos - lowest_minimum if kudos > 0 else kudos
     if eligibility_accepts:
         assert paged

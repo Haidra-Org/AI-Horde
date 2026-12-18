@@ -1925,14 +1925,6 @@ def queued_request_condition(waiting_prompt_class: type[WaitingPrompt]) -> Colum
     )
 
 
-UPFRONT_KUDOS_ANONYMOUS_MINIMUM: int = -50
-"""The anonymous user's minimum kudos, as in [`User.get_min_kudos`][horde.classes.base.user.User.get_min_kudos]."""
-
-UPFRONT_KUDOS_LOWEST_OTHER_MINIMUM: int = 14
-"""The lowest minimum kudos of any user who is not anonymous (a pseudonymous user's), as in
-[`User.get_min_kudos`][horde.classes.base.user.User.get_min_kudos]."""
-
-
 def _priority_user_ids_from_aliases(aliases: Iterable[str]) -> set[int]:
     """Return the user ids in ``username#id`` aliases, skipping any alias without a numeric id."""
     user_ids: set[int] = set()
@@ -1988,9 +1980,9 @@ def upfront_kudos_candidate_condition(
 
     The condition keeps every request that the eligibility rule could accept, and may keep some that it refuses. The
     eligibility rule stays the final decision. The minimum kudos is subtracted only from a positive balance, as in the
-    eligibility rule. It is the anonymous user's minimum for the anonymous user and the lowest other minimum for every
-    other user, because the pseudonymous test parses the OAuth id as a UUID in Python. A priority alias keeps a request
-    when its id matches the requester, even when its username does not. The eligibility rule compares whole aliases.
+    eligibility rule. It is `User.ANONYMOUS_MIN_KUDOS` for the anonymous user and `User.LOWEST_NON_ANONYMOUS_MIN_KUDOS`
+    for every other user, because the pseudonymous test parses the OAuth id as a UUID in Python. A priority alias keeps a
+    request when its id matches the requester, even when its username does not. The eligibility rule compares whole aliases.
 
     The hold test is the same as in
     [`holds_upfront_kudos`][horde.classes.base.waiting_prompt.WaitingPrompt.holds_upfront_kudos], for every kind of
@@ -2007,8 +1999,8 @@ def upfront_kudos_candidate_condition(
     """
     exempt_user_ids = set(supporter_ids) | _priority_user_ids_from_aliases(worker.prioritized_users or [])
     minimum_kudos = case(
-        (User.oauth_id == User.ANONYMOUS_OAUTH_ID, UPFRONT_KUDOS_ANONYMOUS_MINIMUM),
-        else_=UPFRONT_KUDOS_LOWEST_OTHER_MINIMUM,
+        (User.oauth_id == User.ANONYMOUS_OAUTH_ID, User.ANONYMOUS_MIN_KUDOS),
+        else_=User.LOWEST_NON_ANONYMOUS_MIN_KUDOS,
     )
     highest_spendable_kudos = case((User.kudos > 0, User.kudos - minimum_kudos), else_=User.kudos)
     # The hold subquery is nested in the user subquery. Explicit correlation makes both refer to the scanned request,

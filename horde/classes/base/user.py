@@ -873,13 +873,29 @@ class User(db.Model):
             db.session.delete(sk)
         db.session.commit()
 
+    ANONYMOUS_MIN_KUDOS: int = -50
+    """The anonymous account's minimum kudos balance."""
+
+    PSEUDONYMOUS_MIN_KUDOS: int = 14
+    """The minimum kudos balance of a pseudonymous account, whose OAuth id is a UUID."""
+
+    REGISTERED_MIN_KUDOS: int = 25
+    """The minimum kudos balance of every other account."""
+
+    LOWEST_NON_ANONYMOUS_MIN_KUDOS: int = min(PSEUDONYMOUS_MIN_KUDOS, REGISTERED_MIN_KUDOS)
+    """The lowest minimum kudos balance of an account that is not anonymous.
+
+    The pseudonymous test parses the OAuth id as a UUID in Python, so SQL filters cannot separate pseudonymous accounts
+    from registered ones and use this value for both.
+    """
+
     def get_min_kudos(self) -> int:
         if self.is_anon():
-            return -50
+            return self.ANONYMOUS_MIN_KUDOS
         elif self.is_pseudonymous():
-            return 14
+            return self.PSEUDONYMOUS_MIN_KUDOS
         else:
-            return 25
+            return self.REGISTERED_MIN_KUDOS
 
     def check_for_bad_actor(self):
         if len(self.username) > 30:
