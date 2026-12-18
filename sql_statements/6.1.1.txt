@@ -9,6 +9,12 @@
 -- column rounded the total to whole kudos, so a request's recorded charge could exceed its upfront hold by rounding
 -- alone. ALTER COLUMN TYPE rewrites waiting_prompts under an ACCESS EXCLUSIVE lock, which blocks request submission
 -- and worker pops until it finishes.
+--
+-- lock_timeout limits how long the ALTER waits for that lock. Submissions and pops queue behind a waiting ALTER, so
+-- without the limit a long transaction on waiting_prompts would block them for as long as it runs. When the wait
+-- times out, the statement fails without changing the table and the file can be run again. The limit does not
+-- shorten the rewrite.
+SET lock_timeout = '3s';
 
 DO $$
 BEGIN
