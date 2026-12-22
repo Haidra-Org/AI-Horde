@@ -44,14 +44,17 @@ from typing import TYPE_CHECKING, Any, cast, override
 
 import logfire
 from loguru import logger as _loguru_logger
+from opentelemetry._logs import Logger, SeverityNumber, get_logger
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 from opentelemetry.trace import StatusCode
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from contextlib import AbstractContextManager
 
     from flask import Flask
+    from opentelemetry.util.types import AnyValue
 _INIT_LOG_CALLER_DEPTH: int = 2
 """The frames between the loguru call and the code reporting an init status: ``_log_init`` and the ``init_*``
 method, so the record carries the reporting function and line."""
@@ -448,6 +451,30 @@ def build_sampling_options() -> logfire.SamplingOptions:
         ratio = 1.0
     ratio = max(0.0, min(1.0, ratio))
     return logfire.SamplingOptions(head=ratio)
+
+
+_event_logger: Logger = get_logger("horde.events")
+"""The OpenTelemetry logger for structured events. The logger is bound to the configured logger provider on first use."""
+
+
+def emit_log_event(event_name: str, attributes: Mapping[str, AnyValue], *, body: str | None = None) -> None:
+    """Emit a structured event as an OpenTelemetry log record at INFO severity.
+
+    A log record is exported whether or not the surrounding trace is sampled. A ``logfire.info`` record is a span, so
+    head sampling drops it together with its trace. Use this function for events that are read one at a time, such as
+    moderation reports.
+
+    Args:
+        event_name: The event's name, such as ``horde.sharedkey.status_changed``.
+        attributes: The event's fields.
+        body: The record's text. Defaults to ``event_name``, so the event can be found with a text filter in a log backend.
+    """
+    _event_logger.emit(
+        event_name=event_name,
+        severity_number=SeverityNumber.INFO,
+        body=body if body is not None else event_name,
+        attributes=attributes,
+    )
 
 
 def init_pyroscope(

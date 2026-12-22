@@ -11,7 +11,6 @@ from decimal import Decimal
 from typing import Any, override
 
 from horde_sdk.worker.chat_declaration import ChatFaultReason
-from opentelemetry._logs import SeverityNumber, get_logger
 from sqlalchemy.sql import expression
 
 from horde import metrics
@@ -64,8 +63,7 @@ from horde.metrics import (
 )
 from horde.model_reference import model_reference
 from horde.suspicions import Suspicions
-
-_fault_event_logger = get_logger(__name__)
+from horde.telemetry import emit_log_event
 
 UNKNOWN_ATTRIBUTE_VALUE = "unknown"
 """Placeholder for a metric attribute the submission did not include."""
@@ -581,16 +579,14 @@ class TextProcessingGeneration(ProcessingGeneration):
                     "horde.worker_trusted": str(bool(self.worker.user.trusted)).lower(),
                 },
             )
-            # Emit an OTLP log record independently of submit trace sampling.
-            _fault_event_logger.emit(
-                event_name="horde.chat.worker_fault_exempted",
-                severity_number=SeverityNumber.INFO,
-                body="Chat worker fault exempted from dropped-job accounting",
-                attributes={
+            emit_log_event(
+                "horde.chat.worker_fault_exempted",
+                {
                     "worker_id": str(self.worker_id),
                     "generation_id": str(self.id),
                     "reason": fault_reason,
                 },
+                body="Chat worker fault exempted from dropped-job accounting",
             )
             return
         super().log_worker_abort()

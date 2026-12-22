@@ -242,7 +242,9 @@ default.
 
 ## Events
 
-The events are `logfire.info` records, exported with the deployment's other logs. The events do not include an address.
+The events are OpenTelemetry log records at INFO severity, exported through the OTLP logs endpoint. Trace sampling
+does not apply to them, so every event is exported. The event's name is both the record's event name and the record's
+body. The events do not include an address.
 
 | Event | Attributes |
 | --- | --- |

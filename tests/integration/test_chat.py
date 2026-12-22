@@ -2861,8 +2861,7 @@ def test_request_and_model_fault_exemptions_use_metrics_instead_of_dropped_job_c
     from opentelemetry.sdk._logs import LoggerProvider
     from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
-    from horde import metrics
-    from horde.classes.kobold import processing_generation
+    from horde import metrics, telemetry
 
     exempt_faults = _CounterRecorder()
     monkeypatch.setattr(metrics, "chat_worker_fault_exemptions", exempt_faults)
@@ -2870,7 +2869,7 @@ def test_request_and_model_fault_exemptions_use_metrics_instead_of_dropped_job_c
     logger_provider = LoggerProvider()
     logger_provider.add_log_record_processor(SimpleLogRecordProcessor(log_exporter))
     request.addfinalizer(logger_provider.shutdown)
-    monkeypatch.setattr(processing_generation, "_fault_event_logger", logger_provider.get_logger("test.chat"))
+    monkeypatch.setattr(telemetry, "_event_logger", logger_provider.get_logger("test.chat"))
     owner = make_api_user(trusted=True)
     worker_headers = {**request_headers, "apikey": owner.api_key}
     worker = FakeChatWorker(client=client, headers=worker_headers, name=f"CICD Chat Exempt {uuid.uuid4().hex[:8]}", models=[CHAT_MODEL])

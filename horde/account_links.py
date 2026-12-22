@@ -35,7 +35,6 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-import logfire
 import redis
 from sqlalchemy import case, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -58,6 +57,7 @@ from horde.metrics import (
 )
 from horde.recaptcha import linked_network_min_score
 from horde.suspicions import Suspicions
+from horde.telemetry import emit_log_event
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -498,17 +498,19 @@ def report_registration(decision: RegistrationDecision, user: User | None = None
         return
     if user is not None and RegistrationSignal.LINKED_TO_RESTRICTED_ACCOUNT in decision.signals:
         user.report_suspicion(1, Suspicions.LINKED_TO_RESTRICTED_ACCOUNT)
-    logfire.info(
+    emit_log_event(
         REGISTRATION_EVENT,
-        policy=decision.policy.value,
-        outcome=decision.outcome.value,
-        signals=[signal.value for signal in decision.signals],
-        user_id=user.id if user is not None else None,
-        linked_restricted_user_ids=list(decision.linked_restricted_user_ids),
-        recent_pseudonymous_registrations=decision.recent_pseudonymous_registrations,
-        recaptcha_score=decision.recaptcha_score,
-        required_score=decision.required_score,
-        subject_key_prefix=decision.subject_key[:12] if decision.subject_key else None,
+        {
+            "policy": decision.policy.value,
+            "outcome": decision.outcome.value,
+            "signals": [signal.value for signal in decision.signals],
+            "user_id": user.id if user is not None else None,
+            "linked_restricted_user_ids": list(decision.linked_restricted_user_ids),
+            "recent_pseudonymous_registrations": decision.recent_pseudonymous_registrations,
+            "recaptcha_score": decision.recaptcha_score,
+            "required_score": decision.required_score,
+            "subject_key_prefix": decision.subject_key[:12] if decision.subject_key else None,
+        },
     )
 
 
@@ -620,13 +622,15 @@ def report_linked_transfer(
     if assessment.status is not LinkStatus.LINKED:
         return
     account_links_decisions.add(1, {"horde.policy": policy.value, "horde.outcome": LinkDecisionOutcome.ADVISORY.value})
-    logfire.info(
+    emit_log_event(
         LINKED_TRANSFER_EVENT,
-        policy=policy.value,
-        source_user_id=source_user.id,
-        dest_user_id=dest_user.id,
-        amount=amount,
-        shared_networks=assessment.shared_networks,
+        {
+            "policy": policy.value,
+            "source_user_id": source_user.id,
+            "dest_user_id": dest_user.id,
+            "amount": amount,
+            "shared_networks": assessment.shared_networks,
+        },
     )
 
 
@@ -671,12 +675,14 @@ def report_shared_network_generation(
     account_links_shared_network_generation_kudos.add(float(kudos), attributes)
     if requester.is_anon():
         return
-    logfire.info(
+    emit_log_event(
         SHARED_NETWORK_GENERATION_EVENT,
-        requester_id=requester.id,
-        worker_owner_id=worker_owner_id,
-        worker_id=worker_id,
-        kudos=float(kudos),
+        {
+            "requester_id": requester.id,
+            "worker_owner_id": worker_owner_id,
+            "worker_id": worker_id,
+            "kudos": float(kudos),
+        },
     )
 
 

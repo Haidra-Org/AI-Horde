@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pytest
@@ -121,8 +121,8 @@ class _EventRecorder:
     def __init__(self) -> None:
         self.events: list[tuple[str, dict[str, Any]]] = []
 
-    def info(self, name: str, **attributes: Any) -> None:
-        self.events.append((name, attributes))
+    def emit(self, name: str, attributes: Mapping[str, Any]) -> None:
+        self.events.append((name, dict(attributes)))
 
     def named(self, name: str) -> list[dict[str, Any]]:
         return [attributes for event_name, attributes in self.events if event_name == name]
@@ -130,11 +130,11 @@ class _EventRecorder:
 
 @pytest.fixture
 def recorded(monkeypatch: pytest.MonkeyPatch) -> _EventRecorder:
-    """Record the structured events of the shared key module in place of sending them to logfire."""
+    """Record the structured events of the shared key module in place of exporting them."""
     from horde.database import sharedkeys
 
     recorder = _EventRecorder()
-    monkeypatch.setattr(sharedkeys, "logfire", recorder)
+    monkeypatch.setattr(sharedkeys, "emit_log_event", recorder.emit)
     return recorder
 
 

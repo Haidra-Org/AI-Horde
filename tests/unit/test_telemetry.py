@@ -689,3 +689,44 @@ def test_db_pool_timeout_counter_increments_on_pool_exhaustion(telemetry_app, mo
 
     assert calls, "pool-timeout listener did not increment the counter"
     assert calls[0][0] == 1
+
+
+def test_log_event_is_exported_when_its_trace_is_not_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An event emitted inside a span that is not sampled is exported as a log record with its name and fields."""
+    from opentelemetry import trace
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
+
+    from horde import telemetry
+
+    log_exporter = InMemoryLogRecordExporter()
+    logger_provider = LoggerProvider()
+    logger_provider.add_log_record_processor(SimpleLogRecordProcessor(log_exporter))
+    monkeypatch.setattr(telemetry, "_event_logger", logger_provider.get_logger("test.events"))
+    tracer = TracerProvider(sampler=ALWAYS_OFF).get_tracer("test.events")
+
+    try:
+        with tracer.start_as_current_span("unsampled request") as span:
+            assert not span.get_span_context().trace_flags.sampled
+            assert trace.get_current_span() is span
+            telemetry.emit_log_event(
+                "horde.test.event",
+                {
+                    "user_id": None,
+                    "signals": ["first", "second"],
+                    "amount": 2.5,
+                },
+            )
+        (exported,) = log_exporter.get_finished_logs()
+    finally:
+        logger_provider.shutdown()
+
+    assert exported.log_record.event_name == "horde.test.event"
+    assert exported.log_record.body == "horde.test.event"
+    assert dict(exported.log_record.attributes) == {
+        "user_id": None,
+        "signals": ("first", "second"),
+        "amount": 2.5,
+    }

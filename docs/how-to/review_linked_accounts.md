@@ -28,6 +28,7 @@ The examples use these placeholders:
 - `<horde-url>`: the base URL of the deployment, such as the public API host.
 - `<moderator-api-key>`: a moderator's API key.
 - `<user-id>`: an account ID from an event or a listing.
+- `<service-name>`: the deployment's `OTEL_SERVICE_NAME`, which is `ai-horde` when unset.
 - `<window>`: a Prometheus range such as `7d`.
 
 The Prometheus queries use underscores in place of dots in metric and attribute names.
@@ -87,18 +88,18 @@ reports when an account comes up for another reason, or when the volume looks un
    ```
 
    Verify: the response has a `linked` series, which is the volume between accounts that share a network.
-2. Find the receivers of linked transfers. In Logfire's SQL explorer:
+2. Find the receivers of linked transfers. In Grafana, with Loki as the log store:
 
-   ```sql
-   SELECT attributes->>'dest_user_id' AS receiver, count(*) AS transfers, sum((attributes->>'amount')::float) AS kudos
-   FROM records
-   WHERE message = 'horde.account_links.linked_transfer'
-   GROUP BY receiver
-   ORDER BY kudos DESC
+   ```
+   topk(20, sum by (dest_user_id) (
+     sum_over_time({service_name="<service-name>"} |= "horde.account_links.linked_transfer" | unwrap amount [<window>])
+   ))
    ```
 
-   In another log backend, filter on the same message and group by the `dest_user_id` attribute. The `policy`
-   attribute is `kudos_transfer` for a transfer and `style_surcharge` for a surcharge paid to a style's author.
+   Results are the kudos received per account. Replace `sum_over_time(... | unwrap amount [<window>])` with
+   `count_over_time(... [<window>])` to count the transfers instead. In another log store, filter on the event name
+   and group by the `dest_user_id` attribute. The `policy` attribute is `kudos_transfer` for a transfer and
+   `style_surcharge` for a surcharge paid to a style's author.
 3. List the networks and the other accounts of one receiver:
 
    ```sh
@@ -122,14 +123,12 @@ event. The generation and its kudos are not affected.
    ```
 
    Results are grouped as `registered` or `anonymous`.
-2. Find the worker owners with the most reported kudos from registered requesters. In Logfire's SQL explorer:
+2. Find the worker owners with the most reported kudos from registered requesters:
 
-   ```sql
-   SELECT attributes->>'worker_owner_id' AS owner, count(*) AS generations, sum((attributes->>'kudos')::float) AS kudos
-   FROM records
-   WHERE message = 'horde.account_links.shared_network_generation'
-   GROUP BY owner
-   ORDER BY kudos DESC
+   ```
+   topk(20, sum by (worker_owner_id) (
+     sum_over_time({service_name="<service-name>"} |= "horde.account_links.shared_network_generation" | unwrap kudos [<window>])
+   ))
    ```
 
 3. Open the owner's link listing as in the previous procedure, and compare the requesters with the accounts listed
@@ -140,7 +139,13 @@ event. The generation and its kudos are not affected.
 A pseudonymous registration with signals, and an OAuth registration with the `linked_to_restricted_account` signal,
 emit the `horde.account_links.registration_signals` event.
 
-1. Filter the logs on that message. `outcome` is `advisory` (reCAPTCHA off), `verified` (passed the higher score),
-   `refused` (did not pass, `user_id` is empty) or `flagged` (OAuth).
+1. Filter the logs on that event name:
+
+   ```
+   {service_name="<service-name>"} |= "horde.account_links.registration_signals"
+   ```
+
+   `outcome` is `advisory` (reCAPTCHA off), `verified` (passed the higher score), `refused` (did not pass, `user_id`
+   is empty) or `flagged` (OAuth).
 2. For a created account, open the account's link listing as in the previous procedure. Verify: an account with the
    `linked_to_restricted_account` signal has the `LINKED_TO_RESTRICTED_ACCOUNT` suspicion in its details.

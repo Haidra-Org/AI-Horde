@@ -13,7 +13,7 @@ notified, and that an address is not stored, shown or reported.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -42,8 +42,8 @@ class _Recorder:
     def add(self, amount: float, attributes: dict[str, str] | None = None) -> None:
         self.calls.append((amount, attributes or {}))
 
-    def info(self, name: str, **attributes: Any) -> None:
-        self.calls.append((name, attributes))
+    def emit(self, name: str, attributes: Mapping[str, Any]) -> None:
+        self.calls.append((name, dict(attributes)))
 
 
 @dataclass
@@ -79,7 +79,7 @@ def telemetry(monkeypatch: pytest.MonkeyPatch) -> Iterator[Telemetry]:
     monkeypatch.setattr(base, "upload_prompt", lambda *_: None)
     monkeypatch.setattr(base, "send_problem_user_notification", recorded.notices.append)
     monkeypatch.setattr(user, "send_problem_user_notification", recorded.notices.append)
-    monkeypatch.setattr(account_links, "logfire", SimpleNamespace(info=recorded.event_recorder.info))
+    monkeypatch.setattr(account_links, "emit_log_event", recorded.event_recorder.emit)
     monkeypatch.setattr(functions, "kudos_transfers_completed", recorded.transfer_recorder)
     monkeypatch.delenv("RECAPTCHA_SECRET_KEY", raising=False)
     monkeypatch.delenv("RECAPTCHA_MIN_SCORE", raising=False)

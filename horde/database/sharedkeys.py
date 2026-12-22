@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-import logfire
 from sqlalchemy import func
 
 from horde.access_control import SharedKeyActor, SharedKeyPolicyInput, SharedKeyStatus
@@ -19,6 +18,7 @@ from horde.classes.base.user import UserSharedKey
 from horde.classes.base.waiting_prompt import WaitingPrompt
 from horde.flask import db
 from horde.metrics import sharedkey_filtered_prompts, sharedkey_status_changes
+from horde.telemetry import emit_log_event
 
 __all__ = [
     "FILTERED_PROMPT_EVENT",
@@ -67,15 +67,17 @@ def change_sharedkey_status(
     sharedkey.status_reason = reason
     sharedkey.status_changed = datetime.utcnow()
     sharedkey_status_changes.add(1, {"horde.actor": actor.value, "horde.status": status.value})
-    logfire.info(
+    emit_log_event(
         STATUS_CHANGED_EVENT,
-        sharedkey_id=str(sharedkey.id),
-        owner_id=sharedkey.user_id,
-        actor=actor.value,
-        actor_user_id=actor_user_id,
-        old_status=previous_status.value,
-        new_status=status.value,
-        has_reason=sharedkey.status_reason is not None,
+        {
+            "sharedkey_id": str(sharedkey.id),
+            "owner_id": sharedkey.user_id,
+            "actor": actor.value,
+            "actor_user_id": actor_user_id,
+            "old_status": previous_status.value,
+            "new_status": status.value,
+            "has_reason": sharedkey.status_reason is not None,
+        },
     )
     return True
 
@@ -104,7 +106,13 @@ def report_sharedkey_filtered_prompt(sharedkey: UserSharedKey) -> None:
         sharedkey: The key the refused prompt was sent with.
     """
     sharedkey_filtered_prompts.add(1)
-    logfire.info(FILTERED_PROMPT_EVENT, sharedkey_id=str(sharedkey.id), owner_id=sharedkey.user_id)
+    emit_log_event(
+        FILTERED_PROMPT_EVENT,
+        {
+            "sharedkey_id": str(sharedkey.id),
+            "owner_id": sharedkey.user_id,
+        },
+    )
 
 
 def count_sharedkey_waiting(sharedkey_id: str) -> int:
