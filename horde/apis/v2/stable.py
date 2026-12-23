@@ -534,6 +534,7 @@ class ImageAsyncGenerate(GenerateTemplate):
             extra_source_images=self.args.extra_source_images,
             kudos_adjustment=STYLE_OWNER_REWARD if self.style_kudos is True else 0,
             style_reward=self.style_reward(),
+            lowest_priority=self.end_user.is_flagged,
         )
 
     def style_contract_vocabulary(self) -> StyleContractVocabulary:

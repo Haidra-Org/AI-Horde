@@ -297,8 +297,13 @@ class WPModels(db.Model):
 
 
 MAX_REQUEST_ORIGIN_CHARACTERS: int = 39
-"""The most characters of a request's origin that are stored, which is the length of the longest IPv6 address."""
+"""The maximum stored length of a request's origin, which is the length of the longest IPv6 address."""
 
+LOWEST_REQUEST_PRIORITY: int = -100
+"""The activation priority for a flagged account with at most 10 kudos, and for a flagged user of a service.
+
+It is below the priority of anonymous requests.
+"""
 MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS: int = 255
 """The maximum length of a request's ``proxied_account``, which is the length of its column."""
 
@@ -509,6 +514,7 @@ class WaitingPrompt(db.Model):
         kudos_adjustment: float = 0,
         *,
         style_reward: StyleReward | None = None,
+        lowest_priority: bool = False,
     ) -> None:
         """Put the request on the queue and debit its horde tax.
 
@@ -517,6 +523,8 @@ class WaitingPrompt(db.Model):
             extra_source_images: The request's extra source images, each of which adds to the horde tax.
             kudos_adjustment: An extra charge added to the horde tax.
             style_reward: The style surcharge ``kudos_adjustment`` includes and the style author it is owed to.
+            lowest_priority: Queue the request at ``LOWEST_REQUEST_PRIORITY``, whatever the kudos of the paying account.
+                It is set for a flagged user of a service.
         """
         with logfire.span("horde.wp.activate", wp_id=str(self.id)):
             t0 = time.monotonic()
@@ -530,6 +538,7 @@ class WaitingPrompt(db.Model):
                             extra_source_images,
                             kudos_adjustment,
                             style_reward=style_reward,
+                            lowest_priority=lowest_priority,
                         )
                         break
                     except OperationalError as error:
@@ -558,6 +567,7 @@ class WaitingPrompt(db.Model):
         kudos_adjustment: float = 0,
         *,
         style_reward: StyleReward | None = None,
+        lowest_priority: bool = False,
     ) -> None:
         """We separate the activation from __init__ as often we want to check if there's a valid worker for it
         Before we add it to the queue
@@ -568,10 +578,12 @@ class WaitingPrompt(db.Model):
         # bounded retry for any other PostgreSQL deadlock cycle.
         self.active = True
         with logfire.span("horde.wp.activate.priority_calc"):
-            if self.user.flagged and self.user.kudos > 10:
+            if lowest_priority:
+                self.extra_priority = LOWEST_REQUEST_PRIORITY
+            elif self.user.flagged and self.user.kudos > 10:
                 self.extra_priority = round(self.user.kudos / 1000)
             elif self.user.flagged:
-                self.extra_priority = -100
+                self.extra_priority = LOWEST_REQUEST_PRIORITY
             elif downgrade_wp_priority:
                 logger.debug("Started WP with downgraded priority to Anon")
                 self.extra_priority = -50

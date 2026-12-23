@@ -309,6 +309,7 @@ class ImageWaitingPrompt(WaitingPrompt):
         kudos_adjustment=0,
         *,
         style_reward: StyleReward | None = None,
+        lowest_priority: bool = False,
     ):
         # We separate the activation from __init__ as often we want to check if there's a valid worker for it
         # Before we add it to the queue
@@ -319,6 +320,7 @@ class ImageWaitingPrompt(WaitingPrompt):
             extra_source_images=extra_source_images,
             kudos_adjustment=kudos_adjustment,
             style_reward=style_reward,
+            lowest_priority=lowest_priority,
         )
         _t_post = time.monotonic()
         try:

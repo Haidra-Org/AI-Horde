@@ -93,6 +93,7 @@ from horde.database import prompt_moderation
 from horde.database import text_functions as text_database
 from horde.database.kudos_retention import AccountingRetentionDisclosure
 from horde.database.prompt_moderation import PromptEvidence, PromptModerationReason, record_prompt_evidence
+from horde.database.proxied_accounts import find_restriction
 from horde.database.sharedkeys import apply_policy_update, count_sharedkey_waiting, report_sharedkey_filtered_prompt
 from horde.detection import prompt_checker
 from horde.discord import describe_moderation_event, send_problem_user_notification
@@ -700,9 +701,11 @@ class GenerateTemplate(Resource):
             forwarded=self.proxied_request,
             service_account_id=service_account_id,
             proxied_account=proxied_account or None,
+            restriction=find_restriction(self.sender.id, proxied_account) if proxied_account else None,
         )
         if any(account.deleted for account in restricting_accounts):
             raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
+        self.end_user.check_block()
         if self.args.extra_source_images is not None and len(self.args.extra_source_images) > 0:
             if len(self.args.extra_source_images) > 5:
                 raise e.BadRequest("You can send a maximum of 5 extra source images.", rc="TooManyExtraSourceImages")
@@ -819,7 +822,7 @@ class GenerateTemplate(Resource):
                 else:
                     raise e.CorruptPrompt(self.username, self.user_ip, self.prompt)
         if_nsfw_model = prompt_checker.check_nsfw_model_block(self.prompt, self.models)
-        if if_nsfw_model or any(account.flagged for account in restricting_accounts):
+        if if_nsfw_model or self.end_user.is_flagged or any(account.flagged for account in restricting_accounts):
             # For NSFW models and flagged users, we always do replacements
             # This is to avoid someone using the NSFW models to figure out the regex since they don't have an IP timeout
             self.prompt = prompt_checker.nsfw_model_prompt_replace(
@@ -1174,6 +1177,7 @@ class GenerateTemplate(Resource):
             extra_source_images=self.args.extra_source_images,
             kudos_adjustment=self.get_activation_kudos_adjustment(),
             style_reward=self.style_reward(),
+            lowest_priority=self.end_user.is_flagged,
         )
 
     def get_activation_kudos_adjustment(self) -> float:

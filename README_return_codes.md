@@ -110,6 +110,7 @@ The errors returned by the AI horde are always in this json format
 | UnsafeIP | Worker attempted to connect from VPN |
 | TimeoutIP | Operation rejected because user IP in timeout |
 | TimeoutProxiedAccount | Operation rejected because the service's user in proxied_account is in timeout |
+| ProxiedAccountBlocked | Operation rejected because moderators blocked the service's user in proxied_account |
 | TooManyNewIPs | Too many workers from new IPs currently |
 | KudosUpfront | This request requires upfront kudos to accept |
 | NoEligibleWorker | A text or chat request would be refused for kudos while no online worker can serve it (HTTP 403); the message states the declaration gap when there is one, and the body then carries `impossible_reason`. Nothing was queued or charged |

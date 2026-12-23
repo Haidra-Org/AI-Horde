@@ -17,11 +17,15 @@ from horde.classes.base.proxied_account import ProxiedAccountRestriction, Restri
 from horde.classes.base.user import UserProblemJobs
 from horde.database import proxied_accounts
 from horde.database.prompt_moderation import apply_evidence_retention
+from horde.end_user import blocked_refusals_key
 from tests.fixture_types import ApiUser, MakeApiUser
-from tests.integration.test_prompt_moderation import TEST_IP_SUBJECT_SECRET, _policy, _record_aged, _stored
+from tests.integration.test_prompt_moderation import TEST_IP_SUBJECT_SECRET, _patch_checker, _policy, _record_aged, _stored
+from tests.integration.test_request_parameters import IMAGE_REQUEST, TEXT_REQUEST
+from tests.integration.test_service_accounts import SUBMIT_PATH, TEXT_SUBMIT_PATH, _headers
 
 if TYPE_CHECKING:
     from flask import Flask
+    from flask.testing import FlaskClient
 
 FLAGGED = RestrictionLevel.FLAGGED
 BLOCKED = RestrictionLevel.BLOCKED
@@ -193,3 +197,117 @@ class TestRetention:
 
         assert not _stored(app, paid_by_style).anonymized
         assert _stored(app, elsewhere).anonymized
+
+
+class TestRequests:
+    @staticmethod
+    def _submit(client: FlaskClient, api_key: str, user: str, path: str = SUBMIT_PATH, **overrides: Any) -> dict[str, Any]:
+        body = {**(IMAGE_REQUEST if path == SUBMIT_PATH else TEXT_REQUEST), "proxied_account": user, **overrides}
+        return client.post(path, json=body, headers=_headers(api_key)).get_json()
+
+    @staticmethod
+    def _queued(app: Flask, path: str, request_id: str) -> tuple[str, int]:
+        """Return the prompt and the priority of a request on the queue."""
+        from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
+        from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
+        from horde.flask import db
+
+        with app.app_context():
+            waiting = db.session.get(ImageWaitingPrompt if path == SUBMIT_PATH else TextWaitingPrompt, uuid.UUID(request_id))
+            return waiting.prompt, waiting.extra_priority
+
+    @pytest.mark.parametrize("path", [SUBMIT_PATH, TEXT_SUBMIT_PATH], ids=["image", "text"])
+    def test_a_blocked_user_is_refused_without_evidence_and_others_are_not(
+        self,
+        app: Flask,
+        client: FlaskClient,
+        service_account: ApiUser,
+        make_api_user: MakeApiUser,
+        settle_kudos: Callable[[], int],
+        restrict: Restrict,
+        path: str,
+    ) -> None:
+        from horde.classes.base.prompt_moderation import PromptModerationEvent
+        from horde.countermeasures import CounterMeasures
+        from horde.flask import db
+
+        other_service = make_api_user(kudos=100_000, service=True)
+        settle_kudos()
+        restriction_id = restrict(service_account.id, "ana", BLOCKED)
+
+        assert [self._submit(client, service_account.api_key, "ana", path)["rc"] for _ in range(2)] == ["ProxiedAccountBlocked"] * 2
+        assert "id" in self._submit(client, service_account.api_key, "ben", path)
+        assert "id" in self._submit(client, other_service.api_key, "ana", path)
+
+        assert CounterMeasures.read_counts([blocked_refusals_key(restriction_id)]) == [2]
+        with app.app_context():
+            assert db.session.query(PromptModerationEvent).filter_by(user_id=service_account.id).count() == 0
+
+        restrict(service_account.id, "ana", NONE)
+        assert "id" in self._submit(client, service_account.api_key, "ana", path)
+
+    def test_a_flagged_users_image_prompts_are_filtered_and_queued_last(
+        self, app: Flask, client: FlaskClient, service_account: ApiUser, restrict: Restrict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_checker(monkeypatch, 0, nsfw_model_prompt_replace="filtered")
+        restrict(service_account.id, "ana")
+
+        flagged = self._queued(app, SUBMIT_PATH, self._submit(client, service_account.api_key, "ana")["id"])
+        other_prompt, other_priority = self._queued(app, SUBMIT_PATH, self._submit(client, service_account.api_key, "ben")["id"])
+
+        assert flagged == ("filtered", -100)
+        assert other_prompt == IMAGE_REQUEST["prompt"]
+        assert other_priority > 0
+
+    @pytest.mark.usefixtures("image_prompt_filter_forbidden")
+    def test_a_flagged_users_text_prompts_are_not_filtered_and_are_queued_last(
+        self, app: Flask, client: FlaskClient, service_account: ApiUser, restrict: Restrict
+    ) -> None:
+        """The image prompt filter would reject this common prompt format, so the request fails if any part of it runs."""
+        prompt = "### Instruction:\nWrite `is_small(n: int) -> bool`.\n\n### Response:\n"
+        restrict(service_account.id, "ana")
+
+        accepted = self._submit(client, service_account.api_key, "ana", TEXT_SUBMIT_PATH, prompt=prompt)
+
+        assert self._queued(app, TEXT_SUBMIT_PATH, accepted["id"]) == (prompt, -100)
+
+    def test_a_restriction_applies_when_a_style_pays(
+        self,
+        app: Flask,
+        client: FlaskClient,
+        service_account: ApiUser,
+        make_api_user: MakeApiUser,
+        settle_kudos: Callable[[], int],
+        create_paid_style: Callable[[ApiUser], str],
+        restrict: Restrict,
+    ) -> None:
+        owner = make_api_user(kudos=100_000, customizer=True)
+        settle_kudos()
+        style = create_paid_style(owner)
+
+        restrict(service_account.id, "ana")
+        flagged = self._submit(client, service_account.api_key, "ana", style=style)
+        assert self._queued(app, SUBMIT_PATH, flagged["id"])[1] == -100
+
+        restrict(service_account.id, "ana", BLOCKED)
+        assert self._submit(client, service_account.api_key, "ana", style=style)["rc"] == "ProxiedAccountBlocked"
+
+    def test_a_notice_about_a_flagged_user_refers_to_the_restriction(
+        self, client: FlaskClient, service_account: ApiUser, restrict: Restrict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from horde import countermeasures, end_user
+
+        notices: list[str] = []
+        monkeypatch.setattr(countermeasures, "ip_t_r", None)
+        monkeypatch.setattr(end_user, "send_problem_user_notification", notices.append)
+        _patch_checker(monkeypatch, 2)
+        restriction_id = restrict(service_account.id, "ana")
+
+        for _ in range(3):
+            self._submit(client, service_account.api_key, "ana", replacement_filter=False)
+
+        (notice,) = notices
+        assert f"already flagged (restriction {restriction_id})" in notice
+
+
+RESTRICTIONS_URL: str = "/api/v2/operations/moderation/proxied_accounts"

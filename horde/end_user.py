@@ -10,13 +10,30 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from horde import exceptions as e
+from horde.classes.base.proxied_account import ProxiedAccountRestriction, RestrictionLevel
 from horde.countermeasures import PROXIED_ACCOUNT_PREFIX, CounterMeasures
 from horde.discord import describe_moderation_event, send_problem_user_notification
 
 __all__ = [
+    "BLOCKED_REFUSALS_WINDOW",
     "EndUser",
     "ServiceNoticeThresholds",
+    "blocked_refusals_key",
+    "proxied_account_timeout_key",
 ]
+
+BLOCKED_REFUSALS_WINDOW: timedelta = timedelta(days=1)
+"""How long the count of a blocked person's refused requests is kept. It shows whether the service still sends them."""
+
+
+def proxied_account_timeout_key(service_account_id: int | None, proxied_account: str) -> str:
+    """Return the key that is used for one user of a service in place of an address."""
+    return f"{PROXIED_ACCOUNT_PREFIX}{service_account_id}:{proxied_account}"
+
+
+def blocked_refusals_key(restriction_id: int) -> str:
+    """Return the key of the counter of refused requests for the person blocked by the restriction."""
+    return f"blocked_refusals:{restriction_id}"
 
 
 class ServiceNoticeThresholds:
@@ -44,10 +61,34 @@ class EndUser:
     """The service account that sent the request or forwarded its address, or None for a request without a service."""
     proxied_account: str | None = None
     """The service's ID for the person."""
+    restriction: ProxiedAccountRestriction | None = None
+    """The moderators' restriction on the person, if any."""
+
+    @property
+    def is_flagged(self) -> bool:
+        """Return whether moderators flagged the person."""
+        return self.restriction is not None and self.restriction.level == RestrictionLevel.FLAGGED
+
+    def check_block(self) -> None:
+        """Refuse the request if moderators blocked the person, and count the refusal.
+
+        Raises:
+            e.Forbidden: The person is blocked.
+        """
+        if self.restriction is None or self.restriction.level != RestrictionLevel.BLOCKED:
+            return
+        CounterMeasures.count_in_window(blocked_refusals_key(self.restriction.id), BLOCKED_REFUSALS_WINDOW)
+        raise e.Forbidden(
+            message=(
+                "The user in proxied_account has been blocked by the moderators. This does not affect the other users of the "
+                "service. Please contact us on discord if you think this was an error."
+            ),
+            rc="ProxiedAccountBlocked",
+        )
 
     @property
     def _account_key(self) -> str | None:
-        return f"{PROXIED_ACCOUNT_PREFIX}{self.service_account_id}:{self.proxied_account}" if self.proxied_account is not None else None
+        return proxied_account_timeout_key(self.service_account_id, self.proxied_account) if self.proxied_account is not None else None
 
     @property
     def timeout_key(self) -> str:
@@ -116,4 +157,6 @@ class EndUser:
 
     def _notify(self, finding: str, event_id: int | None) -> None:
         lines = [f"Rejected prompts through service account #{self.service_account_id}", finding, *describe_moderation_event(event_id)]
+        if self.restriction is not None:
+            lines.append(f"The latest user is already {self.restriction.level} (restriction {self.restriction.id}).")
         send_problem_user_notification("\n".join(lines))
