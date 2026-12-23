@@ -59,6 +59,7 @@ One decision per record: what was chosen, what was rejected, and what it cost.
 | [Route text requests without a model to commodity workers](0046-route-text-requests-without-a-model-to-commodity-workers.md) | accepted | 2026-11-26 |
 | [List every registered worker in pages with a keyset cursor](0047-paginate-the-worker-list-with-a-keyset-cursor.md) | proposed | 2026-11-27 |
 | [Let a request choose models under a style](0048-let-a-request-choose-models-under-a-style.md) | accepted | 2026-12-18 |
+| [Restrict single users of a service](0049-restrict-single-users-of-a-service.md) | proposed | 2026-12-22 |
 
 ## Relationships
 
@@ -113,6 +114,7 @@ flowchart TD
     r0046["0046: Route text requests without a model t…"]
     r0047["0047: List every registered worker in pages…"]
     r0048["0048: Let a request choose models under a s…"]
+    r0049["0049: Restrict single users of a service"]
     r0001 --> r0003
     r0001 --> r0004
     r0001 --> r0005
@@ -138,6 +140,7 @@ flowchart TD
     r0013 --> r0011
     r0014 --> r0003
     r0014 --> r0007
+    r0015 --> r0049
     r0017 --> r0012
     r0018 --> r0015
     r0019 --> r0022
@@ -194,4 +197,5 @@ flowchart TD
     r0048 --> r0017
     r0048 --> r0044
     r0048 --> r0046
+    r0049 --> r0015
 ```

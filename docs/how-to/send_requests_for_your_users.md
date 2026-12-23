@@ -193,6 +193,7 @@ to tell which:
 | --- | --- | --- |
 | `400 CorruptPrompt` | One user | The prompt filter rejected the prompt. Show the message, and do not send the prompt again. Limit or block users who do this repeatedly. |
 | `403 TimeoutProxiedAccount` | One user | The user's earlier prompt was rejected. Show the user the wait given in the message, and continue sending requests for others. |
+| `403 ProxiedAccountBlocked` | One user | Moderators blocked this user. Stop sending their requests, and block the person in your service. Moderators can see when a service keeps sending them. |
 | `403 TimeoutIP` | One user when you forward addresses, otherwise everyone | Show the user the wait given in the message. Continue sending requests for users at other addresses. |
 | `429 TooManyPrompts` | Everyone | The account has too many waiting generations. Hold new requests until some finish. |
 | `429 TooManyProxiedPrompts` | One user | The user has reached the limit per user that moderators set for your service. Hold the user's new requests until some finish. |

@@ -66,11 +66,39 @@ request, the event's `user_id` is the owner of the key, and `service_user_id` is
 
 An event without a `proxied_account` came from a request that did not include one.
 
+## Flag or block one user
+
+- **Flag** a user you want to watch. Their image prompts are always filtered and their requests get the lowest priority. The
+  service cannot see the flag.
+- **Block** a user whose requests should be refused. The service receives `403 ProxiedAccountBlocked`.
+
+While either one applies, the user's moderation records are kept past the usual retention periods. The service's other
+users are not affected.
+
+```bash
+curl -s -X PUT "$HORDE_URL/v2/operations/moderation/proxied_accounts" \
+  -H "apikey: $MOD_API_KEY" -H "Content-Type: application/json" \
+  -d "{\"service_user_id\": $USER_ID, \"proxied_account\": \"<proxied-account>\", \"level\": \"blocked\", \"reason\": \"<why>\"}" | jq
+```
+
+`level` is `flagged`, `blocked` or `none`. `none` lifts the restriction and also ends a timeout of the `proxied_account`, so
+you can also use it when the filter rejected a prompt by mistake. Every decision is kept.
+
+Tell the operator about a block. A person who registers with the service again gets a new ID, so ask the operator to block
+the person in the service as well. To see whether the service still sends a blocked user's requests, look at
+`recent_refusals`:
+
+```bash
+curl -s -G "$HORDE_URL/v2/operations/moderation/proxied_accounts" -H "apikey: $MOD_API_KEY" \
+  --data-urlencode "service_user_id=$USER_ID" | jq
+```
+
+Add `proxied_account` and `history=true` for all decisions about one user.
+
 ## Respond to a notice
 
 A notice about **one user** means that the filter rejected three of their prompts within an hour. Open the linked event to
-see the user and the prompt. Give the operator the `proxied_account` and ask them to block the person. When the service
-forwards addresses, you can also set an [IP timeout](../reference/moderation_operations.md#manual-controls).
+see the user and the prompt.
 
 A notice about **25 different users** means that each of them had a rejected prompt within an hour. This can be normal for a
 large service. Look at the service's latest events:

@@ -37,18 +37,17 @@ server, so moderators cannot tell whether one visitor or many caused the reports
 
 | Request from Ana includes | In timeout | What a moderator can see |
 | --- | --- | --- |
-| Neither value | Your server's address | Your account and your server's address |
+| Only your API key | Your server's address | Your account and your server's address |
 | `proxied_account` | Ana's ID | Your account and Ana's ID |
 | `Proxied-For` and the passkey | Ana's address | Your account and Ana's address |
-| All of them | Ana's address | Your account, Ana's ID and Ana's address |
+| `proxied_account`, `Proxied-For` and the passkey | Ana's address | Your account, Ana's ID and Ana's address |
 
-The aim is that the consequences of abuse fall on the person and not on your service or its other users. That depends on
-the values being right. The Horde cannot check a `proxied_account`, so an ID that changes with each visit makes timeouts
-useless.
+With correct values, the consequences of abuse apply only to the person responsible. The Horde cannot check a
+`proxied_account`, so timeouts do not work if the ID changes with each visit.
 
-The Horde does not have a way to block one user for longer than a timeout. A person who can
+Moderators can also [flag or block one user](../reference/service_accounts.md#restricted-users) of a service. A person who can
 register with your service again gets a new ID, so when a moderator reports a user to you, block that person in your service
-too.
+as well.
 
 ## The proxy passkey
 

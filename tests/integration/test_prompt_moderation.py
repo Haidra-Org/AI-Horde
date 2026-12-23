@@ -1530,6 +1530,7 @@ def test_privacy_document_discloses_the_configured_retention(client, api_key, mo
     assert "The reporting Worker identifies who made the report, not You." in document
     assert "Your Account automatically receives a suspicion mark and Your IP address is placed in a temporary timeout" in document
     assert "the timeout applies to Your proxied account in place of an IP address" in document
+    assert "the proxied account is removed from decisions older than 200 days" in document
     assert "A human moderator reviews the records and decides any further action." in document
     assert "the same 200-day period, with the same exception for moderation action." in document
     listing = client.get(EVENTS_URL, query_string={"limit": 1}, headers={"apikey": api_key})
