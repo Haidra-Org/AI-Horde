@@ -210,7 +210,7 @@ The errors returned by the AI horde are always in this json format
 | MissingFullSamplerOrder | A custom sampler order must list every sampler |
 | ModerationEventNotFound | No moderation event exists with the given ID |
 | MoreThanMinExtraSourceImage | Only trusted users and financial supporters can send more than one extra source image |
-| NonServiceForbidden | Only service accounts can set a proxy passkey |
+| NonServiceForbidden | Only service accounts can have a proxy passkey |
 | NotUserOrMod | Only the user themselves or a moderator can delete a user |
 | NulByteInPayload | The request payload may not contain NUL bytes |
 | PromptExceedsContext | The prompt does not fit the context length the request would run under |
