@@ -22,6 +22,7 @@ MIGRATION_PATHS = (
     SQL_STATEMENTS / "5.1.12.txt",
     SQL_STATEMENTS / "5.1.14.txt",
     SQL_STATEMENTS / "6.1.2.txt",
+    SQL_STATEMENTS / "6.1.3.txt",
 )
 """The migrations that create or change the moderation tables in production, in the order they are applied.
 
@@ -45,7 +46,12 @@ USER_PROBLEM_JOBS_STUB = (
 
 The worker key is unnamed, as ``db.create_all()`` built it, so PostgreSQL gives it the default name the migration drops.
 """
-MODERATION_TABLES = ("prompt_moderation_events", "prompt_moderation_notes", "worker_suspicion_events")
+MODERATION_TABLES = (
+    "prompt_moderation_events",
+    "prompt_moderation_notes",
+    "worker_suspicion_events",
+    "proxied_account_restrictions",
+)
 """The tables the migration creates, which the ORM models must build identically."""
 
 
@@ -239,6 +245,7 @@ def _catalog(connection: sqlalchemy.Connection, schema_name: str) -> dict[str, A
 def _moderation_catalogs(pg_dsn: str) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
     """Build the moderation tables from the migration and from the ORM models in two schemas and return both catalogs."""
     from horde.classes.base.prompt_moderation import PromptModerationEvent, PromptModerationNote
+    from horde.classes.base.proxied_account import ProxiedAccountRestriction
     from horde.classes.base.worker import WorkerSuspicionEvent
 
     migration_schema = new_test_schema_name("horde_moderation_parity_sql")
@@ -258,8 +265,8 @@ def _moderation_catalogs(pg_dsn: str) -> Iterator[tuple[dict[str, Any], dict[str
             _apply_migration(connection)
             migration_catalog = _catalog(connection, migration_schema)
         with orm_engine.connect() as connection:
-            for table in (PromptModerationEvent.__table__, PromptModerationNote.__table__, WorkerSuspicionEvent.__table__):
-                table.create(connection)
+            for model in (PromptModerationEvent, PromptModerationNote, WorkerSuspicionEvent, ProxiedAccountRestriction):
+                model.__table__.create(connection)
             orm_catalog = _catalog(connection, orm_schema)
         yield migration_catalog, orm_catalog
     finally:

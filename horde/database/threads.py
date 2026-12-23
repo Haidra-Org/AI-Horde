@@ -729,6 +729,7 @@ def apply_moderation_retention() -> None:
             "problem_jobs_deleted",
             "problem_job_ipaddr_redacted",
             "worker_suspicion_deleted",
+            "restriction_ids_cleared",
         ),
         0,
     )
@@ -762,7 +763,8 @@ def apply_moderation_retention() -> None:
                 f"removed addresses from {totals['ipaddr_redacted']} events; "
                 f"deleted {totals['problem_jobs_deleted']} worker reports, "
                 f"removed addresses from {totals['problem_job_ipaddr_redacted']} worker reports; "
-                f"deleted {totals['worker_suspicion_deleted']} worker suspicion events",
+                f"deleted {totals['worker_suspicion_deleted']} worker suspicion events, "
+                f"cleared the user ID of {totals['restriction_ids_cleared']} restriction decisions",
             )
 
 
