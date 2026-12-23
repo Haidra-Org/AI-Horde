@@ -39,7 +39,7 @@ The moderator API lists this history along with the current promotion and paused
 | Retention policy            | `horde/database/prompt_moderation.py`       | `RetentionPolicy`, `load_retention_policy`, `MODERATION_RETENTION_POLICY` |
 | Column retention map        | `horde/database/prompt_moderation.py`       | `EVENT_COLUMN_RETENTION`, `RetentionFate`, `REMOVAL_FLAGS` |
 | Retention pass              | `horde/database/prompt_moderation.py`, `horde/database/threads.py` | `apply_evidence_retention`, `apply_moderation_retention` |
-| Moderation-action exemption | `horde/database/prompt_moderation.py`       | `_under_moderation_action`, `_account_restricted` |
+| Moderation-action exemption | `horde/database/prompt_moderation.py`       | `_under_moderation_action`, `_submitter_restricted`, `_account_restricted` |
 | Privacy disclosure          | `horde/apis/v2/base.py`, `horde/templates/privacy_policy.html` | `DocsPrivacy`                        |
 | Endpoints and limits        | `horde/apis/v2/moderation.py`               | `Operations*` resources, `_moderator_limits` |
 | Rate limit key              | `horde/apis/limiter_api.py`                 | `get_request_api_key_per_method`     |
@@ -63,6 +63,9 @@ defaults, constraints and indexes.
 An event holds the account, any proxied account, the submitting address and its pseudonym, the requested model names,
 whichever request, job and worker identifiers exist, the reason, the outcome, and the known prompt stages. For an
 origin that is not an address, the event holds the origin text in place of the address and pseudonym.
+
+`user_id` is the account that paid. When a style's shared key pays for a request with a `proxied_account`,
+`service_user_id` is the [service account](service_accounts.md#proxied_account) that sent it. It is `null` otherwise.
 
 | Reason             | Outcome    | Raised by                                                  |
 | ------------------ | ---------- | ---------------------------------------------------------- |
@@ -91,8 +94,9 @@ waiting request. The same function normalizes worker report records, the `ipaddr
 
 A value without an IP subject is not used as a countermeasure key and is not blocked. Blocking a worker with such an
 origin does not set a timeout and logs a warning. Capture keeps the origin text in `origin_text` on the event and the
-worker report record, clipped to 255 characters (`MAX_ORIGIN_TEXT_CHARACTERS`). `origin_text` is `null` when the
-origin has an IP subject.
+worker report record, clipped to 255 characters (`MAX_ORIGIN_TEXT_CHARACTERS`). For a worker report the text comes from
+the stored request, which keeps the first 39 characters (`MAX_REQUEST_ORIGIN_CHARACTERS`). `origin_text` is `null` when
+the origin has an IP subject.
 
 Capture also stores `ip_subject_key`, the address pseudonym. It is an HMAC-SHA256 over a moderation label and the
 subject, keyed with the deployment's `secret_key`. Equal subjects have equal pseudonyms. The pseudonym outlives the
@@ -183,7 +187,8 @@ client can read how long to wait after a `429`.
 | Filter | Handling |
 | --- | --- |
 | `event_id` | Selects one event, including an ID from an alert's review link. A value below 1 returns `400 InvalidModerationEventID`. |
-| `user_id`, `proxied_account`, `worker_id` | Selects events for the account, proxied account or reporting worker. |
+| `user_id` | Selects events for the account, whether it paid for the request or sent it as a service account (`service_user_id`). |
+| `proxied_account`, `worker_id` | Selects events for the proxied account or reporting worker. |
 | `reason` | Repeatable. Selects any listed reason. An unrecognized reason returns `400 InvalidModerationReason`. |
 | `since`, `until` | Inclusive start and exclusive end. Both require a timezone, and `since` must be earlier than `until`. Invalid bounds return `400 InvalidModerationTimeRange`. |
 | `ipaddr` | An address or IPv6 network of /64 or narrower, normalized to its IP subject. IPv6 addresses select their /64, and IPv4-mapped addresses select their IPv4 address. A blank value does not filter. A value that is not a single subject returns `400 InvalidModerationAddressFilter`. |
@@ -196,7 +201,7 @@ removes its address. An event without a pseudonym matches by its address instead
 
 Each event includes identity, reason and outcome, the correlation fields except the internal `job_id`, and notes
 ordered oldest first. `ip_subject_key` is the pseudonym shared by the events of one subject. It is not an address.
-Anonymized events have `null` for `user_id` and `ip_subject_key`.
+Anonymized events have `null` for `user_id`, `service_user_id` and `ip_subject_key`.
 
 Text fields are `text_state`, the three prompt stages, `text_url`, `text_sha256`, `text_chars` and `text_truncated`.
 The stages are inline only while `pending`. While `stored`, `text_url` is a presigned object link valid for
@@ -302,8 +307,8 @@ that are not exempt under [Moderation action](#moderation-action):
 | `HORDE_MODERATION_IPADDR_RETENTION_DAYS`  | 30      | `ipaddr` (the pseudonym stays). Sets `ipaddr_redacted` | Kept until the ceiling  |
 | `HORDE_MODERATION_EVIDENCE_CEILING_DAYS`  | 365     | Identity. Sets all three flags (below)                | Refused                 |
 
-The ceiling anonymizes the event. It clears `user_id`, `proxied_account`, `ipaddr`, `ip_subject_key`, `request_id`,
-`job_id`, the prompt stages, the stored object, `text_sha256` and `text_chars`. It keeps `reason`, `outcome`,
+The ceiling anonymizes the event. It clears `user_id`, `service_user_id`, `proxied_account`, `ipaddr`,
+`ip_subject_key`, `request_id`, `job_id`, the prompt stages, the stored object, `text_sha256` and `text_chars`. It keeps `reason`, `outcome`,
 `models`, `created`, `text_truncated`, the notes and `worker_id`. `worker_id` identifies the reporting worker and not
 the subject. Counts by reason, outcome, model and worker therefore stay derivable from the rows.
 
@@ -318,7 +323,10 @@ Every retention step skips an event under moderation action, without a cap, for 
 | The event's account is flagged | `user_roles` row `FLAGGED` with `value` true |
 | The event's account is suspicious: not trusted, and at least `User.SUSPICION_THRESHOLD` (5) suspicions | `user_roles` row `TRUSTED` and the count of `user_suspicions`, with the same rule as `User.is_suspicious` |
 
-Worker report records use the account conditions only (`_account_restricted`). The records exist to identify accounts
+The event's account is the account that paid. When a style's key paid, the service account that sent the request also
+counts. The event is kept when either account is flagged or suspicious.
+
+Worker report records use the account conditions only (`_submitter_restricted`). The records exist to identify accounts
 attempting to generate illegal content and to enforce the restrictions that follow. Those restrictions cannot be
 enforced once the record is gone. The ceiling bounds only unactioned events. See
 [ADR 0015](../decisions/0015-tiered-moderation-evidence-retention.md).
@@ -403,7 +411,7 @@ below applies only to rows that are not under [moderation action](#moderation-ac
 | ---------------- | -------------------------- | ---------------- |
 | Text window | `submitted_prompt`, `moderation_prompt`, `effective_prompt`, `text_sha256` and `text_chars` nulled. `evidence/<id>.json` deleted. `text_state` set to `none`. `text_redacted` set | The listing returns null stages and a null `text_url`. Filters do not use the text. |
 | Address window | `ipaddr` and `origin_text` nulled. `ipaddr_redacted` set. `ip_subject_key` kept. `user_problem_jobs.ipaddr` and `user_problem_jobs.origin_text` nulled | The listing returns a null `ipaddr` and `origin_text`, and the same `ip_subject_key`. The `ipaddr` filter, including another address in the same IPv6 /64, still matches an event with a pseudonym. An event without one stops matching it. Problem-job alerts count the last hour or day, so they are unaffected. |
-| Ceiling | Text and address columns, `text_sha256`, `text_chars`, `ip_subject_key`, `user_id`, `proxied_account`, `request_id` and `job_id` nulled. `evidence/<id>.json` deleted. `text_state` set to `none`. All three flags set. Notes kept. `user_problem_jobs` rows past the ceiling deleted | The `user_id`, `proxied_account`, `ipaddr` and `ip_subject_key` filters stop matching the event. The `worker_id`, `since` and `until` filters still match it. A later report of the same job does not match `job_id` and records a new event. Notes stay listed, and a later note is stored. |
+| Ceiling | Text and address columns, `text_sha256`, `text_chars`, `ip_subject_key`, `user_id`, `service_user_id`, `proxied_account`, `request_id` and `job_id` nulled. `evidence/<id>.json` deleted. `text_state` set to `none`. All three flags set. Notes kept. `user_problem_jobs` rows past the ceiling deleted | The `user_id`, `proxied_account`, `ipaddr` and `ip_subject_key` filters stop matching the event. The `worker_id`, `since` and `until` filters still match it. A later report of the same job does not match `job_id` and records a new event. Notes stay listed, and a later note is stored. |
 | `User.wipe` | None | The account's events, notes and worker report records stay, with `user_id` intact. Reports made by its deleted workers stay, with `worker_id` intact. |
 | Worker suspicion window | `worker_suspicion_events` rows older than the window deleted, unless the owning account is flagged or suspicious | The rows leave `/worker_suspicion_events`. When the window is unset, rows are not deleted. The privacy document states the window, or that the history is kept indefinitely. |
 | Any evidence window setting | None | The privacy document and the listing's `retention` report the same values. A `none` window is `null` in `retention` and "kept with the record" in the document. |
@@ -474,6 +482,11 @@ The first model-path timeout of a subject in an hour (`claim_model_rejection_not
 notice with the pseudonym prefix, the count, the latest event and its review link. `horde.moderation.countermeasures`
 counts it with `horde.action` `timeout`.
 
+A request from a [service account](service_accounts.md#rejected-prompts) that has a `proxied_account` and no forwarded
+address is counted and timed out by its `proxied_account`, on both paths. For any request sent through a service,
+moderators get the notice about the service's user in place of the notice described above. A further notice reports a
+service with 25 such users in an hour ([`EndUser.report_rejection`](service_accounts.md#rejected-prompts)).
+
 The threshold is a positive whole number read at startup. A malformed value stops startup.
 
 ### Detection metrics
@@ -508,8 +521,9 @@ Operators can enable raid mode, change the rejection threshold, or use the IP ti
 
 ### Event listing indexes
 
-Each subject filter uses its own index, newest `id` first: `(user_id, id)`, `(proxied_account, id)`, `(worker_id, id)`
-and `(ip_subject_key, id)`. The last three are partial on a non-null value. A partial `(ipaddr, id)` index covers
+Each subject filter uses its own index, newest `id` first: `(user_id, id)`, `(service_user_id, id)`,
+`(proxied_account, id)`, `(worker_id, id)` and `(ip_subject_key, id)`. All except the first are partial on a non-null
+value. The `user_id` filter uses the first two. A partial `(ipaddr, id)` index covers
 events without a pseudonym, for the `ipaddr` fallback. That index stays small while the deployment has a private
 secret. The `reason` filter uses `(reason, id)`, so a page of a rare reason does not walk the events of the common ones.
 

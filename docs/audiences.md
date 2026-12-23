@@ -39,6 +39,7 @@ Choose a task to find tutorials and instructions. For background and API details
 - How-to: [Update an existing style integration](how-to/update_a_style_integration.md)
 - How-to: [Add extended image controls to a frontend](how-to/extended_image_frontend.md)
 - How-to: [List workers in a front end](how-to/list_workers_in_a_frontend.md)
+- How-to: [Send requests on behalf of your users](how-to/send_requests_for_your_users.md)
 
 ## Run or develop a worker
 
@@ -51,6 +52,7 @@ Choose a task to find tutorials and instructions. For background and API details
 - How-to: [Run the OpenAI-compatible chat front](how-to/run_openai_chat_front.md)
 - How-to: [Kudos ledger operations](how-to/kudos_ledger_operations.md)
 - How-to: [Review linked accounts and registration signals](how-to/review_linked_accounts.md)
+- How-to: [Grant and revoke service accounts](how-to/manage_service_accounts.md)
 
 ## Contribute to the Horde
 

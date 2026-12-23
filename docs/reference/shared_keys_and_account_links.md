@@ -66,7 +66,8 @@ owner remains eligible for the permission.
 Only eligible owners can grant a role. An ineligible grant returns `403 SharedKeyRoleNotHeld`. A grant of any other
 role, including `moderator`, `special` and `service`, returns `400 InvalidSharedKeyPolicy`. A request made with a
 shared key does not act with the moderator, special or service role. It does not get the moderator exemptions, it
-cannot use special models or the `special` payload, and it cannot set `proxied_account`. The owner's account
+cannot use special models or the `special` payload, and it cannot set
+[`proxied_account`](service_accounts.md#proxied_account). The owner's account
 restrictions still apply, including the SFW and trusted-worker requirements for education accounts.
 
 A key created without `roles` gets both scopes and the `trusted` role when the owner may grant it. Otherwise it
@@ -103,7 +104,7 @@ the caller's key is used.
 For a text request without models, the key's model allowlist supplies the models. An image request that does not list
 models uses the default model `stable_diffusion`, so that model must be in the key's list.
 
-The network allowlist uses the request's address. A request from a proxy with a known passkey, such as the
+The network allowlist uses the request's address. A request from a proxy with a [known passkey](service_accounts.md#proxy-passkey), such as the
 OpenAI-compatible chat front, uses the end user's address in `Proxied-For`. Each end user behind the proxy is then
 checked against the allowlist separately.
 

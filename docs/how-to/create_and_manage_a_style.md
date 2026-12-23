@@ -110,6 +110,7 @@ on expensive settings that people can change, including the number of images.
 3. Choose **Save** and confirm. Check the key's remaining balance in **Shared Keys** after use.
 
 If the key expires, runs out of kudos or refuses a request, the Horde tries the sender's credentials.
+People need a valid API key of their own, or the anonymous key, even while the style's key pays.
 Explain this to people before they use the style. See [who pays](../explanation/styles.md#who-pays)
 for the effect on the request cost.
 
