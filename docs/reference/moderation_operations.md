@@ -52,8 +52,9 @@ The moderator API lists this history along with the current promotion and paused
 | Promotion criteria          | `horde/classes/base/user.py`                | `User.promotion_status`, `User.promotion_queue_criteria`, `PromotionStatus` |
 | Review queues, history      | `horde/database/moderation.py`              | `get_moderation_overview`, `get_worker_suspicion_events` |
 | Shared key and account link endpoints | `horde/apis/v2/moderation.py` | `OperationsSharedKey`, `OperationsAccountLinks` |
+| Restrictions on a service's user | `horde/database/proxied_accounts.py`, `horde/apis/v2/moderation.py` | `restrict_proxied_account`, `current_level`, `OperationsProxiedAccounts` |
 
-The schema is `sql_statements/5.1.12.txt`. Tests build the tables from the models, so
+The schema is `sql_statements/5.1.12.txt`, with later changes in `6.1.2.txt` and `6.1.3.txt`. Tests build the tables from the models, so
 `test_orm_models_build_the_same_moderation_tables_as_the_migration` in
 `tests/integration/test_moderation_migration.py` checks that the models and the migration produce the same columns,
 defaults, constraints and indexes.
@@ -70,7 +71,7 @@ origin that is not an address, the event holds the origin text in place of the a
 | Reason             | Outcome    | Raised by                                                  |
 | ------------------ | ---------- | ---------------------------------------------------------- |
 | `filter_rejection` | `rejected` | The prompt filter flagged the prompt and the replacement filter was off, emptied the prompt, or refused it because its positive part was longer than 7,000 characters. The replacement filter is on when the request sets `replacement_filter` or the account is in education mode |
-| `model_rejection`  | `rejected` | The NSFW-model replacement emptied an image prompt, for an NSFW model or for a flagged account on any model |
+| `model_rejection`  | `rejected` | The NSFW-model replacement emptied an image prompt. It runs for NSFW models, and for every model when the account or the service's user is flagged |
 | `worker_csam`      | `censored` | An image worker reported the job                            |
 
 Both rejection reasons come from image requests. The prompt filter does not run on text or chat requests.
@@ -213,6 +214,8 @@ Retention fields are `text_redacted`, `ipaddr_redacted`, `anonymized` and
 removing. The page's `retention` object reports the active policy: `text_days`, `ipaddr_days` and `ceiling_days`.
 A window configured as `none` is returned as `null`.
 
+`proxied_account_level` is the current [restriction](#restrictions-on-a-services-user) on the event's proxied account.
+
 #### Pagination
 
 `limit` accepts 1 to 100, default 50. `before_id` is an exclusive cursor in descending ID order.
@@ -266,6 +269,30 @@ The shared key policy is described in the
   character. Invalid reasons return `400 InvalidModerationNote`. Only a moderator can lift a moderator suspension. The reason is
   stored on the key and shown to the owner. Each change emits the `horde.sharedkey.status_changed` event, which does
   not include the reason.
+
+### Restrictions on a service's user
+
+`PUT /proxied_accounts` records a decision about one user of a service. It accepts `service_user_id`, `proxied_account`,
+`level` and `reason`. For the user of an event, `service_user_id` is the event's `service_user_id`, or its `user_id` when that
+is null. The [service accounts reference](service_accounts.md#restricted-users) describes the levels `flagged` and `blocked`.
+`none` lifts the restriction and ends a timeout of the `proxied_account`. It does not end the timeout of an address.
+
+Every decision is a row in `proxied_account_restrictions`, and the user's newest row applies. When two moderators decide at the
+same moment, both rows are kept and the later one applies.
+
+`GET /proxied_accounts` lists the users who are restricted now, newest first, or every decision with `history=true`. It can be
+limited to a `service_user_id`, and to one `proxied_account` of that service. `limit` accepts 1 to 500, default 50, and
+`before_id` is the cursor. `recent_refusals` counts a blocked user's refused requests. The count starts at the first refusal
+and is removed a day later, so a value above 0 means that the service sent such a request within the last day.
+
+Each decision emits the `horde.moderation.proxied_account.restriction` event with the decision's ID, the service account, the
+moderator and the level. It does not include the `proxied_account` or the reason, because retention does not cover logs.
+The service is not notified.
+
+Once the user is not restricted, retention removes the `proxied_account` from decisions older than the ceiling. It keeps
+`proxied_account_key`, an HMAC-SHA256 of the service and the ID, keyed with the deployment's `secret_key`. The decision can
+therefore still be found by a search for the ID. `proxied_account_key` is not stored when the deployment does not have a
+private secret.
 
 ### Account links
 
@@ -322,21 +349,22 @@ Every retention step skips an event under moderation action, without a cap, for 
 | The event has at least one note | `prompt_moderation_notes.event_id` |
 | The event's account is flagged | `user_roles` row `FLAGGED` with `value` true |
 | The event's account is suspicious: not trusted, and at least `User.SUSPICION_THRESHOLD` (5) suspicions | `user_roles` row `TRUSTED` and the count of `user_suspicions`, with the same rule as `User.is_suspicious` |
+| The event's proxied account is [restricted](#restrictions-on-a-services-user) | The user's newest row in `proxied_account_restrictions` |
 
 The event's account is the account that paid. When a style's key paid, the service account that sent the request also
 counts. The event is kept when either account is flagged or suspicious.
 
-Worker report records use the account conditions only (`_submitter_restricted`). The records exist to identify accounts
+Worker report records use the same conditions except the note (`_submitter_restricted`). The records exist to identify accounts
 attempting to generate illegal content and to enforce the restrictions that follow. Those restrictions cannot be
 enforced once the record is gone. The ceiling bounds only unactioned events. See
 [ADR 0015](../decisions/0015-tiered-moderation-evidence-retention.md).
 
-The exemption is evaluated at each pass. Once an event does not have a note and its account is neither flagged nor
-suspicious, the next pass applies every window that has already elapsed. Values already removed stay removed if the
+The exemption is evaluated at each pass. Once a record does not meet any of the conditions, the next pass applies every window that has already elapsed. Values already removed stay removed if the
 account is flagged later.
 
-The event listing reports the exemption in `hold_source`: `note` when the event has a note, `account_status` when its
-account is flagged or suspicious, `note` when both hold, and `null` when neither does. The listing query derives it
+The event listing reports the exemption in `hold_source`. It is `note` when the event has a note, whether or not another
+condition holds. Otherwise it is `account_status` when the account is flagged or suspicious or the proxied account is
+restricted, and `null` when the event is not exempt. The listing query derives it
 from the predicates combined by `_under_moderation_action`, so it matches the result of the next retention pass at the
 time of the read. It is not stored in a column. A hold cannot be released by hand. It ends only when its condition
 no longer applies.
@@ -352,7 +380,7 @@ or any malformed value, raises `ValueError` at import and stops startup.
 
 Worker report records (`user_problem_jobs`) follow the same address window and ceiling. Past the address window their
 `ipaddr` and `origin_text` are nulled. Past the ceiling the record is deleted, unless the account is flagged or
-suspicious. The records do not have a foreign key to the reporting worker, so deleting a worker, including through an
+suspicious, or the proxied account is restricted. The records do not have a foreign key to the reporting worker, so deleting a worker, including through an
 account wipe, keeps the reports it made. Their alerts count only the last hour or day, so neither step changes an
 alert.
 
@@ -502,7 +530,7 @@ The applier samples the events table every tick:
 | `horde.moderation.evidence.pending_rows`, `horde.moderation.evidence.oldest_pending_seconds` | Upload backlog and its age |
 | `horde.moderation.evidence.uploads`, `horde.moderation.evidence.upload_failures` | Applier outcomes |
 | `horde.moderation.countermeasures` (`horde.action`) | Subjects first timed out for model rejections in the hour. `horde.action` is always `timeout` |
-| `horde.moderation.retention.rows` (`horde.step`) | Rows each retention step changed or deleted: `anonymized`, `text_redacted`, `ipaddr_redacted`, `problem_jobs_deleted`, `problem_job_ipaddr_redacted`, `worker_suspicion_deleted` |
+| `horde.moderation.retention.rows` (`horde.step`) | Rows changed or deleted by each retention step: `anonymized`, `text_redacted`, `ipaddr_redacted`, `problem_jobs_deleted`, `problem_job_ipaddr_redacted`, `worker_suspicion_deleted`, `restriction_ids_cleared` |
 | `horde.moderation.retention.cycles` | Retention passes run. One tick runs between 1 and 20 |
 | `horde.moderation.retention.saturation` | Retention ticks that used every catch-up pass with a full final batch. A sustained count means rows are falling behind their windows |
 | `horde.moderation.observation_timestamp` | Unix time of the quorum node's latest sample. Recording rules select the live process by it, since a former quorum node keeps exporting its last gauge values |

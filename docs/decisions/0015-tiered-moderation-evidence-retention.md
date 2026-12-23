@@ -136,6 +136,9 @@ tables as the migration.
 
 ## More Information
 
+[ADR 0049](0049-restrict-single-users-of-a-service.md) amends the definition of moderation action. A restriction on the
+proxied account of an event or a worker report also keeps the record.
+
 The public privacy document states the windows, the exemption for moderation action, and that deleting an account
 does not remove these records. It links the source code at `HORDE_REPOSITORY`. [Moderation operations reference](../reference/moderation_operations.md) documents the variables and the
 pass.

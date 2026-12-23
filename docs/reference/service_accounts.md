@@ -30,8 +30,9 @@ The service role lets an account send `proxied_account` and own a proxy passkey.
 | The person behind a request: timeouts and notices | `horde/end_user.py` | `EndUser`, `ServiceNoticeThresholds` |
 | Passkey and forwarded address | `horde/apis/request_utils.py`, `horde/database/functions.py` | `get_remoteaddr`, `get_all_users_passkeys` |
 | Rate limits | `horde/apis/limiter_api.py` | `DailyWhitelist`, `get_request_limit_per_apikey` |
+| Restrictions on a service's user | `horde/database/proxied_accounts.py` | `restrict_proxied_account`, `current_level` |
 
-Tests are in `tests/integration/test_service_accounts.py`.
+Tests are in `tests/integration/test_service_accounts.py` and `tests/integration/test_proxied_account_restrictions.py`.
 
 ## Service role
 
@@ -57,7 +58,8 @@ cannot be granted to a [shared key](shared_keys_and_account_links.md#effective-r
 
 The Horde does not match the value to a Horde account or check it in any other way. It is used for
 [prompt events](moderation_operations.md#recorded-events), [worker report alerts](moderation_operations.md#problem-job-alerts),
-[timeouts and notices](#rejected-prompts) and the optional [limit per proxied account](#limit-per-proxied-account). A dry run can return a stored quote before the role is checked.
+[timeouts and notices](#rejected-prompts), the optional [limit per proxied account](#limit-per-proxied-account) and
+[restrictions](#restricted-users). A dry run can return a stored quote before the role is checked.
 
 ### Sender and payer
 
@@ -155,6 +157,26 @@ A moderator's personal API key is exempt from steps 2 and 3. With `replacement_f
 of up to 7,000 characters is rewritten, and is rejected only when the rewritten prompt is empty. A prompt rejected because
 of its model starts a timeout only after [repeated rejections](moderation_operations.md#per-subject-limits).
 
+## Restricted users
+
+Moderators can restrict one `proxied_account` of one service with the
+[moderator API](moderation_operations.md#restrictions-on-a-services-user). Other users of the service, and the same value sent
+by another service, are not affected.
+
+| | Flagged | Blocked |
+| --- | --- | --- |
+| Image requests | The prompt always goes through the replacement filter | `403 ProxiedAccountBlocked` |
+| Text requests | The prompt is not changed | `403 ProxiedAccountBlocked` |
+| Priority | -100, below anonymous requests, whichever account pays | |
+| Shown to the service | No | Yes, by the refusal |
+
+Both levels keep the user's moderation records past the [retention periods](moderation_operations.md#moderation-action).
+They apply from the next request, also when the address is forwarded or a style's key pays. Waiting requests are not
+cancelled. A blocked user's request is refused before the prompt filter, so it does not record a prompt event.
+
+Chat requests do not accept `proxied_account`, so they are not covered. An
+[IP block](moderation_operations.md#manual-controls) can stop a chat user whose address is forwarded.
+
 ## Errors
 
 | Code | Cause |
@@ -165,12 +187,13 @@ of its model starts a timeout only after [repeated rejections](moderation_operat
 | `401 InvalidAPIKey` | The API key does not belong to an account, including when a style's key would pay |
 | `403 NonServiceForbidden` | The account that would get the passkey does not have the service role |
 | `403 TimeoutIP`, `403 TimeoutProxiedAccount` | The address or the `proxied_account` is in timeout |
+| `403 ProxiedAccountBlocked` | Moderators blocked the `proxied_account` |
 | `429 TooManyPrompts`, `429 TooManyProxiedPrompts` | The account's concurrency limit, or its limit per proxied account, was reached |
 
 ## Sharp edges
 
-- A timeout applies to one `proxied_account` value. It does not apply when the service sends a new value for the same
-  person, or when the person can change the value or register with the service again.
+- A timeout or a restriction applies to one `proxied_account` value. It does not apply when the service sends a new
+  value for the same person, or when the person can change the value or register with the service again.
 - A `Proxied-For` value that is not a single address, such as a list or an address with a port, is accepted. IP range blocks
   do not match it, and a shared key's network allowlist refuses it.
 - The log line for an unknown passkey contains the rejected value, so a mistyped passkey is written to the server log.
