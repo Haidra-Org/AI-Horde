@@ -8,6 +8,8 @@
 -- service_user_id is the service account that sent proxied_account when another account paid for the request through a
 -- style's shared key. It is null when the service account paid, so existing rows are already correct.
 --
+-- proxied_concurrency limits the waiting generations of each proxied_account of a service. Null means that the limit is off.
+--
 -- Adding a nullable column without a default does not rewrite the table. It needs an ACCESS EXCLUSIVE lock for a moment.
 -- lock_timeout limits how long a statement waits for that lock, because submissions and worker pops queue behind a
 -- waiting ALTER. When the wait times out, the statement fails without changing the table.
@@ -16,6 +18,7 @@ SET lock_timeout = '3s';
 ALTER TABLE waiting_prompts ADD COLUMN IF NOT EXISTS service_user_id INTEGER;
 ALTER TABLE user_problem_jobs ADD COLUMN IF NOT EXISTS service_user_id INTEGER;
 ALTER TABLE prompt_moderation_events ADD COLUMN IF NOT EXISTS service_user_id INTEGER;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS proxied_concurrency INTEGER;
 
 -- Used by the account filter of the moderator listing. Only requests paid for by a style's shared key have a value.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_prompt_moderation_service_user_id

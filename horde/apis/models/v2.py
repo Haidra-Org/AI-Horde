@@ -1873,6 +1873,12 @@ class Models:
                     example=False,
                     description="If true, this user has not registered using an oauth service.",
                 ),
+                "proxied_concurrency": fields.Integer(
+                    description=(
+                        "(Privileged) The maximum number of waiting generations per proxied_account of this service account. "
+                        "They also count toward the account's concurrency. Null when the limit is off."
+                    ),
+                ),
                 "contact": fields.String(
                     example="email@example.com",
                     description="(Privileged) Contact details for the horde admins to reach the user in case of emergency.",
@@ -1901,6 +1907,14 @@ class Models:
                 "kudos": fields.Float(description="The amount of kudos to modify (can be negative)."),
                 "concurrency": fields.Integer(
                     description="The amount of concurrent request this user can have.",
+                    min=0,
+                    max=500,
+                ),
+                "proxied_concurrency": fields.Integer(
+                    description=(
+                        "The maximum number of waiting generations per proxied_account of this service account. They also count "
+                        "toward the account's concurrency. 0 removes the limit."
+                    ),
                     min=0,
                     max=500,
                 ),
@@ -2002,6 +2016,9 @@ class Models:
                 "concurrency": fields.Integer(
                     example=30,
                     description="The request concurrency this user has after this request.",
+                ),
+                "proxied_concurrency": fields.Integer(
+                    description="The new limit on waiting generations per proxied_account. 0 when the limit is off.",
                 ),
                 "usage_multiplier": fields.Float(
                     example=1.0,

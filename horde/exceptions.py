@@ -44,6 +44,7 @@ KNOWN_RC = [
     "TooLongUserName",
     "TooLongProxiedAccount",
     "InvalidProxiedAccountEncoding",
+    "TooManyProxiedPrompts",
     "NameAlreadyExists",
     "WorkerNameAlreadyExists",
     "TeamNameAlreadyExists",

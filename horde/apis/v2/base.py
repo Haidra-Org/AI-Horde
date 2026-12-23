@@ -757,6 +757,7 @@ class GenerateTemplate(Resource):
             else:
                 raise e.TooManyPrompts(self.username, wp_count + n, user_limit)
         self._enforce_sharedkey_concurrency(n)
+        self._enforce_proxied_concurrency(n)
         ip_timeout = CounterMeasures.retrieve_timeout(self.user_ip)
         # logger.warning(datetime.utcnow())
         if ip_timeout:
@@ -998,6 +999,29 @@ class GenerateTemplate(Resource):
                 f"This shared key is limited to {sharedkey.max_concurrency} waiting generations. "
                 f"This request would bring the total to {requested_total}.",
                 SharedKeyRefusal.CONCURRENCY_EXCEEDED,
+            )
+
+    def _enforce_proxied_concurrency(self, requested_generations: int) -> None:
+        """Refuse a request that would put one proxied account over its share of the service's concurrency limit.
+
+        The share is off by default and applies to requests that the service pays for.
+        """
+        proxied_account = self.args["proxied_account"]
+        proxied_limit = self.user.proxied_concurrency
+        if not proxied_account or proxied_limit is None or self.service_user_id is not None:
+            return
+        waiting = database.count_waiting_requests(user=self.user, request_type=self.gentype, proxied_account=proxied_account)
+        requested_total = waiting + requested_generations
+        if requested_total > proxied_limit:
+            raise e.TooManyPrompts(
+                self.username,
+                requested_total,
+                proxied_limit,
+                msg=(
+                    f"Parallel requests ({requested_total}) of this proxied_account exceeded the service's limit per user "
+                    f"({proxied_limit})."
+                ),
+                rc="TooManyProxiedPrompts",
             )
 
     def _handle_prompt_rejection(self, moderation_prompt: str, reason: PromptModerationReason) -> None:
@@ -3357,6 +3381,7 @@ class UserSingle(Resource):
     parser.add_argument("admin_comment", type=str, required=False, location="json")
     parser.add_argument("reset_suspicion", type=bool, required=False, location="json")
     parser.add_argument("generate_proxy_passkey", type=bool, required=False, location="json")
+    parser.add_argument("proxied_concurrency", type=int, required=False, location="json")
 
     decorators = [limiter.limit("60/minute", key_func=lim.get_request_path)]  # FIXME: required? #noqa PIE794
 
@@ -3412,6 +3437,13 @@ class UserSingle(Resource):
             user.concurrency = self.args.concurrency
             db.session.commit()
             ret_dict["concurrency"] = user.concurrency
+        if self.args.proxied_concurrency is not None:
+            if not admin.moderator:
+                raise e.NotModerator(admin.get_unique_alias(), "PUT UserSingle")
+            # 0 turns the limit off.
+            user.proxied_concurrency = self.args.proxied_concurrency or None
+            db.session.commit()
+            ret_dict["proxied_concurrency"] = self.args.proxied_concurrency
         if self.args.worker_invited is not None:
             if not admin.moderator:
                 raise e.NotModerator(admin.get_unique_alias(), "PUT UserSingle")

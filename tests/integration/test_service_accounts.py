@@ -268,6 +268,37 @@ class TestForwardedTextOrigin:
         assert ipaddress.ip_address(stored) == ipaddress.ip_address(long_form)
 
 
+class TestProxiedConcurrency:
+    """The optional limit per user keeps one user from filling the service's concurrency limit. It does not raise that limit."""
+
+    @staticmethod
+    def _submit(client: FlaskClient, api_key: str, user: str | None) -> str | None:
+        """Submit a request for two generations and return its return code."""
+        body = {**IMAGE_REQUEST, **({"proxied_account": user} if user is not None else {})}
+        return client.post(SUBMIT_PATH, json=body, headers=_headers(api_key)).get_json().get("rc")
+
+    def test_the_limit_per_user_is_off_until_a_moderator_sets_it(self, client: FlaskClient, api_key: str, service_account: ApiUser) -> None:
+        assert [self._submit(client, service_account.api_key, "ana") for _ in range(3)] == [None] * 3
+
+        assert _modify(client, service_account.api_key, service_account.id, proxied_concurrency=6).status_code == 403
+        assert _modify(client, api_key, service_account.id, proxied_concurrency=6).get_json() == {"proxied_concurrency": 6}
+        assert self._submit(client, service_account.api_key, "ana") == "TooManyProxiedPrompts"
+
+        assert _modify(client, api_key, service_account.id, proxied_concurrency=0).status_code == 200
+        assert self._submit(client, service_account.api_key, "ana") is None
+
+    def test_the_limit_per_user_applies_within_the_services_limit(
+        self, client: FlaskClient, api_key: str, service_account: ApiUser
+    ) -> None:
+        _modify(client, api_key, service_account.id, proxied_concurrency=2, concurrency=6)
+
+        assert self._submit(client, service_account.api_key, "ana") is None
+        assert self._submit(client, service_account.api_key, "ana") == "TooManyProxiedPrompts"
+        assert self._submit(client, service_account.api_key, "ben") is None
+        assert self._submit(client, service_account.api_key, None) is None
+        assert self._submit(client, service_account.api_key, "cem") == "TooManyPrompts"
+
+
 class TestRequestsPaidByAStyle:
     """A style's shared key pays for the request, so the paying account is not the service that sent it.
 
