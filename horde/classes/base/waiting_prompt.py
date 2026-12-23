@@ -399,6 +399,12 @@ class WaitingPrompt(db.Model):
     # the generation statistics on submit. No foreign key, so deleting a style leaves running requests alone.
     style_id = db.Column(uuid_column_type(), nullable=True)
     proxied_account = db.Column(db.String(MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS), nullable=True)
+    service_user_id: Mapped[int | None] = db.Column(db.Integer, nullable=True)
+    """The service account that sent ``proxied_account``, when another account pays through a style's shared key.
+
+    It is null when ``user_id`` is the service account. Like ``style_id``, it does not have a foreign key, so removing an account
+    does not affect running requests.
+    """
 
     tricked_workers: Mapped[list[WPTrickedWorkers]] = relationship(
         "WPTrickedWorkers",
@@ -679,7 +685,8 @@ class WaitingPrompt(db.Model):
             "extra_slow_workers": self.extra_slow_workers,
             "disable_batching": self.disable_batching,
             "webhook": self.webhook,
-            "proxied_account": self.proxied_account,
+            # When a style's key paid, the reader is the key's owner, who must not learn the service's user IDs.
+            "proxied_account": self.proxied_account if self.service_user_id is None else None,
             "extra_source_images": (self.extra_source_images or {}).get("esi"),
         }
 

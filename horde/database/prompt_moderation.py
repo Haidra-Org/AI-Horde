@@ -390,6 +390,7 @@ EVENT_COLUMN_RETENTION: Mapping[str, RetentionFate] = MappingProxyType(
         "ip_subject_key": RetentionFate.IDENTITY,
         "user_id": RetentionFate.IDENTITY,
         "proxied_account": RetentionFate.IDENTITY,
+        "service_user_id": RetentionFate.IDENTITY,
         "request_id": RetentionFate.IDENTITY,
         # Clearing it also releases the unique key, so a later report of the same job records a new event.
         "job_id": RetentionFate.IDENTITY,
@@ -537,7 +538,9 @@ class PromptEvidence:
     worker_id: str | None = None
     """The ID of the worker that reported the job."""
     proxied_account: str | None = None
-    """The account that proxied the request, if any."""
+    """The service account's ID for the user of the request, if any."""
+    service_user_id: int | None = None
+    """The ID of the service account that sent ``proxied_account``, when ``user_id`` is another account that paid."""
     ipaddr: str | None = None
     """The IP address from which the request originated, as the request reported it."""
     models: Sequence[str] | None = None
@@ -650,6 +653,7 @@ def record_prompt_evidence(evidence: PromptEvidence) -> int | None:
             job_id=evidence.job_id,
             worker_id=evidence.worker_id,
             proxied_account=evidence.proxied_account[:MAX_PROXIED_ACCOUNT_CHARACTERS] if evidence.proxied_account else None,
+            service_user_id=evidence.service_user_id,
             ipaddr=ip_subject,
             ip_subject_key=CounterMeasures.ip_subject_key(ip_subject),
             origin_text=subjectless_origin_text(evidence.ipaddr, ip_subject),
@@ -712,7 +716,7 @@ def get_prompt_events(
         limit: Maximum number of events in the page.
         before_id: Exclusive descending cursor; only events with a lower ID are returned.
         event_id: Restrict to one event.
-        user_id: Restrict to one account.
+        user_id: Restrict to one account. It matches the account that paid and the service account that sent the request.
         proxied_account: Restrict to one proxied account.
         ip_subject: Restrict to one IP subject (``CounterMeasures.parse_ip_subject``). It matches by address
             pseudonym, so an event stays selected after its address is removed.
@@ -731,7 +735,9 @@ def get_prompt_events(
     if event_id is not None:
         statement = statement.where(PromptModerationEvent.id == event_id)
     if user_id is not None:
-        statement = statement.where(PromptModerationEvent.user_id == user_id)
+        statement = statement.where(
+            or_(PromptModerationEvent.user_id == user_id, PromptModerationEvent.service_user_id == user_id),
+        )
     if proxied_account is not None:
         statement = statement.where(PromptModerationEvent.proxied_account == proxied_account)
     if ip_subject is not None:
@@ -767,6 +773,7 @@ def get_prompt_events(
                 "request_id": evidence.request_id,
                 "worker_id": evidence.worker_id,
                 "proxied_account": evidence.proxied_account,
+                "service_user_id": evidence.service_user_id,
                 "ipaddr": evidence.ipaddr,
                 "ip_subject_key": evidence.ip_subject_key,
                 "origin_text": evidence.origin_text,
@@ -848,14 +855,21 @@ def _account_restricted(user_id: ColumnElement[int]) -> ColumnElement[bool]:
     return or_(flagged, and_(~trusted, suspicions >= User.SUSPICION_THRESHOLD))
 
 
+def _submitter_restricted(record: type[PromptModerationEvent] | type[UserProblemJobs]) -> ColumnElement[bool]:
+    """Return whether the account that paid for the request, or the service account that sent it, is restricted."""
+    return or_(_account_restricted(record.user_id), _account_restricted(record.service_user_id))
+
+
 def _under_moderation_action() -> ColumnElement[bool]:
     """Return whether an event is under moderation action: it has a note, or its account is flagged or suspicious.
+
+    The account is the one that paid for the request or the service account that sent it.
 
     The evidence is kept to identify accounts attempting to generate illegal content and to enforce the restrictions
     that follow, and a restriction cannot be enforced against an account whose record is gone, so no retention step
     touches these events.
     """
-    return or_(_has_note(), _account_restricted(PromptModerationEvent.user_id))
+    return or_(_has_note(), _submitter_restricted(PromptModerationEvent))
 
 
 def _has_note() -> ColumnElement[bool]:
@@ -866,7 +880,7 @@ def _hold_source() -> ColumnElement[str | None]:
     """Return which ``_under_moderation_action`` predicate holds for an event, the note first, or null when neither does."""
     return case(
         (_has_note(), EvidenceHoldSource.NOTE.value),
-        (_account_restricted(PromptModerationEvent.user_id), EvidenceHoldSource.ACCOUNT_STATUS.value),
+        (_submitter_restricted(PromptModerationEvent), EvidenceHoldSource.ACCOUNT_STATUS.value),
         else_=None,
     )
 
@@ -890,14 +904,14 @@ def _ipaddr_redaction_due(cutoff: datetime) -> ColumnElement[bool]:
 
 
 def _problem_job_deletion_due(cutoff: datetime) -> ColumnElement[bool]:
-    return and_(UserProblemJobs.created < cutoff, ~_account_restricted(UserProblemJobs.user_id))
+    return and_(UserProblemJobs.created < cutoff, ~_submitter_restricted(UserProblemJobs))
 
 
 def _problem_job_ipaddr_redaction_due(cutoff: datetime) -> ColumnElement[bool]:
     return and_(
         UserProblemJobs.created < cutoff,
         or_(UserProblemJobs.ipaddr.is_not(None), UserProblemJobs.origin_text.is_not(None)),
-        ~_account_restricted(UserProblemJobs.user_id),
+        ~_submitter_restricted(UserProblemJobs),
     )
 
 

@@ -14,7 +14,7 @@ from enum import StrEnum
 from typing import Any
 
 import dateutil.relativedelta
-from sqlalchemy import Enum, UniqueConstraint, and_, exists, false, func, select
+from sqlalchemy import Enum, UniqueConstraint, and_, exists, false, func, or_, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, relationship
@@ -118,6 +118,11 @@ class UserProblemJobs(db.Model):
     """
     proxied_account = db.Column(db.String(255), nullable=True, index=True)
     """The account a service account submitted for, when it supplied one."""
+    service_user_id = db.Column(db.Integer, nullable=True)
+    """The service account that sent ``proxied_account``, when ``user_id`` paid through a style's shared key.
+
+    It is null when ``user_id`` is the service account.
+    """
     job_id = db.Column(uuid_column_type(), nullable=False)
     """The reported job.
 
@@ -1697,12 +1702,17 @@ class User(db.Model):
                 job_id=str(procgen.id),
                 worker_id=str(worker.id),
                 proxied_account=procgen.wp.proxied_account,
+                service_user_id=procgen.wp.service_user_id,
                 ipaddr=ipaddr,
                 models=models,
             ),
         )
+        # A style's shared key can pay for a service account's request. The service identifies the user who sent it, so
+        # the report counts against the service's user and not against the owner of the key.
+        service_account = db.session.get(User, procgen.wp.service_user_id) if procgen.wp.service_user_id is not None else None
+        reported_account = service_account or self
         # We do not report the admin as they do dev work often.
-        if self.id == 1:
+        if reported_account.id == 1:
             return
         origin = ipaddr
         ipaddr = CounterMeasures.ip_subject(origin)
@@ -1713,16 +1723,17 @@ class User(db.Model):
             job_id=procgen.id,
             worker_id=worker.id,
             proxied_account=procgen.wp.proxied_account,
+            service_user_id=procgen.wp.service_user_id,
         )
         db.session.add(new_problem_job)
         db.session.commit()
         HOURLY_THRESHOLD = 50
         DAILY_THRESHOLD = 200
-        redis_id = self.id
-        latest_user = self.get_unique_alias()
-        if self.service:
-            redis_id = f"{self.id}:{procgen.wp.proxied_account}"
-            latest_user = f"{self.get_unique_alias()}:{procgen.wp.proxied_account}"
+        redis_id = reported_account.id
+        latest_user = reported_account.get_unique_alias()
+        if reported_account.service or service_account is not None:
+            redis_id = f"{redis_id}:{procgen.wp.proxied_account}"
+            latest_user = f"{latest_user}:{procgen.wp.proxied_account}"
         loras = [lor["name"] for lor in procgen.wp.params.get("loras", [])]
 
         def alert(subject: str, count: int, threshold: int, window: str) -> str:
@@ -1744,11 +1755,16 @@ class User(db.Model):
         # Manual exception for pawky as they won't add proxied_accounts for a while
         # And I'm tired of seeing reports from their user instead of from IPs
         # TODO: Remove id check once pawkygame adds proxied_accounts
-        if not self.is_anon() and self.id != 1560:
+        if not reported_account.is_anon() and reported_account.id != 1560:
             account_subject = f"account {latest_user}"
-            user_count_q = UserProblemJobs.query.filter_by(
-                user_id=self.id,
-                proxied_account=procgen.wp.proxied_account,
+            # Count reports on requests that the account paid for itself, and on requests that it sent as a service while a
+            # style's key paid. A report of the second kind is not counted for the account that paid.
+            user_count_q = UserProblemJobs.query.filter(
+                UserProblemJobs.proxied_account == procgen.wp.proxied_account,
+                or_(
+                    and_(UserProblemJobs.user_id == reported_account.id, UserProblemJobs.service_user_id.is_(None)),
+                    UserProblemJobs.service_user_id == reported_account.id,
+                ),
             )
             user_hourly = user_count_q.filter(
                 UserProblemJobs.created > datetime.utcnow() - dateutil.relativedelta.relativedelta(hours=+1),

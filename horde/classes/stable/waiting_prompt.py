@@ -330,6 +330,8 @@ class ImageWaitingPrompt(WaitingPrompt):
                 proxied_account = ""
                 if self.proxied_account:
                     proxied_account = f":{self.proxied_account}"
+                if self.service_user_id is not None:
+                    proxied_account += f" (sent by service account #{self.service_user_id})"
                 # Materialise every ORM-driven value BEFORE string formatting.
                 # Each of ``self.user.get_unique_alias()``, ``self.get_model_names()``
                 # and iterating ``self.workers`` triggers a lazy-load, which checks

@@ -108,6 +108,13 @@ class PromptModerationEvent(db.Model):
             "id",
             postgresql_where=column("proxied_account").is_not(None),
         ),
+        # Used by the account filter, which also matches the service account of a request paid for by another account.
+        db.Index(
+            "ix_prompt_moderation_service_user_id",
+            "service_user_id",
+            "id",
+            postgresql_where=column("service_user_id").is_not(None),
+        ),
         # The address filter matches the pseudonym, and the address only on events without one. Every event captured
         # under a usable secret has a pseudonym, so the address index holds the remaining events alone.
         db.Index(
@@ -154,6 +161,11 @@ class PromptModerationEvent(db.Model):
     """The worker that reported the job. It identifies the reporter, not the subject of the evidence."""
     proxied_account: Mapped[str | None] = db.Column(db.Text)
     """The account a service account submitted for, when it supplied one."""
+    service_user_id: Mapped[int | None] = db.Column(db.Integer)
+    """The service account that sent ``proxied_account``, when ``user_id`` paid through a style's shared key.
+
+    It is null when ``user_id`` is the service account, and once the event is anonymized.
+    """
     ipaddr: Mapped[str | None] = db.Column(db.Text)
     """The request's IP subject (``CounterMeasures.ip_subject``), such as an IPv4 address or an IPv6 /64 network."""
     ip_subject_key: Mapped[str | None] = db.Column(db.String(IP_SUBJECT_KEY_CHARACTERS))
