@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import uuid
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -221,3 +223,43 @@ class TestStorableProxiedAccount:
         refused = client.post(SUBMIT_PATH, json=body, headers=_headers(service_account.api_key))
 
         assert (refused.status_code, refused.get_json()["rc"]) == (400, "InvalidProxiedAccountEncoding")
+
+
+@pytest.mark.usefixtures("accepted_passkeys")
+class TestForwardedTextOrigin:
+    """The service controls ``Proxied-For``, so a value that is not a short address must not make its requests fail."""
+
+    @pytest.fixture(autouse=True)
+    def _active_range_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Block a range, because every origin is compared with the ranges only while one is blocked."""
+        import fakeredis
+
+        from horde import countermeasures
+
+        monkeypatch.setattr(countermeasures, "ip_t_r", fakeredis.FakeStrictRedis())
+        countermeasures.CounterMeasures.set_block_timeout("192.0.2.0/24", minutes=5)
+
+    @staticmethod
+    def _stored_origin(app: Flask, client: FlaskClient, api_key: str, passkey: str, origin: str) -> str:
+        from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
+        from horde.flask import db
+
+        accepted = _submit_forwarded(client, api_key, passkey, origin)
+        assert accepted.status_code == 202, accepted.get_data(as_text=True)
+        with app.app_context():
+            return db.session.get(ImageWaitingPrompt, uuid.UUID(accepted.get_json()["id"])).ipaddr
+
+    @pytest.mark.parametrize("origin", ["203.0.113.5, 10.0.0.1", "x" * 60], ids=["address list", "long text"])
+    def test_text_is_stored_up_to_the_length_of_its_column(
+        self, app: Flask, client: FlaskClient, service_account: ApiUser, passkey: str, origin: str
+    ) -> None:
+        assert self._stored_origin(app, client, service_account.api_key, passkey, origin) == origin[:39]
+
+    def test_the_long_form_of_an_address_is_stored_as_the_same_address(
+        self, app: Flask, client: FlaskClient, service_account: ApiUser, passkey: str
+    ) -> None:
+        long_form = "0000:0000:0000:0000:0000:ffff:203.0.113.225"
+
+        stored = self._stored_origin(app, client, service_account.api_key, passkey, long_form)
+
+        assert ipaddress.ip_address(stored) == ipaddress.ip_address(long_form)
