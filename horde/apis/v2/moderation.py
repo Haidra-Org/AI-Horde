@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Expose moderator-only review of retained evidence, promotion candidates, paused workers and linked accounts, and
-moderator suspension of shared keys.
+"""Expose moderator-only review of retained evidence, promotion candidates, paused workers and linked accounts,
+moderator suspension of shared keys, and restrictions on single users of a service.
 
 Every resource here requires a moderator ``apikey``. Every response has ``Cache-Control: private, no-store``, because
 the payloads hold account identity, IP addresses, network pseudonyms, key policies and retained prompt text.
@@ -24,14 +24,19 @@ from horde import exceptions as e
 from horde import r2
 from horde.access_control import MODERATOR_SETTABLE_STATUSES, SharedKeyActor, SharedKeyLimits, SharedKeyStatus
 from horde.account_links import list_account_links, list_subject_accounts
-from horde.apis.v2.base import api, check_for_mod, models
+from horde.apis.models.v2 import UTCDateTime
+from horde.apis.v2.base import api, check_for_mod, check_proxied_account, models
 from horde.classes.base.prompt_moderation import MAX_NOTE_CHARACTERS, EvidenceTextState, PromptModerationReason
+from horde.classes.base.proxied_account import MAX_RESTRICTION_REASON_CHARACTERS, ProxiedAccountRestriction, RestrictionLevel
 from horde.classes.base.user import User, UserSharedKey
+from horde.classes.base.waiting_prompt import MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS
 from horde.countermeasures import CounterMeasures
 from horde.database import functions as database
 from horde.database import moderation as moderation_db
 from horde.database import prompt_moderation as evidence_db
+from horde.database import proxied_accounts
 from horde.database.sharedkeys import change_sharedkey_status
+from horde.end_user import blocked_refusals_key, proxied_account_timeout_key
 from horde.flask import db
 from horde.limiter import limiter
 from horde.suspicions import Suspicions
@@ -650,3 +655,127 @@ class OperationsAccountLinks(Resource):
             return {"user_id": self.args.user_id, "networks": networks, "accounts": []}, 200, PRIVATE_HEADERS
         accounts = [asdict(account) for account in list_subject_accounts(subject_key)]
         return {"user_id": None, "networks": [], "accounts": accounts}, 200, PRIVATE_HEADERS
+
+
+_restriction_input_model = api.model(
+    "ProxiedAccountRestrictionInput",
+    {
+        "service_user_id": fields.Integer(
+            required=True,
+            description="Service account that sends the user's requests. To restrict the user of an event, send the event's "
+            "service_user_id, or its user_id when service_user_id is null.",
+        ),
+        "proxied_account": fields.String(
+            required=True,
+            min_length=1,
+            max_length=MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS,
+            description="The service's ID for the user, matched exactly.",
+        ),
+        "level": fields.String(
+            required=True,
+            enum=[level.value for level in RestrictionLevel],
+            description="flagged: the user's image prompts are always filtered and the requests get the lowest priority. "
+            "blocked: the requests are refused. The user's evidence is kept at both levels. none: the restriction is lifted "
+            "and the user's timeout ends.",
+        ),
+        "reason": fields.String(
+            required=True,
+            min_length=1,
+            max_length=MAX_RESTRICTION_REASON_CHARACTERS,
+            description="The reason for the decision. Only moderators can view it.",
+        ),
+    },
+)
+_restriction_model = api.model(
+    "ProxiedAccountRestriction",
+    {
+        "id": fields.Integer(description="Decision identifier, also the pagination cursor."),
+        "service_user_id": fields.Integer(),
+        "proxied_account": fields.String(description="Null once retention cleared it from an old decision."),
+        "level": fields.String(enum=[level.value for level in RestrictionLevel]),
+        "reason": fields.String(),
+        "moderator_id": fields.Integer(description="Moderator who made the decision."),
+        "created": UTCDateTime(description="UTC time of the decision."),
+        "recent_refusals": fields.Integer(
+            description="Refused requests of a blocked user, counted for a day from the first one. A value above 0 means that "
+            "the service still sends them.",
+        ),
+    },
+)
+
+
+def _restriction_payloads(decisions: list[ProxiedAccountRestriction]) -> list[dict[str, Any]]:
+    refusals = CounterMeasures.read_counts([blocked_refusals_key(decision.id) for decision in decisions])
+    column_names = [name for name in _restriction_model if name != "recent_refusals"]
+    return [
+        {**{name: getattr(decision, name) for name in column_names}, "recent_refusals": recent_refusals}
+        for decision, recent_refusals in zip(decisions, refusals, strict=True)
+    ]
+
+
+class OperationsProxiedAccounts(Resource):
+    """Let moderators restrict single users of a service."""
+
+    decorators = _moderator_limits()
+
+    get_parser = reqparse.RequestParser()
+    _add_moderator_credentials(get_parser)
+    get_parser.add_argument("limit", default=50, type=int, required=False, help="Decisions per page (1-500).", location="args")
+    get_parser.add_argument("before_id", type=int, required=False, help="Exclusive descending cursor.", location="args")
+    get_parser.add_argument("service_user_id", type=int, required=False, help="Only users of this service account.", location="args")
+    get_parser.add_argument("proxied_account", type=str, required=False, help="Only this user of service_user_id.", location="args")
+    get_parser.add_argument(
+        "history",
+        type=inputs.boolean,
+        default=False,
+        required=False,
+        help="Also return superseded decisions and decisions that lifted a restriction.",
+        location="args",
+    )
+
+    @api.expect(get_parser)
+    @api.marshal_list_with(_restriction_model, code=200, description="Decisions, newest first")
+    @api.response(400, "Validation Error", models.response_model_error)
+    @api.response(401, "Invalid API Key", models.response_model_error)
+    @api.response(403, "Access Denied", models.response_model_error)
+    def get(self) -> tuple[list[dict[str, Any]], int, dict[str, str]]:
+        """Return moderator decisions about users of services, newest first."""
+        self.args = self.get_parser.parse_args()
+        check_for_mod(self.args.apikey, "GET OperationsProxiedAccounts")
+        _assert_page_bounds(self.args.limit, self.args.before_id, MAX_OPERATIONS_PAGE)
+        decisions = proxied_accounts.list_restrictions(
+            limit=self.args.limit,
+            before_id=self.args.before_id,
+            service_user_id=self.args.service_user_id,
+            proxied_account=self.args.proxied_account,
+            history=self.args.history,
+        )
+        return _restriction_payloads(decisions), 200, PRIVATE_HEADERS
+
+    put_parser = reqparse.RequestParser()
+    _add_moderator_credentials(put_parser)
+
+    @api.expect(put_parser, _restriction_input_model, validate=True)
+    @api.marshal_with(_restriction_model, code=200, description="The recorded decision")
+    @api.response(400, "Validation Error", models.response_model_error)
+    @api.response(401, "Invalid API Key", models.response_model_error)
+    @api.response(403, "Access Denied", models.response_model_error)
+    @api.response(404, "Account Not Found", models.response_model_error)
+    def put(self) -> tuple[dict[str, Any], int, dict[str, str]]:
+        """Flag, block or clear one user of a service. Every decision is kept, and the newest applies."""
+        moderator = check_for_mod(self.put_parser.parse_args().apikey, "PUT OperationsProxiedAccounts")
+        service_user_id, proxied_account = api.payload["service_user_id"], api.payload["proxied_account"]
+        level = RestrictionLevel(api.payload["level"])
+        _assert_note(api.payload["reason"], field="reason", maximum=MAX_RESTRICTION_REASON_CHARACTERS)
+        check_proxied_account(proxied_account)
+        _find_user_or_raise(service_user_id)
+        decision = proxied_accounts.restrict_proxied_account(
+            service_user_id=service_user_id,
+            proxied_account=proxied_account,
+            level=level,
+            reason=api.payload["reason"],
+            moderator_id=moderator.id,
+        )
+        if level is RestrictionLevel.NONE:
+            CounterMeasures.delete_timeout(proxied_account_timeout_key(service_user_id, proxied_account))
+        return _restriction_payloads([decision])[0], 200, PRIVATE_HEADERS

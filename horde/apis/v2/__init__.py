@@ -70,6 +70,7 @@ api.add_resource(moderation.OperationsPromptNotes, "/operations/moderation/promp
 api.add_resource(moderation.OperationsWorkerSuspicionEvents, "/operations/moderation/worker_suspicion_events")
 api.add_resource(moderation.OperationsSharedKey, "/operations/moderation/sharedkeys/<string:sharedkey_id>")
 api.add_resource(moderation.OperationsAccountLinks, "/operations/moderation/account_links")
+api.add_resource(moderation.OperationsProxiedAccounts, "/operations/moderation/proxied_accounts")
 api.add_resource(stable.Interrogate, "/interrogate/async")
 api.add_resource(stable.InterrogationStatus, "/interrogate/status/<string:id>")
 api.add_resource(stable.InterrogatePop, "/interrogate/pop")
