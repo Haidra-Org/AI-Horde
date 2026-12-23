@@ -95,7 +95,8 @@ from horde.database.kudos_retention import AccountingRetentionDisclosure
 from horde.database.prompt_moderation import PromptEvidence, PromptModerationReason, record_prompt_evidence
 from horde.database.sharedkeys import apply_policy_update, count_sharedkey_waiting, report_sharedkey_filtered_prompt
 from horde.detection import prompt_checker
-from horde.discord import moderation_event_url, send_problem_user_notification
+from horde.discord import describe_moderation_event, send_problem_user_notification
+from horde.end_user import EndUser
 from horde.enums import KudosEntryType
 from horde.flask import cache, db
 from horde.horde_redis import horde_redis as hr
@@ -687,6 +688,19 @@ class GenerateTemplate(Resource):
             check_proxied_account(proxied_account)
             if self.sender.id != self.user.id:
                 self.service_user_id = self.sender.id
+        # The service is the sender when the request has a proxied_account. Otherwise it is the owner of the passkey used to
+        # forward the address.
+        service_account_id = None
+        if proxied_account:
+            service_account_id = self.sender.id
+        elif self.proxied_request:
+            service_account_id = get_current_passkey_owner()
+        self.end_user = EndUser(
+            address=self.user_ip,
+            forwarded=self.proxied_request,
+            service_account_id=service_account_id,
+            proxied_account=proxied_account or None,
+        )
         if any(account.deleted for account in restricting_accounts):
             raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
         if self.args.extra_source_images is not None and len(self.args.extra_source_images) > 0:
@@ -758,15 +772,12 @@ class GenerateTemplate(Resource):
                 raise e.TooManyPrompts(self.username, wp_count + n, user_limit)
         self._enforce_sharedkey_concurrency(n)
         self._enforce_proxied_concurrency(n)
-        ip_timeout = CounterMeasures.retrieve_timeout(self.user_ip)
-        # logger.warning(datetime.utcnow())
-        if ip_timeout:
-            raise e.TimeoutIP(self.user_ip, ip_timeout)
+        self.end_user.check_timeout()
         # logger.warning(datetime.utcnow())
         # The Horde has no filter for text or chat prompts. The prompt checker and the replacement filter below are made
         # for image prompts. The filter removes punctuation and line breaks and appends a negative prompt, and the model
-        # check ignores everything after the first "###", which starts many instruction formats. A text filter needs its
-        # own explicit path here, so that a mark such as NSFW on a text model cannot apply the image filter by accident.
+        # check skips everything after the first "###", which starts many instruction formats. A text filter needs an
+        # explicit path here, so that a mark such as NSFW on a text model cannot apply the image filter by accident.
         if self.gentype == "text":
             return
         moderation_prompt = self.prompt
@@ -797,19 +808,13 @@ class GenerateTemplate(Resource):
                     upload_prompt(prompt_dict)
                     acting_sharedkey = self._get_acting_sharedkey()
                     # Report shared key prompts against the key and apply the timeout to the request IP.
-                    if acting_sharedkey is None:
-                        self.user.report_suspicion(1, Suspicions.CORRUPT_PROMPT)
-                    else:
+                    if acting_sharedkey is not None:
                         report_sharedkey_filtered_prompt(acting_sharedkey)
-                    logger.info(f"IP Address {self.user_ip} from user {self.username} going into timeout!")
-                    CounterMeasures.report_suspicion(self.user_ip)
+                    elif not proxied_account:
+                        # A service's user wrote this prompt, so the service does not get a suspicion. The evidence event records the user.
+                        self.user.report_suspicion(1, Suspicions.CORRUPT_PROMPT)
+                    self._time_out_end_user()
                 if self.proxied_request:
-                    sus = CounterMeasures.report_proxy_suspicion(request.remote_addr)
-                    if sus > 10:
-                        send_problem_user_notification(
-                            f"Proxy Service {get_current_passkey_owner()} from IP {request.remote_addr}"
-                            " has caused {sus} proxied IPs to be blocked due to suspicion in the last hour!",
-                        )
                     raise e.CorruptPrompt(self.username, self.user_ip, self.prompt, proxy_service_ip=request.remote_addr)
                 else:
                     raise e.CorruptPrompt(self.username, self.user_ip, self.prompt)
@@ -836,12 +841,6 @@ class GenerateTemplate(Resource):
                 if not if_nsfw_model:
                     msg = "To prevent generation of unethical images, we cannot allow this prompt."
                 if self.proxied_request:
-                    sus = CounterMeasures.report_proxy_suspicion(request.remote_addr)
-                    if sus > 10:
-                        send_problem_user_notification(
-                            f"Proxy Service {get_current_passkey_owner()} from IP {request.remote_addr}"
-                            " has caused {sus} proxied IPs to be blocked due to suspicion in the last hour!",
-                        )
                     raise e.CorruptPrompt(self.username, self.user_ip, self.prompt, message=msg, proxy_service_ip=request.remote_addr)
                 else:
                     raise e.CorruptPrompt(self.username, self.user_ip, self.prompt, message=msg)
@@ -883,6 +882,10 @@ class GenerateTemplate(Resource):
         if sender is None:
             raise e.InvalidAPIKey("generation")
         return sender, RequestPrincipal(user=sender, sharedkey=caller_sharedkey)
+
+    def _time_out_end_user(self) -> None:
+        logger.info(f"{self.end_user.timeout_key} from user {self.username} going into timeout!")
+        CounterMeasures.report_suspicion(self.end_user.timeout_key)
 
     def _record_generation_link(self) -> None:
         """Record the account on the request's network, for the linked-account policies.
@@ -1002,9 +1005,9 @@ class GenerateTemplate(Resource):
             )
 
     def _enforce_proxied_concurrency(self, requested_generations: int) -> None:
-        """Refuse a request that would put one proxied account over its share of the service's concurrency limit.
+        """Refuse a request that would put one proxied account over the service's ``proxied_concurrency``.
 
-        The share is off by default and applies to requests that the service pays for.
+        The limit is off by default and applies only to requests paid for by the service.
         """
         proxied_account = self.args["proxied_account"]
         proxied_limit = self.user.proxied_concurrency
@@ -1025,20 +1028,22 @@ class GenerateTemplate(Resource):
             )
 
     def _handle_prompt_rejection(self, moderation_prompt: str, reason: PromptModerationReason) -> None:
-        """Record a prompt rejection's evidence and apply the model-path timeout.
+        """Record a prompt rejection's evidence, count it for the notices to moderators and apply the timeout for model rejections.
 
         A model rejection past ``MODEL_REJECTION_TIMEOUT_THRESHOLD`` in the window, or any model rejection in raid mode,
-        times out the address. A filter rejection's timeout stays with its caller, and a moderator's rejections are
-        exempt. The first timeout of a subject in the window sends moderators one notice.
+        times out the end user. The caller applies the timeout of a filter rejection, and a moderator's rejections are
+        exempt. The first timeout in the window sends moderators one notice, unless ``EndUser`` sends the notices
+        about the person.
 
         Args:
-            moderation_prompt: Moderation input the rejection was decided on.
+            moderation_prompt: The moderation input that was rejected.
             reason: Why the prompt was rejected.
         """
         event_id = self._record_prompt_rejection(moderation_prompt, reason)
+        self.end_user.report_rejection(event_id)
         if reason is not PromptModerationReason.MODEL_REJECTION or self.principal.moderator:
             return
-        rejection_count = CounterMeasures.count_model_rejection(self.user_ip)
+        rejection_count = CounterMeasures.count_model_rejection(self.end_user.timeout_key)
         timeout_threshold = prompt_moderation.MODEL_REJECTION_TIMEOUT_THRESHOLD
         # Raid mode times out every model rejection, as the filter path always does; the flag is one
         # single-row query on a path that is already refusing the request.
@@ -1046,11 +1051,11 @@ class GenerateTemplate(Resource):
             timeout_threshold = 0
         if rejection_count <= timeout_threshold:
             return
-        logger.info(f"IP Address {self.user_ip} from user {self.username} going into timeout!")
-        CounterMeasures.report_suspicion(self.user_ip)
-        if CounterMeasures.claim_model_rejection_notice(self.user_ip):
+        self._time_out_end_user()
+        if CounterMeasures.claim_model_rejection_notice(self.end_user.timeout_key):
             moderation_countermeasures.add(1, {"horde.action": "timeout"})
-            self._notify_model_rejection_timeout(rejection_count, timeout_threshold, event_id)
+            if self.end_user.service_account_id is None:
+                self._notify_model_rejection_timeout(rejection_count, timeout_threshold, event_id)
 
     def _notify_model_rejection_timeout(self, rejection_count: int, timeout_threshold: int, event_id: int | None) -> None:
         """Send moderators the notice that the request's IP subject was timed out for model rejections.
@@ -1074,12 +1079,7 @@ class GenerateTemplate(Resource):
             lines.append(f"IP timeout: model rejections past {timeout_threshold} per hour time out the address.")
         # The event carries the full pseudonym, so its review link is what lets a moderator list the subject's
         # events; the notice itself shows only a prefix.
-        if event_id is None:
-            lines.append("Latest: event unavailable (evidence write failed).")
-        else:
-            review_url = moderation_event_url(event_id)
-            lines.append(f"Latest: event {event_id}.")
-            lines.append(f"Review: {review_url}" if review_url else f"Review: event {event_id} in the frontpage Prompts tab.")
+        lines.extend(describe_moderation_event(event_id))
         mute_minutes = int(REJECTION_WINDOW.total_seconds() // 60)
         lines.append(f"Muted for this subject for {mute_minutes} minutes.")
         send_problem_user_notification("\n".join(lines))

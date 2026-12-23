@@ -99,6 +99,9 @@ The IPv4 space is small enough to enumerate, so a pseudonym keyed with a publish
 IP_SUBJECT_KEY_LABEL: bytes = b"AI-Horde moderation IP subject key"
 """The domain-separation label hashed before every IP subject, so no other use of the secret yields the same value."""
 
+PROXIED_ACCOUNT_KEY_LABEL: bytes = b"AI-Horde moderation proxied account key"
+"""The domain-separation label hashed before every proxied account, so its pseudonyms differ from those of addresses."""
+
 
 def load_ip_subject_key_secret(environ: Mapping[str, str] = os.environ) -> bytes | None:
     """Return the secret that keys address pseudonyms, or None when the deployment has no private secret.
@@ -126,11 +129,13 @@ IP_SUBJECT_KEY_SECRET: bytes | None = load_ip_subject_key_secret()
 MODEL_REJECTION_COUNT_KEY_PREFIX: str = "model_rejections:"
 """Prefix of the per-subject model rejection counters in the suspicion Redis.
 
-``report_suspicion`` and ``report_proxy_suspicion`` key that database by bare address, so the prefix keeps a counter
-from ever being read as a suspicion level.
+``report_suspicion`` keys that database by bare address or service user, so the prefix keeps a counter from ever being
+read as a suspicion level.
 """
 MODEL_REJECTION_NOTICE_KEY_PREFIX: str = "model_rejection_notice:"
 """Prefix of the keys muting repeat moderator notices about one subject's model rejection timeout."""
+PROXIED_ACCOUNT_PREFIX: str = "proxied_account:"
+"""Prefix of the keys used for one user of a service in place of an address (``EndUser.timeout_key``)."""
 REJECTION_WINDOW: timedelta = timedelta(hours=1)
 """How long a subject's rejection count and notice mute last.
 
@@ -211,7 +216,7 @@ class CounterMeasures:
 
     @staticmethod
     def report_suspicion(ipaddr):
-        """Increases the suspicion of an IP in redis temporarily"""
+        """Increases the suspicion of an IP, or of a service's user, in redis temporarily"""
         if not ip_s_r:
             global test_timeout
             # Bounded growth: without a cap this doubles every call and never
@@ -238,24 +243,6 @@ class CounterMeasures:
         return timeout
 
     @staticmethod
-    def report_proxy_suspicion(ipaddr):
-        """Increases the suspicion of proxy service's IP in redis temporarily"""
-        if not ip_s_r:
-            global test_timeout
-            test_timeout = min(test_timeout + test_timeout + 1, MAX_TEST_TIMEOUT)
-            timeout = test_timeout * 3
-            logger.debug(f"Redis not available, so setting test_timeout to {test_timeout}")
-            CounterMeasures.set_timeout(ipaddr, timeout)
-            return test_timeout
-        current_suspicion = ip_s_r.get(ipaddr)
-        if current_suspicion is None:
-            current_suspicion = 0
-        current_suspicion = int(current_suspicion)
-        suspicion_timeout = 1
-        ip_s_r.setex(ipaddr, timedelta(hours=suspicion_timeout), current_suspicion + 1)
-        return current_suspicion
-
-    @staticmethod
     def retrieve_suspicion(ipaddr):
         """Checks the current suspicion of an IP address"""
         if not ip_s_r:
@@ -266,55 +253,67 @@ class CounterMeasures:
         return int(current_suspicion)
 
     @staticmethod
-    def count_model_rejection(ipaddr: str | None) -> int:
-        """Count one model rejection against the address's IP subject and return the subject's count in the window.
-
-        Only model rejections are counted, because a filter rejection times out the address on its own. The window is
-        ``REJECTION_WINDOW`` from the first counted rejection.
+    def count_in_window(key: str, window: timedelta = REJECTION_WINDOW) -> int:
+        """Increment a counter that expires one window after its first increment, and return its value.
 
         Args:
-            ipaddr: Request origin as the request reported it.
+            key: The counter's key in the suspicion Redis.
+            window: The time from the first increment until the counter expires.
 
         Returns:
-            The model rejections counted for the subject in the window, including this one; 0 when the suspicion Redis is
-            unavailable or fails, or the origin has no IP subject.
+            The count including this one, or 0 when the suspicion Redis is unavailable or fails.
         """
-        subject = CounterMeasures.ip_subject(ipaddr)
-        if not ip_s_r or subject is None:
+        if not ip_s_r:
             return 0
-        key = f"{MODEL_REJECTION_COUNT_KEY_PREFIX}{subject}"
         # The rejection is answered whatever Redis does, so a Redis failure only skips the countermeasure. The
         # window is set before the increment, so a failure between the two can never leave a counter without an
         # expiry, which would count the subject's rejections forever.
         try:
-            ip_s_r.set(key, 0, ex=REJECTION_WINDOW, nx=True)
-            count = int(ip_s_r.incr(key))
+            ip_s_r.set(key, 0, ex=window, nx=True)
+            return int(ip_s_r.incr(key))
         except redis.RedisError as error:
-            logger.warning(f"Model rejection count failed ({type(error).__name__})")
+            logger.warning(f"Countermeasure count failed ({type(error).__name__})")
             return 0
-        return count
 
     @staticmethod
-    def claim_model_rejection_notice(ipaddr: str | None) -> bool:
-        """Return whether a moderator notice about the model rejection timeout on the address's IP subject is due.
+    def _rejection_subject(origin: str | None) -> str | None:
+        """Return the origin's IP subject, or the origin itself when it is the key of a service's user."""
+        if origin is not None and origin.startswith(PROXIED_ACCOUNT_PREFIX):
+            return origin
+        return CounterMeasures.ip_subject(origin)
+
+    @staticmethod
+    def count_model_rejection(origin: str | None) -> int:
+        """Count one model rejection against its subject and return the subject's count in the window.
+
+        Only model rejections are counted, because every filter rejection already times out its subject. The window is
+        ``REJECTION_WINDOW`` from the first counted rejection.
+
+        Args:
+            origin: Request origin as the request reported it, or the key of a service's user.
+
+        Returns:
+            The model rejections counted for the subject in the window, including this one. It is 0 when the suspicion
+            Redis is unavailable or fails, or the origin does not have a subject.
+        """
+        subject = CounterMeasures._rejection_subject(origin)
+        return CounterMeasures.count_in_window(f"{MODEL_REJECTION_COUNT_KEY_PREFIX}{subject}") if subject is not None else 0
+
+    @staticmethod
+    def claim_model_rejection_notice(origin: str | None) -> bool:
+        """Return whether a moderator notice about the model rejection timeout on the origin's subject is due.
 
         The first claim for a subject in ``REJECTION_WINDOW`` succeeds and mutes later ones.
 
         Args:
-            ipaddr: Request origin as the request reported it.
+            origin: Request origin as the request reported it, or the key of a service's user.
 
         Returns:
-            True for the first claim in the window; False after it, or when the suspicion Redis is unavailable or
-            fails, or the origin has no IP subject.
+            True for the first claim in the window. False after it, or when the suspicion Redis is unavailable or
+            fails, or the origin does not have a subject.
         """
-        subject = CounterMeasures.ip_subject(ipaddr)
-        if not ip_s_r or subject is None:
-            return False
-        try:
-            return bool(ip_s_r.set(f"{MODEL_REJECTION_NOTICE_KEY_PREFIX}{subject}", 1, ex=REJECTION_WINDOW, nx=True))
-        except redis.RedisError as error:
-            logger.warning(f"Model rejection notice claim failed ({type(error).__name__})")
-            return False
+        subject = CounterMeasures._rejection_subject(origin)
+        return subject is not None and CounterMeasures.count_in_window(f"{MODEL_REJECTION_NOTICE_KEY_PREFIX}{subject}") == 1
 
     @staticmethod
     def set_timeout(ipaddr, minutes):
@@ -535,4 +534,20 @@ class CounterMeasures:
         if subject is None or IP_SUBJECT_KEY_SECRET is None:
             return None
         message = IP_SUBJECT_KEY_LABEL + b"\x00" + subject.encode()
+        return hmac.new(IP_SUBJECT_KEY_SECRET, message, hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def proxied_account_key(service_user_id: int, proxied_account: str) -> str | None:
+        """Return the pseudonym of one user of a service. It is a keyed hash, like ``ip_subject_key``.
+
+        Args:
+            service_user_id: The service account.
+            proxied_account: The service's ID for the user.
+
+        Returns:
+            The pseudonym as 64 hexadecimal characters, or None when the deployment does not have a usable secret.
+        """
+        if IP_SUBJECT_KEY_SECRET is None:
+            return None
+        message = b"\x00".join((PROXIED_ACCOUNT_KEY_LABEL, str(service_user_id).encode(), proxied_account.encode()))
         return hmac.new(IP_SUBJECT_KEY_SECRET, message, hashlib.sha256).hexdigest()

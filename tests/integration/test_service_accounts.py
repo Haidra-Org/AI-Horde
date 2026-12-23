@@ -17,7 +17,7 @@ import pytest
 from horde.classes.base.waiting_prompt import MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS
 from horde.database.prompt_moderation import apply_evidence_retention
 from tests.fixture_types import ApiUser, MakeApiUser
-from tests.integration.test_prompt_moderation import EVENTS_URL, _patch_checker, _policy, _record_aged, _stored
+from tests.integration.test_prompt_moderation import EVENTS_URL, TEST_IP_SUBJECT_SECRET, _patch_checker, _policy, _record_aged, _stored
 from tests.integration.test_request_parameters import IMAGE_REQUEST, TEXT_REQUEST
 
 if TYPE_CHECKING:
@@ -266,6 +266,246 @@ class TestForwardedTextOrigin:
         stored = self._stored_origin(app, client, service_account.api_key, passkey, long_form)
 
         assert ipaddress.ip_address(stored) == ipaddress.ip_address(long_form)
+
+
+@pytest.mark.usefixtures("accepted_passkeys")
+class TestProxyServiceNotice:
+    """Moderators get at most one notice an hour about each user of a service, from the user's third rejection."""
+
+    @pytest.fixture
+    def notices(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Count rejections in fakeredis and capture the notices. Timeouts are off, so that every prompt is checked."""
+        import fakeredis
+
+        from horde import countermeasures, end_user
+        from horde.apis.v2 import base
+
+        sent: list[str] = []
+        monkeypatch.setattr(countermeasures, "ip_s_r", fakeredis.FakeStrictRedis())
+        monkeypatch.setattr(countermeasures, "ip_t_r", None)
+        monkeypatch.setattr(countermeasures, "IP_SUBJECT_KEY_SECRET", TEST_IP_SUBJECT_SECRET)
+        monkeypatch.setattr(base, "upload_prompt", lambda *_: None)
+        monkeypatch.setattr(end_user, "send_problem_user_notification", sent.append)
+        return sent
+
+    @pytest.mark.parametrize(
+        ("suspicion", "checker_results"),
+        [
+            (2, {}),
+            (0, {"check_nsfw_model_block": True, "nsfw_model_prompt_replace": None}),
+        ],
+        ids=["prompt filter", "model rejection"],
+    )
+    def test_a_users_third_rejection_sends_the_only_notice_of_the_hour(
+        self,
+        client: FlaskClient,
+        service_account: ApiUser,
+        passkey: str,
+        monkeypatch: pytest.MonkeyPatch,
+        notices: list[str],
+        suspicion: int,
+        checker_results: dict[str, Any],
+    ) -> None:
+        from horde.countermeasures import CounterMeasures
+
+        _patch_checker(monkeypatch, suspicion, **checker_results)
+
+        def reject(user: str) -> None:
+            rejected = _submit_forwarded(
+                client, service_account.api_key, passkey, "203.0.113.100", proxied_account=user, replacement_filter=False
+            )
+            assert rejected.get_json()["rc"] == "CorruptPrompt"
+
+        for user in ("ana", "ben", "ana", "ben"):
+            reject(user)
+        assert notices == []
+
+        for _ in range(8):
+            reject("ana")
+        (notice,) = notices
+        user_key = CounterMeasures.proxied_account_key(service_account.id, "ana")
+        assert f"service account #{service_account.id}\nProxied account {user_key[:12]} had 3 rejected prompts" in notice
+        assert "ana" not in notice
+
+        reject("ben")
+        assert len(notices) == 2
+
+    def test_many_users_with_one_rejection_each_send_one_notice_about_the_service(
+        self, client: FlaskClient, service_account: ApiUser, monkeypatch: pytest.MonkeyPatch, notices: list[str]
+    ) -> None:
+        """A service that sends a new ID with each request causes this pattern. Timeouts do not work for such a service."""
+        from horde.end_user import ServiceNoticeThresholds
+
+        _patch_checker(monkeypatch, 2)
+
+        def reject(user: str) -> None:
+            body = {**IMAGE_REQUEST, "proxied_account": user, "replacement_filter": False}
+            assert client.post(SUBMIT_PATH, json=body, headers=_headers(service_account.api_key)).get_json()["rc"] == "CorruptPrompt"
+
+        for index in range(ServiceNoticeThresholds.REJECTED_USERS - 1):
+            reject(f"visit-{index}")
+        reject("visit-0")
+        assert notices == []
+
+        for index in range(10):
+            reject(f"later-visit-{index}")
+        (notice,) = notices
+        assert f"service account #{service_account.id}\n{ServiceNoticeThresholds.REJECTED_USERS} different users" in notice
+
+    def test_users_without_a_proxied_account_are_told_apart_by_address(
+        self, client: FlaskClient, service_account: ApiUser, passkey: str, monkeypatch: pytest.MonkeyPatch, notices: list[str]
+    ) -> None:
+        _patch_checker(monkeypatch, 2)
+
+        for address in ("203.0.113.101", "203.0.113.102", "203.0.113.103", "203.0.113.101", "203.0.113.101"):
+            _submit_forwarded(client, service_account.api_key, passkey, address, replacement_filter=False)
+
+        (notice,) = notices
+        assert f"service account #{service_account.id}" in notice
+        assert "203.0.113.101" not in notice
+
+
+class TestProxiedAccountTimeout:
+    """A service that cannot forward addresses sends every request from one address, so a timeout applies to its user."""
+
+    @pytest.fixture(autouse=True)
+    def _countermeasures(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import fakeredis
+
+        from horde import countermeasures, end_user
+        from horde.apis.v2 import base
+
+        monkeypatch.setattr(countermeasures, "ip_s_r", fakeredis.FakeStrictRedis())
+        monkeypatch.setattr(countermeasures, "ip_t_r", fakeredis.FakeStrictRedis())
+        monkeypatch.setattr(base, "upload_prompt", lambda *_: None)
+        monkeypatch.setattr(end_user, "send_problem_user_notification", lambda *_: None)
+
+    @staticmethod
+    def _submit(client: FlaskClient, api_key: str, user: str | None, path: str = SUBMIT_PATH) -> tuple[int, str | None]:
+        body = dict(IMAGE_REQUEST if path == SUBMIT_PATH else TEXT_REQUEST)
+        if user is not None:
+            body["proxied_account"] = user
+        if path == SUBMIT_PATH:
+            body["replacement_filter"] = False
+        response = client.post(path, json=body, headers=_headers(api_key), environ_base={"REMOTE_ADDR": PROXY_ADDRESS})
+        return response.status_code, response.get_json().get("rc")
+
+    def test_a_rejected_prompt_times_out_its_user_and_not_the_others(
+        self, client: FlaskClient, service_account: ApiUser, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as rejecting:
+            _patch_checker(rejecting, 2)
+            assert self._submit(client, service_account.api_key, "ana") == (400, "CorruptPrompt")
+
+        assert self._submit(client, service_account.api_key, "ana") == (403, "TimeoutProxiedAccount")
+        assert self._submit(client, service_account.api_key, "ana", TEXT_SUBMIT_PATH)[1] == "TimeoutProxiedAccount"
+        assert self._submit(client, service_account.api_key, "ben") == (202, None)
+        assert self._submit(client, service_account.api_key, None) == (202, None)
+
+    def test_a_rejected_prompt_is_recorded_for_its_user_and_does_not_add_a_suspicion_to_the_service(
+        self, app: Flask, client: FlaskClient, api_key: str, service_account: ApiUser, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from horde.classes.base.user import User
+        from horde.flask import db
+
+        def suspicions() -> int:
+            with app.app_context():
+                return db.session.get(User, service_account.id).get_suspicion()
+
+        _patch_checker(monkeypatch, 2)
+        self._submit(client, service_account.api_key, "ana")
+        query = {"user_id": service_account.id, "proxied_account": "ana"}
+        events = client.get(EVENTS_URL, query_string=query, headers=_headers(api_key)).get_json()["events"]
+        assert [event["reason"] for event in events] == ["filter_rejection"]
+        assert suspicions() == 0
+
+        self._submit(client, service_account.api_key, None)
+        assert suspicions() == 1
+
+    def test_repeated_model_rejections_time_out_their_user_and_not_the_others(
+        self, client: FlaskClient, service_account: ApiUser, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from horde.database import prompt_moderation
+
+        monkeypatch.setattr(prompt_moderation, "MODEL_REJECTION_TIMEOUT_THRESHOLD", 1)
+        with monkeypatch.context() as rejecting:
+            _patch_checker(rejecting, 0, check_nsfw_model_block=True, nsfw_model_prompt_replace=None)
+            for _ in range(2):
+                assert self._submit(client, service_account.api_key, "ana") == (400, "CorruptPrompt")
+
+        assert self._submit(client, service_account.api_key, "ana") == (403, "TimeoutProxiedAccount")
+        assert self._submit(client, service_account.api_key, "ben") == (202, None)
+
+    def test_a_rejected_prompt_without_a_user_times_out_the_services_address(
+        self, client: FlaskClient, service_account: ApiUser, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as rejecting:
+            _patch_checker(rejecting, 2)
+            self._submit(client, service_account.api_key, None)
+
+        assert self._submit(client, service_account.api_key, "ben") == (403, "TimeoutIP")
+
+    @pytest.mark.usefixtures("accepted_passkeys")
+    @pytest.mark.parametrize("forwarded", ["unknown", "", "203.0.113.9:443"], ids=["text", "empty", "address with a port"])
+    def test_a_forwarded_value_that_is_not_an_address_does_not_time_out_the_other_users(
+        self, client: FlaskClient, service_account: ApiUser, passkey: str, monkeypatch: pytest.MonkeyPatch, forwarded: str
+    ) -> None:
+        def submit(user: str) -> str | None:
+            sent = _submit_forwarded(client, service_account.api_key, passkey, forwarded, proxied_account=user, replacement_filter=False)
+            return sent.get_json().get("rc")
+
+        with monkeypatch.context() as rejecting:
+            _patch_checker(rejecting, 2)
+            submit("ana")
+
+        assert submit("ana") == "TimeoutProxiedAccount"
+        assert submit("ben") is None
+
+    @pytest.mark.usefixtures("accepted_passkeys")
+    def test_a_forwarded_text_does_not_time_out_the_users_of_another_service(
+        self,
+        app: Flask,
+        client: FlaskClient,
+        service_account: ApiUser,
+        passkey: str,
+        make_api_user: MakeApiUser,
+        settle_kudos: Callable[[], int],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Without a ``proxied_account``, the timeout applies to all users of the service who have the same forwarded text."""
+        from horde.apis import request_utils
+
+        other_service = make_api_user(kudos=100_000, service=True)
+        settle_kudos()
+        created = _modify(client, other_service.api_key, other_service.id, generate_proxy_passkey=True)
+        other_passkey = created.get_json()["proxy_passkey"]
+        request_utils.get_cached_passkeys().passkeys = _accepted_passkeys(app)
+
+        def submit(service: ApiUser, service_passkey: str) -> str | None:
+            sent = _submit_forwarded(client, service.api_key, service_passkey, "unknown", replacement_filter=False)
+            return sent.get_json().get("rc")
+
+        with monkeypatch.context() as rejecting:
+            _patch_checker(rejecting, 2)
+            submit(service_account, passkey)
+
+        assert submit(service_account, passkey) == "TimeoutIP"
+        assert submit(other_service, other_passkey) is None
+
+    @pytest.mark.usefixtures("accepted_passkeys")
+    def test_a_forwarded_request_times_out_the_forwarded_address(
+        self, client: FlaskClient, service_account: ApiUser, passkey: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def submit(address: str) -> str | None:
+            sent = _submit_forwarded(client, service_account.api_key, passkey, address, proxied_account="ana", replacement_filter=False)
+            return sent.get_json().get("rc")
+
+        with monkeypatch.context() as rejecting:
+            _patch_checker(rejecting, 2)
+            submit("203.0.113.120")
+
+        assert submit("203.0.113.120") == "TimeoutIP"
+        assert submit("203.0.113.121") is None
 
 
 class TestProxiedConcurrency:
