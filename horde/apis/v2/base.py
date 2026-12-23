@@ -72,7 +72,12 @@ from horde.classes.base.style_contract import (
 )
 from horde.classes.base.team import Team, find_team_by_id, find_team_by_name, get_all_teams
 from horde.classes.base.user import User, UserSharedKey
-from horde.classes.base.waiting_prompt import WaitingPrompt, read_active_upfront_hold_ids, upfront_hold_id
+from horde.classes.base.waiting_prompt import (
+    MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS,
+    WaitingPrompt,
+    read_active_upfront_hold_ids,
+    upfront_hold_id,
+)
 from horde.classes.base.worker import (
     MAX_WORKER_NAME_CHARACTERS,
     EligibilitySkipReason,
@@ -302,6 +307,24 @@ def _is_storable_text(value: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def check_proxied_account(proxied_account: str) -> None:
+    """Refuse a ``proxied_account`` that cannot be stored.
+
+    Raises:
+        e.BadRequest: The value is longer than its column or cannot be encoded.
+    """
+    if len(proxied_account) > MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS:
+        raise e.BadRequest(
+            f"proxied_account can have at most {MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS} characters.",
+            rc="TooLongProxiedAccount",
+        )
+    if not _is_storable_text(proxied_account):
+        raise e.BadRequest(
+            "proxied_account contains characters that cannot be encoded (unpaired UTF-16 surrogates).",
+            rc="InvalidProxiedAccountEncoding",
+        )
 
 
 def commit_request_cancellation(wp) -> bool:
@@ -654,6 +677,8 @@ class GenerateTemplate(Resource):
         self.principal = RequestPrincipal(user=self.user, sharedkey=acting_sharedkey)
         if not self.principal.service and self.args["proxied_account"]:
             raise e.BadRequest(message="Only service accounts can provide a proxied_account value.", rc="OnlyServiceAccountProxy")
+        if self.args["proxied_account"]:
+            check_proxied_account(self.args["proxied_account"])
         if self.user.deleted:
             raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
         if self.args.extra_source_images is not None and len(self.args.extra_source_images) > 0:
