@@ -84,6 +84,7 @@ class MakeApiUser(Protocol):
         trusted: bool = False,
         moderator: bool = False,
         customizer: bool = False,
+        service: bool = False,
         kudos: int = 0,
     ) -> ApiUser:
         """Create a registered user at the requested privilege and kudos level."""

@@ -4135,13 +4135,20 @@ def get_worker_messages(user_id=None, worker_id=None, validity="all", page=0):
 
 
 def get_all_users_passkeys():
-    """Retrieves all users passkeys."""
-    return {
-        user.id: user.proxy_passkey
-        for user in db.session.query(User.proxy_passkey, User.id, User.flagged)
-        .filter(
-            User.proxy_passkey.is_not(None),
-        )
-        .all()
-        if user.flagged is False or user.flagged is None
-    }
+    """Return the accepted proxy passkeys, keyed by the id of the account that owns each one.
+
+    A passkey is accepted only while its account has the service role and is neither flagged nor marked as deleted. A
+    passkey lets its holder choose the address used for IP timeouts and moderation records, so it must stop working when
+    the account loses the right to create one.
+
+    Returns:
+        The accepted passkeys by account id.
+    """
+    passkey_rows = db.session.query(User.id, User.proxy_passkey).filter(
+        User.proxy_passkey.is_not(None),
+        # Each role expression is null for an account without the role, so a plain negation would drop that account.
+        User.service.is_(True),
+        User.flagged.is_not(True),
+        User.deleted.is_not(True),
+    )
+    return {user_id: proxy_passkey for user_id, proxy_passkey in passkey_rows}

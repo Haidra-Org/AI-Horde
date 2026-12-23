@@ -3447,8 +3447,8 @@ class UserSingle(Resource):
         if self.args.generate_proxy_passkey is not None:
             if not admin.moderator and admin != user:
                 raise e.NotModerator(admin.get_unique_alias(), "PUT UserSingle")
-            if not admin.service:
-                raise e.Forbidden("Only Service Accounts can set a proxy passkey", rc="NonServiceForbidden")
+            if not user.service:
+                raise e.Forbidden("Only Service Accounts can have a proxy passkey", rc="NonServiceForbidden")
             user.generate_proxy_passkey()
             ret_dict["proxy_passkey"] = user.proxy_passkey
         if self.args.undelete is not None:
