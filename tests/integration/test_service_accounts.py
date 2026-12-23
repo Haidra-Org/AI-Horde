@@ -15,6 +15,7 @@ import pytest
 
 from horde.classes.base.waiting_prompt import MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS
 from tests.fixture_types import ApiUser, MakeApiUser
+from tests.integration.test_prompt_moderation import _patch_checker
 from tests.integration.test_request_parameters import IMAGE_REQUEST, TEXT_REQUEST
 
 if TYPE_CHECKING:
@@ -263,3 +264,102 @@ class TestForwardedTextOrigin:
         stored = self._stored_origin(app, client, service_account.api_key, passkey, long_form)
 
         assert ipaddress.ip_address(stored) == ipaddress.ip_address(long_form)
+
+
+class TestRequestsPaidByAStyle:
+    """A style's shared key pays for the request, so the account that pays did not send it."""
+
+    @pytest.fixture
+    def style_owner(self, make_api_user: MakeApiUser, settle_kudos: Callable[[], int]) -> ApiUser:
+        owner = make_api_user(kudos=100_000, customizer=True)
+        settle_kudos()
+        return owner
+
+    @pytest.fixture
+    def paid_style(self, create_paid_style: Callable[[ApiUser], str], style_owner: ApiUser) -> str:
+        return create_paid_style(style_owner)
+
+    @pytest.mark.usefixtures("accepted_passkeys")
+    def test_the_senders_key_gets_the_higher_submit_limit(
+        self, client: FlaskClient, service_account: ApiUser, passkey: str, paid_style: str
+    ) -> None:
+        from horde.apis import limiter_api
+        from horde.utils import hash_api_key
+
+        limiter_api.service_apikey_whitelist.expiry_by_entry.clear()
+        accepted = _submit_forwarded(client, service_account.api_key, passkey, "203.0.113.130", style=paid_style)
+
+        assert accepted.status_code == 202, accepted.get_data(as_text=True)
+        assert hash_api_key(service_account.api_key) in limiter_api.service_apikey_whitelist
+
+    @pytest.mark.parametrize("sender_is_service", [True, False], ids=["service", "ordinary account"])
+    def test_an_address_gets_the_higher_submit_limit_from_its_sender_and_not_from_the_payer(
+        self,
+        client: FlaskClient,
+        service_account: ApiUser,
+        make_api_user: MakeApiUser,
+        settle_kudos: Callable[[], int],
+        create_paid_style: Callable[[ApiUser], str],
+        sender_is_service: bool,
+    ) -> None:
+        from horde.apis import limiter_api
+
+        trusted_owner = make_api_user(kudos=100_000, customizer=True, trusted=True)
+        settle_kudos()
+        style_id = create_paid_style(trusted_owner)
+        sender = service_account if sender_is_service else make_api_user()
+        limiter_api.dynamic_ip_whitelist.expiry_by_entry.clear()
+
+        body = {**IMAGE_REQUEST, "style": style_id}
+        accepted = client.post(SUBMIT_PATH, json=body, headers=_headers(sender.api_key), environ_base={"REMOTE_ADDR": PROXY_ADDRESS})
+
+        assert accepted.status_code == 202, accepted.get_data(as_text=True)
+        assert (PROXY_ADDRESS in limiter_api.dynamic_ip_whitelist) is sender_is_service
+        limiter_api.dynamic_ip_whitelist.expiry_by_entry.clear()
+
+    def test_a_sender_must_have_a_usable_account(self, client: FlaskClient, make_api_user: MakeApiUser, paid_style: str) -> None:
+        deleted = make_api_user()
+        assert client.delete(f"/api/v2/users/{deleted.id}", headers=_headers(deleted.api_key)).status_code == 200
+        body = {**IMAGE_REQUEST, "style": paid_style}
+
+        outcomes = [
+            client.post(SUBMIT_PATH, json=body, headers=_headers(key)).get_json().get("rc")
+            for key in (deleted.api_key, "not-a-registered-key", "0000000000")
+        ]
+
+        assert outcomes == ["DeletedUser", "InvalidAPIKey", None]
+
+    def test_a_sender_cannot_use_a_suspended_shared_key(
+        self, client: FlaskClient, api_key: str, make_api_user: MakeApiUser, paid_style: str
+    ) -> None:
+        holder = make_api_user()
+        shared_key = client.put("/api/v2/sharedkeys", json={"kudos": 10}, headers=_headers(holder.api_key)).get_json()["id"]
+        body = {**IMAGE_REQUEST, "style": paid_style}
+
+        def submit() -> str | None:
+            return client.post(SUBMIT_PATH, json=body, headers=_headers(shared_key)).get_json().get("rc")
+
+        assert submit() is None
+        suspended = client.patch(
+            f"/api/v2/operations/moderation/sharedkeys/{shared_key}",
+            json={"status": "suspended_by_moderator", "reason": "abuse"},
+            headers=_headers(api_key),
+        )
+        assert suspended.status_code == 200, suspended.get_data(as_text=True)
+        assert submit() == "SharedKeySuspended"
+
+    def test_a_flagged_senders_prompt_is_filtered(
+        self, client: FlaskClient, api_key: str, make_api_user: MakeApiUser, paid_style: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The patched filter removes the whole prompt, so a request is rejected only when the filter runs."""
+        _patch_checker(monkeypatch, 0, nsfw_model_prompt_replace=None)
+        flagged = make_api_user()
+        _modify(client, api_key, flagged.id, flagged=True)
+        body = {**IMAGE_REQUEST, "style": paid_style}
+
+        outcomes = [
+            client.post(SUBMIT_PATH, json=body, headers=_headers(key)).get_json().get("rc")
+            for key in (make_api_user().api_key, flagged.api_key)
+        ]
+
+        assert outcomes == [None, "CorruptPrompt"]
