@@ -28,6 +28,21 @@ def moderation_event_url(event_id: int) -> str | None:
     return f"{base_url}/admin/review?{urlencode({'tab': 'prompts', 'event_id': event_id})}"
 
 
+def describe_moderation_event(event_id: int | None) -> list[str]:
+    """Return the lines of a moderator notice that link to the latest evidence event.
+
+    Args:
+        event_id: The event, or None when its write failed.
+    """
+    if event_id is None:
+        return ["Latest: event unavailable (evidence write failed)."]
+    review_url = moderation_event_url(event_id)
+    return [
+        f"Latest: event {event_id}.",
+        f"Review: {review_url}" if review_url else f"Review: event {event_id} in the frontpage Prompts tab.",
+    ]
+
+
 def send_webhook(webhook_url: str, message: str):
     data = {"content": message}
     try:
