@@ -386,6 +386,28 @@ def service_account(make_api_user: MakeApiUser, settle_kudos: Callable[[], int])
 
 
 @pytest.fixture
+def create_paid_style(client: FlaskClient) -> Iterator[Callable[[ApiUser], str]]:
+    """Return a function that creates a public image style and returns its ID. The owner's shared key pays for the style's requests."""
+    from tests.integration.test_image_styles import style_body
+
+    created: list[tuple[dict[str, str], str]] = []
+
+    def _create(owner: ApiUser) -> str:
+        headers = {"apikey": owner.api_key, "Client-Agent": "aihorde_ci_client:1.0:(test)ci"}
+        key = client.put("/api/v2/sharedkeys", json={"kudos": 5000, "name": "style key"}, headers=headers)
+        assert key.status_code == 200, key.get_data(as_text=True)
+        body = style_body(f"paid {uuid.uuid4().hex[:8]}", sharedkey=key.get_json()["id"], models=["stable_diffusion"], public=True)
+        style = client.post("/api/v2/styles/image", json=body, headers=headers)
+        assert style.status_code == 200, style.get_data(as_text=True)
+        created.append((headers, style.get_json()["id"]))
+        return style.get_json()["id"]
+
+    yield _create
+    for headers, style_id in created:
+        client.delete(f"/api/v2/styles/image/{style_id}", headers=headers)
+
+
+@pytest.fixture
 def api_key(app: Flask) -> str:
     """Create or refresh the integration test user and return a plaintext API key."""
     from horde.classes.base.user import User

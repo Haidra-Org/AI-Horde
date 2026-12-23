@@ -675,11 +675,14 @@ class GenerateTemplate(Resource):
             raise e.InvalidAPIKey("generation")
         acting_sharedkey = self._get_acting_sharedkey()
         self.principal = RequestPrincipal(user=self.user, sharedkey=acting_sharedkey)
+        self.sender, self.sender_principal = self._find_sender()
+        # Reading a role runs a query, so an account that both sends and pays is listed once.
+        restricting_accounts = [self.user] if self.sender.id == self.user.id else [self.user, self.sender]
         if not self.principal.service and self.args["proxied_account"]:
             raise e.BadRequest(message="Only service accounts can provide a proxied_account value.", rc="OnlyServiceAccountProxy")
         if self.args["proxied_account"]:
             check_proxied_account(self.args["proxied_account"])
-        if self.user.deleted:
+        if any(account.deleted for account in restricting_accounts):
             raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
         if self.args.extra_source_images is not None and len(self.args.extra_source_images) > 0:
             if len(self.args.extra_source_images) > 5:
@@ -689,10 +692,11 @@ class GenerateTemplate(Resource):
                     "Sending more than one extra source image requires trusted or supporter permissions.",
                     rc="MoreThanMinExtraSourceImage",
                 )
-        if self.principal.education or self.principal.trusted or self.principal.service:
+        # The submit limits belong to the account that sends the requests, whichever account pays for them.
+        if self.sender_principal.education or self.sender_principal.trusted or self.sender_principal.service:
             if not self.proxied_request:
                 lim.dynamic_ip_whitelist.add(self.user_ip)
-            elif self.principal.service:
+            elif self.sender_principal.service:
                 # The forwarded address belongs to an end user and keeps the ordinary limits. The service's key gets the higher limit.
                 lim.service_apikey_whitelist.add(hash_api_key(self.args.apikey))
         self.username = self.user.get_unique_alias()
@@ -804,7 +808,7 @@ class GenerateTemplate(Resource):
                 else:
                     raise e.CorruptPrompt(self.username, self.user_ip, self.prompt)
         if_nsfw_model = prompt_checker.check_nsfw_model_block(self.prompt, self.models)
-        if if_nsfw_model or self.user.flagged:
+        if if_nsfw_model or any(account.flagged for account in restricting_accounts):
             # For NSFW models and flagged users, we always do replacements
             # This is to avoid someone using the NSFW models to figure out the regex since they don't have an IP timeout
             self.prompt = prompt_checker.nsfw_model_prompt_replace(
@@ -823,7 +827,7 @@ class GenerateTemplate(Resource):
                     "To prevent generation of unethical images, we cannot allow this prompt with NSFW models. "
                     "Please select another model and try again."
                 )
-                if self.user.flagged and not if_nsfw_model:
+                if not if_nsfw_model:
                     msg = "To prevent generation of unethical images, we cannot allow this prompt."
                 if self.proxied_request:
                     sus = CounterMeasures.report_proxy_suspicion(request.remote_addr)
@@ -847,6 +851,32 @@ class GenerateTemplate(Resource):
         #             message = (f"The trigger '{csam_trigger_check}' has been detected to generate "
         #                       "unethical images on its own and as such has had to be prevented from use. "
         #                        "Thank you for understanding.")
+
+    def _find_sender(self) -> tuple[User, RequestPrincipal]:
+        """Return the account that sent the request, and its effective roles.
+
+        This is the paying account except when a style's shared key pays. The holder of the caller's key then sent the
+        request, so submit limits and account restrictions are those of the holder. Kudos, concurrency and the
+        allowances of a generation are those of the paying account.
+
+        Returns:
+            The sender and the sender's effective roles. A sender that used a shared key has that key's roles.
+
+        Raises:
+            e.InvalidAPIKey: The caller's key does not belong to an account.
+            e.Forbidden: The caller's shared key is suspended. An empty or expired key does not pay here, so it is accepted.
+        """
+        if not self.sharedkey_via_style:
+            return self.user, self.principal
+        caller_sharedkey = database.find_sharedkey(self.apikey)
+        if caller_sharedkey is not None:
+            _, refusal_message, refusal_code = caller_sharedkey.is_valid()
+            if refusal_code == SharedKeyRefusal.SUSPENDED:
+                raise e.Forbidden(message=refusal_message, rc=refusal_code)
+        sender = caller_sharedkey.user if caller_sharedkey is not None else database.find_user_by_api_key(self.apikey)
+        if sender is None:
+            raise e.InvalidAPIKey("generation")
+        return sender, RequestPrincipal(user=sender, sharedkey=caller_sharedkey)
 
     def _record_generation_link(self) -> None:
         """Record the account on the request's network, for the linked-account policies.
