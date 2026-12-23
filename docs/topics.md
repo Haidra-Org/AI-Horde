@@ -82,21 +82,26 @@ procedure for one subject sit together.
 ### moderation
 
 - Explanation: [Shared keys and linked accounts](explanation/shared_keys_and_linked_accounts.md)
+- Explanation: [Service accounts and proxied requests](explanation/service_accounts.md)
 - How-to: [Review linked accounts and registration signals](how-to/review_linked_accounts.md)
+- How-to: [Grant and revoke service accounts](how-to/manage_service_accounts.md)
 - Reference: [Service limits and behavioral constants](reference/service_limits.md)
 - Reference: [Operational constants](reference/operational_constants.md)
 - Reference: [Prompt provenance reference](reference/prompt_provenance.md)
 - Reference: [Moderation operations reference](reference/moderation_operations.md)
 - Reference: [Shared keys and account links reference](reference/shared_keys_and_account_links.md)
+- Reference: [Service accounts reference](reference/service_accounts.md)
 
 ### operations
 
 - How-to: [Run the OpenAI-compatible chat front](how-to/run_openai_chat_front.md)
 - How-to: [Kudos ledger operations](how-to/kudos_ledger_operations.md)
 - How-to: [Review linked accounts and registration signals](how-to/review_linked_accounts.md)
+- How-to: [Grant and revoke service accounts](how-to/manage_service_accounts.md)
 - Reference: [Operational constants](reference/operational_constants.md)
 - Reference: [Moderation operations reference](reference/moderation_operations.md)
 - Reference: [Shared keys and account links reference](reference/shared_keys_and_account_links.md)
+- Reference: [Service accounts reference](reference/service_accounts.md)
 - Reference: [Request scheduling telemetry and forecasts](reference/request_scheduling.md)
 - Reference: [Chat front reference](reference/chat_front.md)
 - Reference: [Outbound requests reference](reference/outbound_requests.md)
@@ -105,6 +110,7 @@ procedure for one subject sit together.
 
 - Explanation: [Request feasibility and queue pressure](explanation/request_feasibility_and_queue_pressure.md)
 - Explanation: [Chat requests on the Horde](explanation/chat_requests.md)
+- Explanation: [Service accounts and proxied requests](explanation/service_accounts.md)
 - Explanation: [How styles work](explanation/styles.md)
 - How-to: [Run the OpenAI-compatible chat front](how-to/run_openai_chat_front.md)
 - How-to: [Send text generation requests through the native API](how-to/send_text_generation_requests.md)
@@ -115,10 +121,12 @@ procedure for one subject sit together.
 - How-to: [Use the style endpoints](how-to/use_style_endpoints.md)
 - How-to: [Add style authoring and styled requests to a frontend](how-to/add_styles_to_a_frontend.md)
 - How-to: [Update an existing style integration](how-to/update_a_style_integration.md)
+- How-to: [Send requests on behalf of your users](how-to/send_requests_for_your_users.md)
 - Reference: [Service limits and behavioral constants](reference/service_limits.md)
 - Reference: [Operational constants](reference/operational_constants.md)
 - Reference: [Prompt provenance reference](reference/prompt_provenance.md)
 - Reference: [Moderation operations reference](reference/moderation_operations.md)
+- Reference: [Service accounts reference](reference/service_accounts.md)
 - Reference: [Style contract reference](reference/style_contract.md)
 - Reference: [Chat requests reference](reference/chat_requests.md)
 - Reference: [Chat wire examples](reference/chat_wire_examples.md)

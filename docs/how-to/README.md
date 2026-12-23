@@ -31,6 +31,7 @@ Find steps for a specific task, from using a style to running a Horde deployment
 | [Update an existing style integration](update_a_style_integration.md) | The changes in AI Horde 5.1.13 that a client already using styles can observe, what to change for each, and how to check it. |
 | [Add extended image controls to a frontend](extended_image_frontend.md) | Integrate sampler discovery, schedules, solver controls, expanded ControlNet types, and control-map annotations into an existing image frontend. |
 | [List workers in a front end](list_workers_in_a_frontend.md) | Browse every registered worker one page at a time, load later pages, search and filter them, list an owner's workers, and handle the refusals by return code. |
+| [Send requests on behalf of your users](send_requests_for_your_users.md) | Set up a service account for a bot or website, identify each user, forward their address with a proxy passkey, and handle refusals and leaked passkeys. |
 
 ### Run or develop a worker
 
@@ -46,6 +47,7 @@ Find steps for a specific task, from using a style to running a Horde deployment
 | [Run the OpenAI-compatible chat front](run_openai_chat_front.md) | Configure and run horde.oai, verify its model list and completions, and diagnose availability errors and lost submissions. |
 | [Kudos ledger operations](kudos_ledger_operations.md) | Operator procedures for the kudos ledger: mode cutover, health checks, rollback, recovery, partition conversion, and event retention. |
 | [Review linked accounts and registration signals](review_linked_accounts.md) | Turn on reCAPTCHA for the register page, tune its scores from the metrics, and read the linked-transfer, generation and registration events. |
+| [Grant and revoke service accounts](manage_service_accounts.md) | For moderators: grant the service role, raise the generation limit, flag or block one user of a service, and revoke a service's access. |
 
 ### Contribute to the Horde
 

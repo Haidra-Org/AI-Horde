@@ -51,8 +51,8 @@ Most settings have defaults, but these four need deployment-specific values:
 
 The `aihorde_oai` service in `docker-compose.yaml` sets the first two.
 
-To get the proxy passkey, send `PUT /v2/users/<user id>` with `{"generate_proxy_passkey": true}` and the service
-account's API key. With the passkey, the front sends each client's address as `Proxied-For`, so IP timeouts and
+To get the proxy passkey, send `PUT /v2/users/<user id>` with `{"generate_proxy_passkey": true}` and the API key of an
+account with the [service role](send_requests_for_your_users.md#1-get-the-service-role). With the passkey, the front sends each client's address as `Proxied-For`, so IP timeouts and
 suspicion apply to the client. Without it, the horde records the front's address as the source of every request, and
 one abusive client can put that address in timeout for all clients.
 

@@ -25,7 +25,7 @@ the permission. Account restrictions apply to every shared key.
 
 Before 6.1.0, a shared key inherited its owner's moderator exemptions and other privileges. An owner can grant a
 shared key only the trusted and education allowances. Moderator exemptions, special models, the `special` payload and
-`proxied_account` work only with the owner's personal key. Owners can also limit where a key is used and what it can
+[`proxied_account`](service_accounts.md) work only with the owner's personal key. Owners can also limit where a key is used and what it can
 request. If a key leaks, the owner or a moderator can suspend it.
 
 When the prompt filter blocks a request made with a shared key, the timeout applies to the request's address. The
