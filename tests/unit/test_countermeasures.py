@@ -127,6 +127,27 @@ class TestBlockTimeouts:
         assert matches[0]["ipaddr"] == "172.16.0.0/16"
 
 
+class TestOriginsThatAreNotAddresses:
+    """A trusted proxy's ``Proxied-For`` header can contain text, which must not make the request fail."""
+
+    ORIGINS = ["user-77", "203.0.113.5, 10.0.0.1", "203.0.113.5:443", "2001:db8::/64"]
+
+    @pytest.mark.parametrize("origin", ORIGINS)
+    def test_a_range_block_does_not_apply(self, redis_caches, origin: str) -> None:
+        CounterMeasures.set_block_timeout("203.0.113.0/24", minutes=5)
+        assert CounterMeasures.retrieve_timeout(origin) == 0
+
+    @pytest.mark.parametrize("origin", ORIGINS)
+    def test_the_origin_is_unsafe_without_calling_the_ip_checker(self, redis_caches, monkeypatch: pytest.MonkeyPatch, origin: str) -> None:
+        requested: list[str] = []
+        monkeypatch.setenv("IP_CHECKER", "https://checker.example/{ipaddr}")
+        monkeypatch.setattr(cm.args, "allow_all_ips", False)
+        monkeypatch.setattr(cm.requests, "get", lambda url, **_: requested.append(url))
+
+        assert CounterMeasures.is_ip_safe(origin) is False
+        assert requested == []
+
+
 class TestRejectionCounting:
     def test_rejections_count_per_ip_subject(self, redis_caches):
         """Model rejections from addresses in one IPv6 /64 count as one subject, and another subject counts from one."""

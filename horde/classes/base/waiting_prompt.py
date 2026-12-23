@@ -30,6 +30,7 @@ from horde.classes.base.kudos import KudosReservation, StyleReward, kudos_event
 from horde.classes.base.processing_generation import ProcessingGeneration
 from horde.classes.kobold.processing_generation import TextProcessingGeneration
 from horde.classes.stable.processing_generation import ImageProcessingGeneration
+from horde.countermeasures import CounterMeasures
 from horde.database.kudos_legacy_projection import project_style_reward
 from horde.enums import RequestTerminalOutcome
 from horde.exceptions import is_deadlock_error
@@ -295,8 +296,27 @@ class WPModels(db.Model):
     model = db.Column(db.String(255), nullable=False)
 
 
+MAX_REQUEST_ORIGIN_CHARACTERS: int = 39
+"""The most characters of a request's origin that are stored, which is the length of the longest IPv6 address."""
+
 MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS: int = 255
 """The maximum length of a request's ``proxied_account``, which is the length of its column."""
+
+
+def get_storable_origin(origin: str) -> str:
+    """Return the request origin in a form that fits its column.
+
+    A trusted proxy's ``Proxied-For`` header can contain an address written in a long form, or text that is not an
+    address. A long address is rewritten in its short form, so it is still the same address. Other text is clipped.
+
+    Args:
+        origin: The request origin as the request reported it.
+    """
+    if len(origin) <= MAX_REQUEST_ORIGIN_CHARACTERS:
+        return origin
+    address = CounterMeasures.parse_address(origin)
+    storable = origin if address is None else str(address)
+    return storable[:MAX_REQUEST_ORIGIN_CHARACTERS]
 
 
 class WaitingPrompt(db.Model):
@@ -341,7 +361,7 @@ class WaitingPrompt(db.Model):
     gen_payload = db.Column(MutableDict.as_mutable(json_column_type), default={}, nullable=False)
     extra_source_images = db.Column(MutableDict.as_mutable(json_column_type), nullable=True)
     nsfw = db.Column(db.Boolean, default=False, nullable=False)
-    ipaddr = db.Column(db.String(39))  # ipv6
+    ipaddr = db.Column(db.String(MAX_REQUEST_ORIGIN_CHARACTERS))  # ipv6
     safe_ip = db.Column(db.Boolean, default=False, nullable=False)
     trusted_workers = db.Column(db.Boolean, default=False, nullable=False, index=True)
     validated_backends = db.Column(db.Boolean, default=True, nullable=False, index=True)
@@ -433,6 +453,8 @@ class WaitingPrompt(db.Model):
         """
         with logfire.span("horde.wp.init"):
             super().__init__(*args, **kwargs)
+            if self.ipaddr is not None:
+                self.ipaddr = get_storable_origin(self.ipaddr)
             # The column default would assign the id only at flush. Callers read it straight after construction,
             # to build storage keys and to reference the request from other rows.
             if self.id is None:

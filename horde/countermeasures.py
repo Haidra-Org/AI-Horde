@@ -175,6 +175,9 @@ class CounterMeasures:
         # If we don't have the cache up, it's always OK
         if not ip_r:
             return True
+        # A trusted proxy can forward text that is not an address. It cannot be checked, so it is not safe.
+        if CounterMeasures.parse_address(ipaddr) is None:
+            return False
         safety_threshold = 0.93
         timeout = 2.00
         if CounterMeasures.is_whitelisted_vpn(ipaddr):
@@ -366,13 +369,30 @@ class CounterMeasures:
         ip_t_r.setex(f"ipblock_{ip_block}", timedelta(minutes=minutes), int(True))
 
     @staticmethod
+    def parse_address(ipaddr: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+        """Return the parsed address, or None when the value is not a single address.
+
+        A trusted proxy's ``Proxied-For`` header can contain any text, such as a list of addresses.
+        """
+        try:
+            return ipaddress.ip_address(ipaddr)
+        except ValueError:
+            return None
+
+    @staticmethod
     def retrieve_block_timeout(ipaddr):
-        """Checks if the IP is in a block timeout"""
+        """Checks if the IP is in a block timeout.
+
+        A value that is not a single address is not in any block.
+        """
         if not ip_t_r:
             return None
+        address = CounterMeasures.parse_address(ipaddr)
+        if address is None:
+            return 0
         for ip_block_key in ip_t_r.scan_iter("ipblock_*"):
             ip_range = ip_block_key.decode().split("_", 1)[1]
-            if ipaddress.ip_address(ipaddr) in ipaddress.ip_network(ip_range):
+            if address in ipaddress.ip_network(ip_range):
                 ttl = ip_t_r.ttl(ip_block_key)
                 return int(ttl)
         return 0
