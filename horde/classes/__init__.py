@@ -25,6 +25,7 @@ from horde.classes.base.prompt_moderation import (  # noqa: F401
     PromptModerationEvent,
     PromptModerationNote,
 )
+from horde.classes.base.proxied_account import ProxiedAccountRestriction  # noqa: F401
 from horde.classes.base.settings import HordeSettings
 from horde.classes.base.style import Style
 from horde.classes.base.team import Team  # noqa 401

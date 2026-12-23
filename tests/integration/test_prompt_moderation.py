@@ -48,6 +48,7 @@ UNLISTED_EVENT_COLUMNS = frozenset({"job_id"})
 LISTING_ONLY_EVENT_KEYS = frozenset(
     {
         "hold_source",
+        "proxied_account_level",
         "notes",
     },
 )
@@ -610,6 +611,7 @@ def test_event_listing_exposes_documented_fields_with_utc_offsets(client, app, a
         "ipaddr_redacted",
         "anonymized",
         "hold_source",
+        "proxied_account_level",
         "notes",
     }
     # Without an evidence store the text stays in the row, listed inline, with no signed URL.
@@ -796,6 +798,7 @@ def _pass_result(**counts: int) -> RetentionPassResult:
             "problem_jobs_deleted": 0,
             "problem_job_ipaddr_redacted": 0,
             "worker_suspicion_deleted": 0,
+            "restriction_ids_cleared": 0,
             **counts,
         },
     )

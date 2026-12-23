@@ -1,0 +1,23 @@
+-- Run with psql -v ON_ERROR_STOP=1. Every statement is idempotent, so the file can be run again.
+--
+-- Apply BEFORE deploying the application that includes this file. That application reads the table for every request with
+-- a proxied_account and in every retention pass. An older application does not use it.
+--
+-- A row is one moderator decision about one user of a service account. The user's newest row applies. The statements
+-- create a new table, so they do not lock an existing one.
+CREATE TABLE IF NOT EXISTS proxied_account_restrictions (
+  id BIGSERIAL PRIMARY KEY,
+  service_user_id INTEGER NOT NULL,
+  proxied_account VARCHAR(255),
+  proxied_account_key VARCHAR(64),
+  level VARCHAR(16) NOT NULL,
+  reason VARCHAR(255) NOT NULL,
+  moderator_id INTEGER NOT NULL,
+  created TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT timezone('utc', now()),
+  CONSTRAINT ck_proxied_account_restrictions_level CHECK (level IN ('none', 'flagged', 'blocked'))
+);
+
+CREATE INDEX IF NOT EXISTS ix_proxied_account_restrictions_user
+  ON proxied_account_restrictions (service_user_id, proxied_account, id);
+CREATE INDEX IF NOT EXISTS ix_proxied_account_restrictions_key
+  ON proxied_account_restrictions (proxied_account_key);

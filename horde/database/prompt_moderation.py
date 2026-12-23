@@ -58,9 +58,11 @@ from horde.classes.base.prompt_moderation import (
     PromptModerationOutcome,
     PromptModerationReason,
 )
+from horde.classes.base.proxied_account import ProxiedAccountRestriction, RestrictionLevel
 from horde.classes.base.user import User, UserProblemJobs, UserRole, UserSuspicions
 from horde.classes.base.worker import WorkerSuspicionEvent
 from horde.countermeasures import CounterMeasures
+from horde.database.proxied_accounts import current_level
 from horde.enums import UserRoleTypes
 from horde.flask import db
 from horde.logger import logger
@@ -485,6 +487,8 @@ class RetentionPassResult:
     """The number of worker report records with IP addresses redacted."""
     worker_suspicion_deleted: int
     """The number of worker suspicion history rows deleted."""
+    restriction_ids_cleared: int
+    """The number of old decisions about a service's user whose proxied account was cleared."""
 
     @property
     def total(self) -> int:
@@ -496,6 +500,7 @@ class RetentionPassResult:
             + self.problem_jobs_deleted
             + self.problem_job_ipaddr_redacted
             + self.worker_suspicion_deleted
+            + self.restriction_ids_cleared
         )
 
     def filled_batch(self, batch_size: int) -> bool:
@@ -509,6 +514,7 @@ class RetentionPassResult:
                 self.problem_jobs_deleted,
                 self.problem_job_ipaddr_redacted,
                 self.worker_suspicion_deleted,
+                self.restriction_ids_cleared,
             )
         )
 
@@ -729,7 +735,8 @@ def get_prompt_events(
     Returns:
         ``events``, each with its notes oldest first, and ``next_cursor``, the ``before_id`` of the next page or None.
     """
-    statement = select(PromptModerationEvent, _hold_source().label("hold_source"))
+    restriction_level = _proxied_account_level(PromptModerationEvent).label("proxied_account_level")
+    statement = select(PromptModerationEvent, _hold_source().label("hold_source"), restriction_level)
     if before_id is not None:
         statement = statement.where(PromptModerationEvent.id < before_id)
     if event_id is not None:
@@ -758,12 +765,12 @@ def get_prompt_events(
     if rows[:limit]:
         for note in db.session.execute(
             select(PromptModerationNote)
-            .where(PromptModerationNote.event_id.in_([evidence.id for evidence, _ in rows[:limit]]))
+            .where(PromptModerationNote.event_id.in_([evidence.id for evidence, *_ in rows[:limit]]))
             .order_by(PromptModerationNote.id),
         ).scalars():
             notes[note.event_id].append(_note_record(note))
     events = []
-    for evidence, hold_source in rows[:limit]:
+    for evidence, hold_source, proxied_account_level in rows[:limit]:
         # Deliberate allowlist: never serialize ORM __dict__ or arbitrary relationships.
         events.append(
             {
@@ -791,6 +798,7 @@ def get_prompt_events(
                 "ipaddr_redacted": evidence.ipaddr_redacted,
                 "anonymized": evidence.anonymized,
                 "hold_source": hold_source,
+                "proxied_account_level": proxied_account_level,
                 "notes": notes.get(evidence.id, []),
             }
         )
@@ -856,14 +864,23 @@ def _account_restricted(user_id: ColumnElement[int]) -> ColumnElement[bool]:
 
 
 def _submitter_restricted(record: type[PromptModerationEvent] | type[UserProblemJobs]) -> ColumnElement[bool]:
-    """Return whether the account that paid for the request, or the service account that sent it, is restricted."""
-    return or_(_account_restricted(record.user_id), _account_restricted(record.service_user_id))
+    """Return whether the account that paid, the service account that sent the request, or the service's user is restricted."""
+    return or_(
+        _account_restricted(record.user_id),
+        _account_restricted(record.service_user_id),
+        _proxied_account_level(record) != RestrictionLevel.NONE.value,
+    )
+
+
+def _proxied_account_level(record: type[PromptModerationEvent] | type[UserProblemJobs]) -> ColumnElement[str]:
+    """Return the restriction level of the record's proxied account. ``user_id`` is the service unless another account paid."""
+    return current_level(func.coalesce(record.service_user_id, record.user_id), record.proxied_account)
 
 
 def _under_moderation_action() -> ColumnElement[bool]:
-    """Return whether an event is under moderation action: it has a note, or its account is flagged or suspicious.
+    """Return whether an event is under moderation action: it has a note, or an account or user behind it is restricted.
 
-    The account is the one that paid for the request or the service account that sent it.
+    ``_submitter_restricted`` lists the accounts.
 
     The evidence is kept to identify accounts attempting to generate illegal content and to enforce the restrictions
     that follow, and a restriction cannot be enforced against an account whose record is gone, so no retention step
@@ -1066,6 +1083,19 @@ def _delete_worker_suspicion_batch(cutoff: datetime, batch_size: int) -> int:
     return result.rowcount
 
 
+def _clear_restriction_ids_batch(cutoff: datetime, batch_size: int) -> int:
+    """Clear the proxied account of old decisions about users who are not restricted now. The pseudonym stays."""
+    decision = ProxiedAccountRestriction
+    due = and_(
+        decision.created < cutoff,
+        decision.proxied_account.is_not(None),
+        current_level(decision.service_user_id, decision.proxied_account) == RestrictionLevel.NONE.value,
+    )
+    with db.engine.begin() as connection:
+        lapsed = connection.execute(select(decision.id).where(due).order_by(decision.id).limit(batch_size)).scalars().all()
+        return connection.execute(update(decision).where(decision.id.in_(lapsed)).values(proxied_account=None)).rowcount
+
+
 def apply_evidence_retention(
     policy: RetentionPolicy | None = None,
     *,
@@ -1075,15 +1105,16 @@ def apply_evidence_retention(
 
     Evidence events and notes are never deleted. Each step changes at most ``batch_size`` events, oldest first, in
     its own transaction, and skips events it already finished, so repeated passes drain a backlog and then do nothing.
-    Anonymizing first leaves the later steps nothing to do for those events. The worker report records follow the
+    Events are anonymized first, so the later steps skip them. The worker report records follow the
     same ceiling and address window: a step deletes at most ``batch_size`` of them past the ceiling, then another
-    removes the address from at most ``batch_size`` past the address window. A last step deletes at most
-    ``batch_size`` worker suspicion history rows past their window, oldest first. A step whose window is None does not
-    run.
+    removes the address from at most ``batch_size`` past the address window. Another step deletes at most
+    ``batch_size`` worker suspicion history rows past their window, oldest first. The last step clears the user's ID from at
+    most ``batch_size`` decisions about a service's user that are older than the ceiling, once the user is not restricted.
+    A step whose window is None does not run.
 
-    Every step skips rows under moderation action (``_under_moderation_action``, or ``_account_restricted`` for a
-    worker report record or worker suspicion history row), so the ceiling bounds only records that serve no enforcement
-    purpose, and actioned records are kept without limit.
+    Every step skips rows under moderation action (``_under_moderation_action``, ``_submitter_restricted`` for a worker
+    report record, or ``_account_restricted`` for a worker suspicion history row), so the ceiling applies only to records
+    that are not needed for enforcement, and actioned records are kept without limit.
 
     The anonymization and text steps delete an event's stored text object before flagging it
     (``_text_objects_deleted``). An event whose text is ``stored`` keeps every value while its object cannot be deleted,
@@ -1119,6 +1150,7 @@ def apply_evidence_retention(
         problem_jobs_deleted=problem_jobs_deleted,
         problem_job_ipaddr_redacted=problem_job_ipaddr_redacted,
         worker_suspicion_deleted=worker_suspicion_deleted,
+        restriction_ids_cleared=_clear_restriction_ids_batch(now - policy.ceiling, batch_size),
     )
 
 

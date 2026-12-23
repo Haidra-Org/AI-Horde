@@ -77,7 +77,7 @@ class EvidenceHoldSource(StrEnum):
     NOTE = "note"
     """The event has a moderator note."""
     ACCOUNT_STATUS = "account_status"
-    """The event's account is flagged, or suspicious as ``User.is_suspicious`` judges it."""
+    """The event's account is flagged, or suspicious by the rule of ``User.is_suspicious``, or its proxied account is restricted."""
 
 
 class PromptModerationOutcome(StrEnum):

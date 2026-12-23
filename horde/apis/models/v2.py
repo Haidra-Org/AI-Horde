@@ -21,6 +21,7 @@ from horde.classes.base.prompt_moderation import (
     PromptModerationOutcome,
     PromptModerationReason,
 )
+from horde.classes.base.proxied_account import RestrictionLevel
 from horde.classes.base.style_application import PROTECTED_TEXT_PLACEHOLDER_PATTERN
 from horde.classes.base.style_contract import (
     RESERVED_TEMPLATE_FIELD_NAMES,
@@ -2395,11 +2396,15 @@ class Models:
                     "and job identifiers and prompt stages; notes are kept.",
                 ),
                 "hold_source": fields.String(
-                    description="Why retention keeps the event whole: note (it has a moderator note) or "
-                    "account_status (its account is flagged or suspicious), note when both apply; null when the "
-                    "retention windows apply. Derived when the listing is read from the conditions retention checks; "
-                    "it is not stored and cannot be released.",
+                    description="Why retention keeps the event whole. note means that it has a moderator note. account_status means "
+                    "that one of its accounts is flagged or suspicious, or its proxied account is restricted. The value is note "
+                    "when both apply, and null when the retention windows apply. It is computed for each listing from the "
+                    "conditions checked by retention. It is not stored and cannot be released.",
                     enum=[source.value for source in EvidenceHoldSource],
+                ),
+                "proxied_account_level": fields.String(
+                    description="The moderators' current restriction on the event's proxied account.",
+                    enum=[level.value for level in RestrictionLevel],
                 ),
                 "notes": fields.List(
                     fields.Nested(self.response_model_prompt_moderation_note),
