@@ -571,6 +571,11 @@ class User(db.Model):
     worker_invited = db.Column(db.Integer, default=0, nullable=False)
     public_workers = db.Column(db.Boolean, default=False, nullable=False)
     concurrency = db.Column(db.Integer, default=30, nullable=False)
+    proxied_concurrency: Mapped[int | None] = db.Column(db.Integer, nullable=True)
+    """The maximum number of waiting generations of one ``proxied_account`` of this service account, within ``concurrency``.
+
+    It is null when the limit is off. ``concurrency`` still applies to the account as a whole.
+    """
 
     workers = db.relationship("Worker", back_populates="user", cascade="all, delete-orphan")
     teams = db.relationship("Team", back_populates="owner", cascade="all, delete-orphan")
@@ -1625,6 +1630,7 @@ class User(db.Model):
                 sharedkeys_array.append(str(sk.id))
             ret_dict["sharedkey_ids"] = sharedkeys_array
             ret_dict["contact"] = self.contact
+            ret_dict["proxied_concurrency"] = self.proxied_concurrency
             ret_dict["vpn"] = self.vpn
             ret_dict["special"] = self.special
             ret_dict["active_generations"] = self.get_active_generation_ids_by_type()

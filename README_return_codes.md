@@ -123,6 +123,7 @@ The errors returned by the AI horde are always in this json format
 | AbortedGen | Request aborted because too many jobs have failed |
 | RequestExpired | Request expired |
 | TooManyPrompts | User has requested too many generations concurrently |
+| TooManyProxiedPrompts | The user in proxied_account has reached the service's limit on waiting generations per user |
 | NoValidWorkers | No workers online which can pick up this request |
 | MaintenanceMode | Request aborted because horde is in maintenance mode |
 | TargetAccountFlagged | Action rejected because target user has been flagged for violating Horde ToS |

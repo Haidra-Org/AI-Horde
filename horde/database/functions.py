@@ -1590,12 +1590,12 @@ def convert_things_to_kudos(things, **kwargs):
     return kudos
 
 
-def count_waiting_requests(user, models=None, request_type="image"):
+def count_waiting_requests(user, models=None, request_type="image", proxied_account=None):
     with logfire.span("horde.db.count_waiting_requests", request_type=request_type, model_count=len(models) if models else 0):
-        return _count_waiting_requests(user, models, request_type)
+        return _count_waiting_requests(user, models, request_type, proxied_account)
 
 
-def _count_waiting_requests(user, models=None, request_type="image"):
+def _count_waiting_requests(user, models=None, request_type="image", proxied_account=None):
     """Return how many of the user's jobs count toward the user's concurrency limit.
 
     A request counts while it is in the live queue: activated, not faulted, and with jobs left to assign. A request
@@ -1607,6 +1607,7 @@ def _count_waiting_requests(user, models=None, request_type="image"):
         user: The user whose requests are counted.
         models: When given, only requests that list one of these models count.
         request_type: "image" or "text".
+        proxied_account: When given, only the user's requests with this ``proxied_account`` count.
 
     Returns:
         The sum of the jobs left to assign over the counted requests.
@@ -1614,6 +1615,11 @@ def _count_waiting_requests(user, models=None, request_type="image"):
     wp_class = ImageWaitingPrompt
     if request_type == "text":
         wp_class = TextWaitingPrompt
+
+    subject_conditions = [wp_class.user_id == user.id]
+    if proxied_account is not None:
+        # Another service's request can have the same ID when this user's style paid for it.
+        subject_conditions += [wp_class.proxied_account == proxied_account, wp_class.service_user_id.is_(None)]
 
     if not models:
         models = []
@@ -1626,7 +1632,7 @@ def _count_waiting_requests(user, models=None, request_type="image"):
             .join(wp_class, WPModels.wp_id == wp_class.id)
             .filter(
                 WPModels.model.in_(models),
-                wp_class.user_id == user.id,
+                *subject_conditions,
                 wp_class.live_queue_condition(),
             )
             .scalar()
@@ -1639,7 +1645,7 @@ def _count_waiting_requests(user, models=None, request_type="image"):
         unknown_model_query = (
             db.session.query(func.sum(wp_class.n))
             .filter(
-                wp_class.user_id == user.id,
+                *subject_conditions,
                 wp_class.live_queue_condition(),
             )
             .scalar()
