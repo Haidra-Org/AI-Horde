@@ -19,7 +19,7 @@ from horde.database import proxied_accounts
 from horde.database.prompt_moderation import apply_evidence_retention
 from horde.end_user import blocked_refusals_key
 from tests.fixture_types import ApiUser, MakeApiUser
-from tests.integration.test_prompt_moderation import TEST_IP_SUBJECT_SECRET, _patch_checker, _policy, _record_aged, _stored
+from tests.integration.test_prompt_moderation import EVENTS_URL, TEST_IP_SUBJECT_SECRET, _patch_checker, _policy, _record_aged, _stored
 from tests.integration.test_request_parameters import IMAGE_REQUEST, TEXT_REQUEST
 from tests.integration.test_service_accounts import SUBMIT_PATH, TEXT_SUBMIT_PATH, _headers
 
@@ -311,3 +311,93 @@ class TestRequests:
 
 
 RESTRICTIONS_URL: str = "/api/v2/operations/moderation/proxied_accounts"
+
+
+class TestModeratorApi:
+    @staticmethod
+    def _put(client: FlaskClient, api_key: str, service_user_id: int, **overrides: Any):
+        body = {"service_user_id": service_user_id, "proxied_account": "ana", "level": "flagged", "reason": "why", **overrides}
+        return client.put(RESTRICTIONS_URL, json=body, headers=_headers(api_key))
+
+    @staticmethod
+    def _list(client: FlaskClient, api_key: str, **query: Any) -> list[dict[str, Any]]:
+        response = client.get(RESTRICTIONS_URL, query_string=query, headers=_headers(api_key))
+        assert response.status_code == 200, response.get_json()
+        assert response.headers["Cache-Control"] == "private, no-store"
+        return response.get_json()
+
+    @staticmethod
+    def _submit(client: FlaskClient, service_account: ApiUser) -> str | None:
+        body = {**IMAGE_REQUEST, "proxied_account": "ana", "replacement_filter": False}
+        return client.post(SUBMIT_PATH, json=body, headers=_headers(service_account.api_key)).get_json().get("rc")
+
+    def test_a_user_can_be_blocked_and_cleared(self, client: FlaskClient, api_key: str, service_account: ApiUser) -> None:
+        blocked = self._put(client, api_key, service_account.id, level="blocked")
+        assert blocked.status_code == 200, blocked.get_json()
+        assert [self._submit(client, service_account) for _ in range(2)] == ["ProxiedAccountBlocked"] * 2
+        (current,) = self._list(client, api_key, service_user_id=service_account.id)
+        assert (current["id"], current["level"], current["recent_refusals"]) == (blocked.get_json()["id"], "blocked", 2)
+
+        assert self._put(client, api_key, service_account.id, level="none", reason="resolved").status_code == 200
+        assert self._submit(client, service_account) is None
+        assert self._list(client, api_key, service_user_id=service_account.id) == []
+        history = self._list(client, api_key, service_user_id=service_account.id, proxied_account="ana", history=True)
+        assert [(decision["level"], decision["reason"]) for decision in history] == [("none", "resolved"), ("blocked", "why")]
+
+    def test_clearing_a_user_ends_only_that_users_timeout(
+        self, client: FlaskClient, api_key: str, service_account: ApiUser, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as rejecting:
+            _patch_checker(rejecting, 2)
+            self._submit(client, service_account)
+        assert self._submit(client, service_account) == "TimeoutProxiedAccount"
+
+        self._put(client, api_key, service_account.id, proxied_account="ben", level="none")
+        self._put(client, api_key, service_account.id, level="flagged")
+        assert self._submit(client, service_account) == "TimeoutProxiedAccount"
+
+        self._put(client, api_key, service_account.id, level="none")
+        assert self._submit(client, service_account) is None
+
+    def test_an_event_shows_its_users_restriction_when_a_style_paid(
+        self, app: Flask, client: FlaskClient, api_key: str, service_account: ApiUser, make_api_user: MakeApiUser
+    ) -> None:
+        event_id = _record_aged(app, user_id=make_api_user().id, age_days=1, proxied_account="ana", service_user_id=service_account.id)
+
+        def listed() -> tuple[str, str | None]:
+            (event,) = client.get(EVENTS_URL, query_string={"event_id": event_id}, headers=_headers(api_key)).get_json()["events"]
+            return event["proxied_account_level"], event["hold_source"]
+
+        assert listed() == ("none", None)
+        self._put(client, api_key, service_account.id)
+        assert listed() == ("flagged", "account_status")
+
+    def test_pages(self, client: FlaskClient, api_key: str, service_account: ApiUser, restrict: Restrict) -> None:
+        first, second, third = (restrict(service_account.id, user) for user in ("ana", "ben", "cem"))
+
+        page = self._list(client, api_key, service_user_id=service_account.id, limit=2)
+        assert [decision["id"] for decision in page] == [third, second]
+        assert [decision["id"] for decision in self._list(client, api_key, service_user_id=service_account.id, before_id=second)] == [first]
+
+    @pytest.mark.parametrize(
+        ("overrides", "status"),
+        [
+            ({"level": "banned"}, 400),
+            ({"reason": "  "}, 400),
+            ({"proxied_account": ""}, 400),
+            ({"proxied_account": "a" * 256}, 400),
+            ({"proxied_account": "a\ud800b"}, 400),
+            ({"service_user_id": 2_000_000_000}, 404),
+        ],
+        ids=["level", "reason", "no user", "long user", "encoding", "unknown service"],
+    )
+    def test_invalid_requests_are_refused(
+        self, client: FlaskClient, api_key: str, service_account: ApiUser, overrides: dict[str, Any], status: int
+    ) -> None:
+        body = {"service_user_id": service_account.id, **overrides}
+        assert self._put(client, api_key, body.pop("service_user_id"), **body).status_code == status
+
+    def test_only_moderators_have_access(self, client: FlaskClient, service_account: ApiUser) -> None:
+        """The service account is refused too, because a flag is not disclosed to the service."""
+        assert client.get(RESTRICTIONS_URL, headers=_headers(service_account.api_key)).status_code == 403
+        assert self._put(client, service_account.api_key, service_account.id).status_code == 403
