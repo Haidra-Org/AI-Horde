@@ -55,6 +55,8 @@ The errors returned by the AI horde are always in this json format
 | TooLong | Provided string was too long. This is a base rc, so you should never typically see it. |
 | TooLongWorkerName | The provided worker name is too long |
 | TooLongUserName | The provided username is too long |
+| TooLongProxiedAccount | The proxied_account value is longer than 255 characters |
+| InvalidProxiedAccountEncoding | The proxied_account value contains characters that cannot be encoded |
 | NameAlreadyExists | The provided name already exists. This is a base rc, so you should never typically see it. |
 | WorkerNameAlreadyExists | The provided worker name already exists |
 | TeamNameAlreadyExists | The provided team name already exists |

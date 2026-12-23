@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from horde.classes.base.waiting_prompt import MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS
 from tests.fixture_types import ApiUser, MakeApiUser
-from tests.integration.test_request_parameters import IMAGE_REQUEST
+from tests.integration.test_request_parameters import IMAGE_REQUEST, TEXT_REQUEST
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -47,6 +48,7 @@ PROXY_ADDRESS: str = "198.51.100.77"
 """The address of the service's server, from which every forwarded request arrives."""
 
 SUBMIT_PATH: str = "/api/v2/generate/async"
+TEXT_SUBMIT_PATH: str = "/api/v2/generate/text/async"
 
 
 def _submit_forwarded(client: FlaskClient, api_key: str, passkey: str, address: str, **overrides: Any):
@@ -198,3 +200,24 @@ class TestForwardedSubmitLimits:
         ]
 
         assert statuses == [202] * 6
+
+
+class TestStorableProxiedAccount:
+    @pytest.mark.parametrize("path", [SUBMIT_PATH, TEXT_SUBMIT_PATH], ids=["image", "text"])
+    def test_a_value_longer_than_its_column_is_refused(self, client: FlaskClient, service_account: ApiUser, path: str) -> None:
+        body = IMAGE_REQUEST if path == SUBMIT_PATH else TEXT_REQUEST
+        headers = _headers(service_account.api_key)
+        longest_value = "a" * MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS
+
+        longest = client.post(path, json={**body, "proxied_account": longest_value}, headers=headers)
+        too_long = client.post(path, json={**body, "proxied_account": longest_value + "a"}, headers=headers)
+
+        assert longest.status_code == 202, longest.get_data(as_text=True)
+        assert too_long.status_code == 400, too_long.get_data(as_text=True)
+        assert too_long.get_json()["rc"] == "TooLongProxiedAccount"
+
+    def test_a_value_that_cannot_be_encoded_is_refused(self, client: FlaskClient, service_account: ApiUser) -> None:
+        body = {**IMAGE_REQUEST, "proxied_account": "a\ud800b"}
+        refused = client.post(SUBMIT_PATH, json=body, headers=_headers(service_account.api_key))
+
+        assert (refused.status_code, refused.get_json()["rc"]) == (400, "InvalidProxiedAccountEncoding")

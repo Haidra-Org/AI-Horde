@@ -295,6 +295,10 @@ class WPModels(db.Model):
     model = db.Column(db.String(255), nullable=False)
 
 
+MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS: int = 255
+"""The maximum length of a request's ``proxied_account``, which is the length of its column."""
+
+
 class WaitingPrompt(db.Model):
     """For storing waiting prompts in the DB"""
 
@@ -374,7 +378,7 @@ class WaitingPrompt(db.Model):
     # The style the request runs under, drawn from a collection when the request specified one. Copied to
     # the generation statistics on submit. No foreign key, so deleting a style leaves running requests alone.
     style_id = db.Column(uuid_column_type(), nullable=True)
-    proxied_account = db.Column(db.String(255), nullable=True)
+    proxied_account = db.Column(db.String(MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS), nullable=True)
 
     tricked_workers: Mapped[list[WPTrickedWorkers]] = relationship(
         "WPTrickedWorkers",
