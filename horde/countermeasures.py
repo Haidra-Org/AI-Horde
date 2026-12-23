@@ -7,7 +7,7 @@ import hmac
 import ipaddress
 import os
 import time as _time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 
 import logfire
@@ -273,6 +273,16 @@ class CounterMeasures:
         except redis.RedisError as error:
             logger.warning(f"Countermeasure count failed ({type(error).__name__})")
             return 0
+
+    @staticmethod
+    def read_counts(keys: Sequence[str]) -> list[int]:
+        """Return the counters kept by ``count_in_window`` under the keys.
+
+        The count is 0 for an expired counter, and for every counter when the suspicion Redis is unavailable.
+        """
+        if not ip_s_r or not keys:
+            return [0] * len(keys)
+        return [int(count or 0) for count in ip_s_r.mget(keys)]
 
     @staticmethod
     def _rejection_subject(origin: str | None) -> str | None:

@@ -98,6 +98,7 @@ KNOWN_RC = [
     "UnsafeIP",
     "TimeoutIP",
     "TimeoutProxiedAccount",
+    "ProxiedAccountBlocked",
     "TooManyNewIPs",
     "KudosUpfront",
     "SharedKeyInvalid",
