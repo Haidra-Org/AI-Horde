@@ -3447,7 +3447,8 @@ class UserSingle(Resource):
             if ret == "Profanity":
                 raise e.Profanity(admin.get_unique_alias(), self.args.contact, "user contact", rc="ProfaneUserContact")
             ret_dict["contact"] = user.contact
-        if self.args.generate_proxy_passkey is not None:
+        # A replaced passkey cannot be recovered, so an explicit false leaves it in place.
+        if self.args.generate_proxy_passkey:
             if not admin.moderator and admin != user:
                 raise e.NotModerator(admin.get_unique_alias(), "PUT UserSingle")
             if not user.service:

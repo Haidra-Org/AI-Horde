@@ -89,6 +89,19 @@ class TestPasskeyCreation:
         assert _accepted_passkeys(app)[service_account.id] == created.get_json()["proxy_passkey"]
         assert (refused.status_code, refused.get_json()["rc"]) == (403, "NonServiceForbidden")
 
+    def test_an_explicit_false_keeps_the_passkey(self, app: Flask, client: FlaskClient, service_account: ApiUser, passkey: str) -> None:
+        response = _modify(client, service_account.api_key, service_account.id, generate_proxy_passkey=False, public_workers=True)
+
+        assert response.status_code == 200, response.get_data(as_text=True)
+        assert "proxy_passkey" not in response.get_json()
+        assert _accepted_passkeys(app)[service_account.id] == passkey
+
+    def test_true_replaces_the_passkey(self, app: Flask, client: FlaskClient, service_account: ApiUser, passkey: str) -> None:
+        replaced = _modify(client, service_account.api_key, service_account.id, generate_proxy_passkey=True).get_json()["proxy_passkey"]
+
+        assert replaced != passkey
+        assert _accepted_passkeys(app)[service_account.id] == replaced
+
 
 class TestAcceptedPasskeys:
     """A passkey lets its holder choose a request's address, so it works only while its account may create one."""
