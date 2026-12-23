@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.fixture_types import ApiUser, MakeApiUser
+from tests.integration.test_request_parameters import IMAGE_REQUEST
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -39,6 +41,33 @@ def _accepted_passkeys(app: Flask) -> dict[int, str]:
 
     with app.app_context():
         return get_all_users_passkeys()
+
+
+PROXY_ADDRESS: str = "198.51.100.77"
+"""The address of the service's server, from which every forwarded request arrives."""
+
+SUBMIT_PATH: str = "/api/v2/generate/async"
+
+
+def _submit_forwarded(client: FlaskClient, api_key: str, passkey: str, address: str, **overrides: Any):
+    """Submit an image request with a proxy passkey and an end user's address."""
+    return client.post(
+        SUBMIT_PATH,
+        json={**IMAGE_REQUEST, **overrides},
+        headers={**_headers(api_key), "Proxy-Authorization": passkey, "Proxied-For": address},
+        environ_base={"REMOTE_ADDR": PROXY_ADDRESS},
+    )
+
+
+@pytest.fixture
+def accepted_passkeys(app: Flask, monkeypatch: pytest.MonkeyPatch, passkey: str) -> None:
+    """Load the accepted passkeys once, in place of the refresh thread that the test application does not start."""
+    from horde.apis import request_utils
+    from horde.database.classes import CachedPasskeys
+
+    cache = CachedPasskeys.__new__(CachedPasskeys)
+    cache.passkeys = _accepted_passkeys(app)
+    monkeypatch.setattr(request_utils, "get_cached_passkeys", lambda: cache)
 
 
 @pytest.fixture
@@ -96,3 +125,63 @@ class TestAcceptedPasskeys:
         assert deleted.status_code == 200, deleted.get_data(as_text=True)
 
         assert service_account.id not in _accepted_passkeys(app)
+
+
+@pytest.mark.usefixtures("accepted_passkeys")
+class TestForwardedSubmitLimits:
+    """All users of a service submit through one API key, so that key needs a higher limit than one person's key."""
+
+    @pytest.fixture(autouse=True)
+    def _empty_whitelists(self) -> Iterator[None]:
+        from horde.apis import limiter_api
+
+        limiter_api.dynamic_ip_whitelist.expiry_by_entry.clear()
+        limiter_api.service_apikey_whitelist.expiry_by_entry.clear()
+        yield
+        limiter_api.dynamic_ip_whitelist.expiry_by_entry.clear()
+        limiter_api.service_apikey_whitelist.expiry_by_entry.clear()
+
+    @staticmethod
+    def _limits(app: Flask, api_key: str, passkey: str, address: str) -> tuple[str, str]:
+        """Return the per-key and the per-address limit of the next forwarded submit."""
+        from horde.apis import limiter_api
+
+        headers = {**_headers(api_key), "Proxy-Authorization": passkey, "Proxied-For": address}
+        with app.test_request_context(SUBMIT_PATH, method="POST", headers=headers, environ_base={"REMOTE_ADDR": PROXY_ADDRESS}):
+            return limiter_api.get_request_limit_per_apikey(), limiter_api.get_request_2sec_limit_per_ip()
+
+    def test_a_service_accounts_key_gets_the_higher_limit_and_its_users_addresses_do_not(
+        self, app: Flask, client: FlaskClient, service_account: ApiUser, passkey: str
+    ) -> None:
+        assert self._limits(app, service_account.api_key, passkey, "203.0.113.1") == ("2/second", "2/second")
+
+        accepted = _submit_forwarded(client, service_account.api_key, passkey, "203.0.113.1")
+        assert accepted.status_code == 202, accepted.get_data(as_text=True)
+
+        assert self._limits(app, service_account.api_key, passkey, "203.0.113.1") == ("60/second", "2/second")
+        assert self._limits(app, service_account.api_key, passkey, "203.0.113.2") == ("60/second", "2/second")
+
+    def test_a_users_own_key_behind_the_service_keeps_the_ordinary_limit(
+        self, app: Flask, client: FlaskClient, make_api_user: MakeApiUser, settle_kudos: Callable[[], int], passkey: str
+    ) -> None:
+        end_user = make_api_user(kudos=100_000, trusted=True)
+        settle_kudos()
+
+        accepted = _submit_forwarded(client, end_user.api_key, passkey, "203.0.113.3")
+        assert accepted.status_code == 202, accepted.get_data(as_text=True)
+
+        assert self._limits(app, end_user.api_key, passkey, "203.0.113.3") == ("2/second", "2/second")
+
+    def test_users_at_different_addresses_can_submit_at_the_same_moment(
+        self, client: FlaskClient, service_account: ApiUser, passkey: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from horde.limiter import limiter
+
+        _submit_forwarded(client, service_account.api_key, passkey, "203.0.113.10")
+        monkeypatch.setattr(limiter, "enabled", True)
+
+        statuses = [
+            _submit_forwarded(client, service_account.api_key, passkey, f"203.0.113.{20 + index}").status_code for index in range(6)
+        ]
+
+        assert statuses == [202] * 6

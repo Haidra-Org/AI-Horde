@@ -666,7 +666,10 @@ class GenerateTemplate(Resource):
                 )
         if self.principal.education or self.principal.trusted or self.principal.service:
             if not self.proxied_request:
-                lim.dynamic_ip_whitelist.whitelist_ip(self.user_ip)
+                lim.dynamic_ip_whitelist.add(self.user_ip)
+            elif self.principal.service:
+                # The forwarded address belongs to an end user and keeps the ordinary limits. The service's key gets the higher limit.
+                lim.service_apikey_whitelist.add(hash_api_key(self.args.apikey))
         self.username = self.user.get_unique_alias()
         # logger.warning(datetime.utcnow())
         if not _is_storable_text(self.args["prompt"]):

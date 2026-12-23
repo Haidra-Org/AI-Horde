@@ -12,24 +12,31 @@ from horde.consts import WHITELISTED_SERVICE_IPS
 from horde.utils import hash_api_key
 
 
-class DynamicIPWhitelist:
-    # Marks IPs to dynamically whitelist for 1 day
-    # Those IPs will have lower limits during API calls
-    whitelisted_ips = {}
+class DailyWhitelist:
+    """Hold addresses or keys for one day each. Each API process has a separate list."""
 
-    def whitelist_ip(self, ipaddr):
-        self.whitelisted_ips[ipaddr] = datetime.now() + timedelta(days=1)
+    def __init__(self) -> None:
+        self.expiry_by_entry: dict[str, datetime] = {}
 
-    def is_ip_whitelisted(self, ipaddr):
-        if ipaddr not in self.whitelisted_ips:
-            return False
-        return self.whitelisted_ips[ipaddr] > datetime.now()
+    def add(self, entry: str) -> None:
+        """Keep the entry for one day."""
+        self.expiry_by_entry[entry] = datetime.now() + timedelta(days=1)
 
-
-dynamic_ip_whitelist = DynamicIPWhitelist()
+    def __contains__(self, entry: str) -> bool:
+        return self.expiry_by_entry.get(entry, datetime.min) > datetime.now()
 
 
-# Used to for the flask limiter, to limit requests per url paths
+dynamic_ip_whitelist = DailyWhitelist()
+"""Addresses that get higher limits."""
+service_apikey_whitelist = DailyWhitelist()
+"""Hashed API keys of service accounts that forward addresses.
+
+A forwarded address belongs to an end user and gets the ordinary limits. Without this list, the service's key would also get
+the ordinary limit, and all users of the service would share it.
+"""
+
+
+# Used by the flask limiter to limit requests per URL path.
 def get_request_path():
     # logger.info(dir(request))
     return f"{get_remoteaddr()}@{request.method}@{request.path}"
@@ -48,7 +55,7 @@ def is_whitelisted_address():
     Returns:
         True when the address is held to the higher limits.
     """
-    return get_remoteaddr() in WHITELISTED_SERVICE_IPS or dynamic_ip_whitelist.is_ip_whitelisted(get_remoteaddr())
+    return get_remoteaddr() in WHITELISTED_SERVICE_IPS or get_remoteaddr() in dynamic_ip_whitelist
 
 
 def get_request_90min_limit_per_ip():
@@ -114,6 +121,6 @@ def get_request_api_key_per_method():
 
 def get_request_limit_per_apikey():
     apikey = request.headers.get("apikey", "0000000000")
-    if apikey == "0000000000" or dynamic_ip_whitelist.is_ip_whitelisted(get_remoteaddr()):
+    if apikey == "0000000000" or get_remoteaddr() in dynamic_ip_whitelist or hash_api_key(apikey) in service_apikey_whitelist:
         return "60/second"
     return "2/second"
