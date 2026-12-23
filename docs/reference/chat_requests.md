@@ -64,8 +64,7 @@ The route handles a submission in this order:
 8. The context is sized (`context_fit`) and the params are validated. The request is then created and activated as
    a text request is. A text request's context is sized before step 5. A chat request's context is sized after the
    model check, so a request for an unknown or unserved model gets that refusal even when its messages exceed the
-   context. Moderation's rewrite is mirrored onto the messages before sizing, so `truncate_oldest` trims the screened
-   and rewritten messages.
+   context.
 
 The `apikey` and `Client-Agent` headers are read as on text requests. Text and chat submit responses do not include
 `is_possible`. If the request cannot be served by an online worker, the submit response includes a warning
@@ -628,9 +627,8 @@ the same number per image in its context overflow estimate. `context_fit` sizing
 `estimated_prompt_tokens` and the context used to price the quote all follow from this estimate. A request with many
 images is therefore not estimated to fit a context that the worker then refuses.
 
-Validation rewrites of the flattened prompt are mirrored onto the messages. For flagged users and NSFW models,
-the replacement filter runs on each message's text. If the filter removes all text, that message contains an empty
-string. The prompt is then flattened again, so `messages` matches the worker input.
+Moderation does not rewrite or reject a chat request's text. The prompt filter and its replacements are made for image
+prompts and never run on text or chat requests, including those for a model marked NSFW and those of a flagged account.
 
 Under `truncate_oldest`, `messages` and `prompt` contain the retained turns. Images in dropped turns are not
 fetched, stored or charged. `submitted_prompt` retains the full flattened submission screened by moderation.

@@ -307,6 +307,30 @@ def request_headers(api_key: str, CIVERSION: str) -> dict[str, str]:
 
 
 @pytest.fixture
+def image_prompt_filter_forbidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mark every model NSFW and fail the request that calls any part of the prompt checker.
+
+    The checker and its replacement filter are made for image prompts, so text and chat requests must not call them.
+    """
+    from horde.detection import PromptChecker
+    from horde.model_reference import ModelReference
+
+    def fail(*_: Any, **__: Any) -> None:
+        raise AssertionError("A text request called the image prompt checker")
+
+    monkeypatch.setattr(ModelReference, "has_nsfw_models", lambda *_: True)
+    for name in (
+        "__call__",
+        "check_nsfw_model_block",
+        "nsfw_model_prompt_replace",
+        "apply_replacement_filter",
+        "normalize_prompt",
+        "check_prompt_replacement_length",
+    ):
+        monkeypatch.setattr(PromptChecker, name, fail)
+
+
+@pytest.fixture
 def make_api_user(app: Flask) -> MakeApiUser:
     """Factory: create a registered user and return its id/api_key/username/alias.
 

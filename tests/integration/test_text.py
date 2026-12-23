@@ -3,6 +3,10 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import uuid
+
+import pytest
+
 TEST_MODELS = ["elinas/chronos-70b-v2"]
 
 
@@ -170,3 +174,25 @@ def test_csam_text_gen_round_trip_via_metadata(client, request_headers: dict[str
         gen_metadata=[{"type": "censorship", "value": "csam"}],
     )
     assert gen["state"] == "csam", f"Expected state='csam', got {gen.get('state')}"
+
+
+@pytest.mark.usefixtures("image_prompt_filter_forbidden")
+@pytest.mark.parametrize("flagged", [False, True], ids=["ordinary account", "flagged account"])
+def test_the_image_prompt_filter_never_runs_on_a_text_prompt(app, client, make_api_user, settle_kudos, flagged: bool) -> None:
+    """Every model is marked NSFW here, and the prompt has words that the model check matches."""
+    from horde.classes.base.user import User
+    from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
+    from horde.flask import db
+    from tests.integration.test_request_parameters import TEXT_REQUEST
+
+    prompt = '### Instruction:\nShe smiled a little.\n\n"A small tavern," said the student.'
+    account = make_api_user(kudos=100_000)
+    settle_kudos()
+    with app.app_context():
+        db.session.get(User, account.id).set_flagged(flagged)
+
+    accepted = client.post("/api/v2/generate/text/async", json={**TEXT_REQUEST, "prompt": prompt}, headers={"apikey": account.api_key})
+
+    assert accepted.status_code == 202, accepted.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.query(TextWaitingPrompt.prompt).filter_by(id=uuid.UUID(accepted.get_json()["id"])).scalar() == prompt

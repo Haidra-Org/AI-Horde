@@ -96,7 +96,6 @@ from horde.classes.kobold.chat_request import (
     replace_image_urls,
     required_chat_features,
     resolve_image_references,
-    rewrite_message_texts,
     select_chat_transport,
     serialize_messages,
     streams_progress,
@@ -1222,13 +1221,6 @@ class TestToolMessages:
 
         assert flatten_messages(serialize_messages(chat_request), build_chat_extras(chat_request)) == "system: Be brief.\nuser: Hello?"
 
-    def test_rewriting_leaves_a_null_content_and_the_tool_calls_alone(self) -> None:
-        assert rewrite_message_texts(TOOL_HISTORY, str.upper) == [
-            {"role": "user", "content": "WEATHER IN OSLO?"},
-            TOOL_HISTORY[1],
-            {"role": "tool", "content": "RAIN, 7C", "tool_call_id": "call_abc"},
-        ]
-
 
 def _assistant_calls(*call_ids: str) -> dict[str, Any]:
     return {"role": "assistant", "content": None, "tool_calls": [{**LOOKUP_CALL, "id": call_id} for call_id in call_ids]}
@@ -2081,28 +2073,11 @@ class TestMessages:
 
         assert flatten_messages(messages) == "system: Be brief.\nuser: one\ntwo"
 
-    def test_rewriting_applies_to_every_text_and_keeps_the_shape(self) -> None:
-        messages = [
-            {"role": "system", "content": "keep"},
-            {"role": "user", "content": [{"type": "text", "text": "drop"}, {"type": "text", "text": "keep"}]},
-        ]
-
-        rewritten = rewrite_message_texts(messages, lambda text: None if text == "drop" else text.upper())
-
-        assert rewritten == [
-            {"role": "system", "content": "KEEP"},
-            {"role": "user", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "KEEP"}]},
-        ]
-        assert messages[1]["content"][0]["text"] == "drop"
-
-    def test_flattening_renders_an_image_as_the_placeholder_and_rewriting_leaves_it_alone(self) -> None:
+    def test_flattening_renders_an_image_as_the_placeholder(self) -> None:
         image_part = _image_part(SMALL_DATA_URL)
         messages = [{"role": "user", "content": [{"type": "text", "text": "what is this"}, image_part]}]
 
-        rewritten = rewrite_message_texts(messages, str.upper)
-
         assert flatten_messages(messages) == f"user: what is this\n{CHAT_IMAGE_PLACEHOLDER}"
-        assert rewritten == [{"role": "user", "content": [{"type": "text", "text": "WHAT IS THIS"}, image_part]}]
 
 
 SMALL_DATA_URL = "data:image/png;base64,iVBORw0KGgo="

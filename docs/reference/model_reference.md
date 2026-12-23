@@ -75,7 +75,7 @@ Records stay typed as `ImageGenerationModelRecord` in memory:
 | --- | --- |
 | `reference` | `dict[str, ImageGenerationModelRecord]`, keyed by model name. Empty until a fleet snapshot is applied. |
 | `stable_diffusion_names` | Every image model name. A baseline allowlist is not applied. |
-| `nsfw_models` | Image and text models flagged NSFW. |
+| `nsfw_models` | Image and text models flagged NSFW. The mark selects the stricter prompt filter for image requests. It does not affect text requests. |
 | `controlnet_models` | Always empty. The reference does not include a ControlNet model type. The attribute is kept for callers. |
 | `get_model_baseline(name)` | The record's baseline, verbatim. |
 | `get_all_model_baselines(names)` | The set of baselines that those names resolve to. |

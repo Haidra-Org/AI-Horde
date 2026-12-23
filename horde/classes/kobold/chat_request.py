@@ -13,9 +13,8 @@ params, model list and worker targeting, so the text request path sizes, prices 
 
 [`flatten_messages`][horde.classes.kobold.chat_request.flatten_messages] joins the messages into one
 string. That string is stored as the request's ``prompt`` and is an estimate only: it feeds the
-character-based token estimate, kudos and moderation, and is never sent to a worker. Every rewrite
-validation makes to it has to be mirrored onto the messages, which
-[`rewrite_message_texts`][horde.classes.kobold.chat_request.rewrite_message_texts] does.
+character-based token estimate, kudos and moderation, and is never sent to a worker. Validation does not
+rewrite it.
 
 A worker declares on pop which optional request features it implements and which parts of the OpenAI contract it
 follows exactly, as the SDK's ``ChatFeature`` and ``ChatGuarantee`` values (ADR 0036).
@@ -202,7 +201,6 @@ __all__ = [
     "replace_image_urls",
     "required_chat_features",
     "resolve_image_references",
-    "rewrite_message_texts",
     "select_chat_transport",
     "serialize_messages",
     "streams_progress",
@@ -1790,39 +1788,6 @@ def chat_reply_characters(message: Mapping[str, Any]) -> int:
     tool_calls = message.get("tool_calls") or ()
     tool_call_characters = sum(len(tool_call["function"]["name"]) + len(tool_call["function"]["arguments"]) for tool_call in tool_calls)
     return len(content) + tool_call_characters + len(reasoning)
-
-
-def rewrite_message_texts(
-    messages: Sequence[Mapping[str, Any]],
-    rewrite_text: Callable[[str], str | None],
-) -> list[dict[str, Any]]:
-    """Return a copy of the messages with every text rewritten.
-
-    Validation rewrites the flattened prompt (moderation replacements, for instance). Applying the same
-    rewrite to each text keeps what the worker receives in step with what was validated.
-
-    Args:
-        messages: The stored ``messages`` array.
-        rewrite_text: The rewrite applied to each text. A None result, which means the rewrite removed
-            everything, becomes an empty text.
-
-    Returns:
-        The rewritten messages, in the same shape.
-    """
-    rewritten_messages: list[dict[str, Any]] = []
-    for message in messages:
-        rewritten_message = dict(message)
-        content = message.get("content")
-        if isinstance(content, str):
-            rewritten_message["content"] = rewrite_text(content) or ""
-        elif isinstance(content, list):
-            rewritten_message["content"] = [
-                content_part if _is_image_part(content_part) else {**content_part, "text": rewrite_text(content_part["text"]) or ""}
-                for content_part in content
-            ]
-        rewritten_messages.append(rewritten_message)
-
-    return rewritten_messages
 
 
 def build_model_names(chat_request: ChatCompletionRequest) -> list[str]:

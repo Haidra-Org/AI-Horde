@@ -96,7 +96,6 @@ from horde.classes.kobold.chat_request import (
     list_image_urls,
     parse_chat_request,
     replace_image_urls,
-    rewrite_message_texts,
     serialize_messages,
     streams_progress,
     truncate_oldest_messages,
@@ -129,7 +128,6 @@ from horde.database import functions as database
 from horde.database import text_functions as text_database
 from horde.database.kudos_reservations import reserve_kudos
 from horde.database.text_functions import ChatOperationClaim
-from horde.detection import prompt_checker
 from horde.enums import KudosEntryType, RequestTerminalOutcome
 from horde.flask import cache, db
 from horde.image import decode_chat_image, encode_chat_image, read_chat_image_bytes
@@ -1306,16 +1304,12 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         After the model check, a request is refused when its models are not served by any online chat worker. A
         completion length above the largest one declared by the serving workers is then lowered to that value.
         Sizing and the kudos estimate use the lowered length.
-
-        Moderation screens the full submitted messages, and its rewrite is mirrored onto them before sizing, so
-        ``truncate_oldest`` trims the rewritten messages and the row stores what the worker receives.
         """
         self.prompt = self.args.prompt
         self.apikey = self.args.apikey
         GenerateTemplate.validate(self)
         self.ensure_model_known()
         self.ensure_model_served()
-        self.mirror_prompt_rewrites_onto_messages()
         self.clamp_max_length_to_workers()
         self.apply_context_fit()
         self.decide_style_surcharge()
@@ -1673,23 +1667,6 @@ class ChatAsyncGenerate(TextAsyncGenerate):
                 raise
             self.wp.delete()
             raise ClaimedOperation(existing_claim) from None
-
-    def mirror_prompt_rewrites_onto_messages(self):
-        """Apply validation's rewrite of the flattened prompt to every message text.
-
-        The flattened prompt is an estimate only and is never sent to a worker, so every rewrite validation
-        makes to it has to be mirrored onto the messages, or the worker receives text that was not validated.
-        The only rewrite text validation makes is the replacement filter applied for flagged users and NSFW
-        models; the same filter is applied to each text, and the prompt is flattened again from the result.
-        """
-        if self.prompt == flatten_messages(self.messages, self.chat_extras):
-            return
-
-        self.messages = rewrite_message_texts(
-            self.messages,
-            lambda message_text: prompt_checker.nsfw_model_prompt_replace(message_text, self.models),
-        )
-        self.prompt = flatten_messages(self.messages, self.chat_extras)
 
     def check_kudos_cap(self, kudos: float) -> None:
         """Raise when the quote, rounded as the response rounds it, exceeds ``horde.max_kudos``.

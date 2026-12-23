@@ -725,18 +725,19 @@ class GenerateTemplate(Resource):
         if ip_timeout:
             raise e.TimeoutIP(self.user_ip, ip_timeout)
         # logger.warning(datetime.utcnow())
+        # The Horde has no filter for text or chat prompts. The prompt checker and the replacement filter below are made
+        # for image prompts. The filter removes punctuation and line breaks and appends a negative prompt, and the model
+        # check ignores everything after the first "###", which starts many instruction formats. A text filter needs its
+        # own explicit path here, so that a mark such as NSFW on a text model cannot apply the image filter by accident.
+        if self.gentype == "text":
+            return
         moderation_prompt = self.prompt
-        prompt_suspicion = 0
-        # The suspicion score is only read by the corrupt-prompt branch below, which excludes the
-        # text gentype, so text requests would pay for a full regex sweep of a multi-kilobyte
-        # prompt without any moderation decision depending on it.
-        if self.gentype != "text":
-            prompt_filter_t0 = time.monotonic()
-            prompt_suspicion, _ = prompt_checker(self.prompt)
-            generate_validate_prompt_filter_duration.record(time.monotonic() - prompt_filter_t0, {"horde.gentype": self.gentype})
+        prompt_filter_t0 = time.monotonic()
+        prompt_suspicion, _ = prompt_checker(self.prompt)
+        generate_validate_prompt_filter_duration.record(time.monotonic() - prompt_filter_t0, {"horde.gentype": self.gentype})
         # logger.warning(datetime.utcnow())
         prompt_replaced = False
-        if prompt_suspicion >= 2 and self.gentype != "text":
+        if prompt_suspicion >= 2:
             # if replacement filter mode is enabled AND prompt is short enough, do that instead
             if self.args.replacement_filter or self.principal.education:
                 if not prompt_checker.check_prompt_replacement_length(self.prompt):

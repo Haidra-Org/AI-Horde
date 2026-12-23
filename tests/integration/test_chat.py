@@ -1062,41 +1062,34 @@ def test_a_submit_with_an_invalid_reported_usage_is_refused(
     assert response.status_code == 400, response.get_data(as_text=True)
 
 
-def test_a_validation_rewrite_of_the_prompt_is_applied_to_every_message_text(
+def test_the_image_prompt_filter_never_runs_on_chat_messages(
     app,
     client,
     request_headers: dict[str, str],
     chat_worker: FakeChatWorker,
     make_api_user,
-    monkeypatch,
+    image_prompt_filter_forbidden: None,
 ) -> None:
+    """The model is marked NSFW and the account is flagged, the two conditions that filter an image prompt."""
     from horde.classes.base.user import User
     from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
-    from horde.detection import prompt_checker
     from horde.flask import db
 
     flagged_user = make_api_user(kudos=1000)
     with app.app_context():
         db.session.get(User, flagged_user.id).set_flagged(True)
-
-    def replace_colour(prompt: str, models: list[str], already_replaced: bool = False) -> str:
-        return prompt.replace("colour", "hue")
-
-    # Flagged users always get the replacement filter; its regexes are not loaded in tests, so the filter is
-    # stood in for by a replacement that is visible in the result.
-    monkeypatch.setattr(prompt_checker, "nsfw_model_prompt_replace", replace_colour)
     flagged_headers = {**request_headers, "apikey": flagged_user.api_key}
 
     request_id = submit_chat_request(client, flagged_headers)
 
-    pop_result = chat_worker.pop()
-    assert pop_result["payload"]["messages"] == [
+    assert chat_worker.pop()["payload"]["messages"] == [
         {"role": "system", "content": "You are a terse assistant."},
-        {"role": "user", "content": [{"type": "text", "text": "Name one hue."}]},
+        {"role": "user", "content": [{"type": "text", "text": "Name one colour."}]},
     ]
     with app.app_context():
-        submitted_prompt = db.session.query(TextWaitingPrompt.submitted_prompt).filter_by(id=uuid.UUID(request_id)).scalar()
-        assert submitted_prompt == "system: You are a terse assistant.\nuser: Name one colour."
+        columns = (TextWaitingPrompt.prompt, TextWaitingPrompt.submitted_prompt)
+        stored = db.session.query(*columns).filter_by(id=uuid.UUID(request_id)).one()
+        assert tuple(stored) == ("system: You are a terse assistant.\nuser: Name one colour.",) * 2
     cancel_request(client, flagged_headers, "chat", request_id)
 
 

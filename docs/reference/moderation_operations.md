@@ -67,8 +67,10 @@ origin that is not an address, the event holds the origin text in place of the a
 | Reason             | Outcome    | Raised by                                                  |
 | ------------------ | ---------- | ---------------------------------------------------------- |
 | `filter_rejection` | `rejected` | The prompt filter flagged the prompt and the replacement filter was off, emptied the prompt, or refused it because its positive part was longer than 7,000 characters. The replacement filter is on when the request sets `replacement_filter` or the account is in education mode |
-| `model_rejection`  | `rejected` | The NSFW-model replacement emptied the prompt, for an NSFW model or for a flagged account on any model |
+| `model_rejection`  | `rejected` | The NSFW-model replacement emptied an image prompt, for an NSFW model or for a flagged account on any model |
 | `worker_csam`      | `censored` | An image worker reported the job                            |
+
+Both rejection reasons come from image requests. The prompt filter does not run on text or chat requests.
 
 A `worker_csam` event records that a worker reported the job. It does not establish a finding about the account.
 Workers do not scan the input images of a chat request. A `worker_csam` event therefore cannot come from the chat

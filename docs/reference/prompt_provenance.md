@@ -18,7 +18,7 @@ Topics: [moderation](../topics.md#moderation), [requests](../topics.md#requests)
 <!-- END GENERATED: topics -->
 
 A waiting request stores two prompts: the client's submission and the worker input. They differ whenever a
-style is applied or the replacement filter rewrites the text.
+style is applied or the replacement filter rewrites an image prompt.
 
 ## Code map
 
@@ -44,10 +44,10 @@ style is applied or the replacement filter rewrites the text.
 | Event `effective_prompt`         | Prompt a worker received; `null` for a rejection                    | Moderator evidence review                        |
 | `TextWaitingPrompt.messages`     | A chat request's worker input, after moderation                     | Generation and worker code                       |
 
-On a chat request, `prompt` and `submitted_prompt` hold the messages flattened into one string, after and before
-moderation. The flattened `prompt` is an estimate that sizing, kudos and moderation read. Workers receive `messages`
-instead, and every rewrite of `prompt` is mirrored onto them. Moderation evidence for a chat request records the
-flattened strings. See the [chat requests reference](chat_requests.md).
+On a chat request, `prompt` and `submitted_prompt` hold the messages flattened into one string. `prompt` leaves out the
+turns removed by `truncate_oldest`. The flattened `prompt` is an estimate that sizing, kudos and moderation read.
+Workers receive `messages` instead. Moderation evidence for a chat request records the flattened strings. See the
+[chat requests reference](chat_requests.md).
 
 `submitted_prompt` is captured in `GenerateTemplate._post_inner` before the subclass `validate()` runs, because that
 is where styles and moderation are applied. Each constructor path receives the captured string explicitly, so the INSERT that first writes the row includes its
