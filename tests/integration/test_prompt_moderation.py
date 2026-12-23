@@ -313,6 +313,7 @@ def test_worker_problem_jobs_preserve_evidence_without_duplicate_rows(app, make_
             id=request_id,
             read_privileged_submitted_prompt=lambda **_: "original",
             proxied_account=None,
+            service_user_id=None,
             params={},
             get_model_names=lambda: ["model a", "model b"],
         )
@@ -349,6 +350,7 @@ def test_mapped_ipv4_addresses_are_recorded_as_the_ipv4_subject(app, make_api_us
             id=str(uuid4()),
             read_privileged_submitted_prompt=lambda **_: "original",
             proxied_account=None,
+            service_user_id=None,
             params={},
             get_model_names=lambda: ["model a"],
         )
@@ -411,6 +413,7 @@ def _report_problem_jobs(
             id=str(uuid4()),
             read_privileged_submitted_prompt=lambda **_: "original submission " * 200,
             proxied_account=None,
+            service_user_id=None,
             params={"loras": [{"name": "lora one"}, {"name": "lora two"}]},
             get_model_names=lambda: ["model a"],
         )
@@ -547,6 +550,7 @@ def test_an_origin_that_is_not_an_address_is_kept_as_text_without_address_or_pse
             id=str(uuid4()),
             read_privileged_submitted_prompt=lambda **_: "original",
             proxied_account=None,
+            service_user_id=None,
             params={},
             get_model_names=lambda: ["model a"],
         )
@@ -587,6 +591,7 @@ def test_event_listing_exposes_documented_fields_with_utc_offsets(client, app, a
         "request_id",
         "worker_id",
         "proxied_account",
+        "service_user_id",
         "ipaddr",
         "ip_subject_key",
         "origin_text",
@@ -750,6 +755,7 @@ def _record_aged(app, *, user_id: int, age_days: float, **evidence: Any) -> int:
         "moderation_prompt": "moderated",
         "effective_prompt": None,
         "proxied_account": "proxied-subject",
+        "service_user_id": user_id,
         "ipaddr": _unique_ip(),
         "models": ["model a"],
         **evidence,

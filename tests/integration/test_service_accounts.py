@@ -9,13 +9,15 @@ from __future__ import annotations
 import ipaddress
 import uuid
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from horde.classes.base.waiting_prompt import MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS
+from horde.database.prompt_moderation import apply_evidence_retention
 from tests.fixture_types import ApiUser, MakeApiUser
-from tests.integration.test_prompt_moderation import _patch_checker
+from tests.integration.test_prompt_moderation import EVENTS_URL, _patch_checker, _policy, _record_aged, _stored
 from tests.integration.test_request_parameters import IMAGE_REQUEST, TEXT_REQUEST
 
 if TYPE_CHECKING:
@@ -267,7 +269,10 @@ class TestForwardedTextOrigin:
 
 
 class TestRequestsPaidByAStyle:
-    """A style's shared key pays for the request, so the account that pays did not send it."""
+    """A style's shared key pays for the request, so the paying account is not the service that sent it.
+
+    The service account is recorded with ``proxied_account``, because the ID is meaningful only to that service.
+    """
 
     @pytest.fixture
     def style_owner(self, make_api_user: MakeApiUser, settle_kudos: Callable[[], int]) -> ApiUser:
@@ -278,6 +283,21 @@ class TestRequestsPaidByAStyle:
     @pytest.fixture
     def paid_style(self, create_paid_style: Callable[[ApiUser], str], style_owner: ApiUser) -> str:
         return create_paid_style(style_owner)
+
+    @staticmethod
+    def _submit(client: FlaskClient, api_key: str, style_id: str, **overrides: Any):
+        body = {**IMAGE_REQUEST, "style": style_id, "proxied_account": "user-4821", **overrides}
+        return client.post(SUBMIT_PATH, json=body, headers=_headers(api_key))
+
+    @staticmethod
+    def _stored_accounts(app: Flask, request_id: str) -> tuple[int, int | None, str | None]:
+        """Return the paying account, the service account and the proxied account stored for a request."""
+        from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
+        from horde.flask import db
+
+        with app.app_context():
+            waiting_prompt = db.session.get(ImageWaitingPrompt, uuid.UUID(request_id))
+            return waiting_prompt.user_id, waiting_prompt.service_user_id, waiting_prompt.proxied_account
 
     @pytest.mark.usefixtures("accepted_passkeys")
     def test_the_senders_key_gets_the_higher_submit_limit(
@@ -363,3 +383,132 @@ class TestRequestsPaidByAStyle:
         ]
 
         assert outcomes == [None, "CorruptPrompt"]
+
+    def test_the_service_account_is_stored_when_the_style_pays(
+        self, app: Flask, client: FlaskClient, service_account: ApiUser, style_owner: ApiUser, paid_style: str
+    ) -> None:
+        accepted = self._submit(client, service_account.api_key, paid_style)
+
+        assert accepted.status_code == 202, accepted.get_data(as_text=True)
+        assert self._stored_accounts(app, accepted.get_json()["id"]) == (style_owner.id, service_account.id, "user-4821")
+
+    def test_the_style_owner_cannot_read_the_services_user_id(
+        self, client: FlaskClient, service_account: ApiUser, style_owner: ApiUser, paid_style: str
+    ) -> None:
+        request_id = self._submit(client, service_account.api_key, paid_style).get_json()["id"]
+
+        stored = client.get(f"/api/v2/generate/request/{request_id}", headers=_headers(style_owner.api_key))
+
+        assert stored.status_code == 200, stored.get_data(as_text=True)
+        assert "user-4821" not in stored.get_data(as_text=True)
+
+    def test_a_service_account_is_not_stored_when_the_service_pays(
+        self, app: Flask, client: FlaskClient, api_key: str, style_owner: ApiUser, create_paid_style: Callable[[ApiUser], str]
+    ) -> None:
+        """A service account can also pay through the shared key of its own style."""
+        _modify(client, api_key, style_owner.id, service=True)
+
+        accepted = self._submit(client, style_owner.api_key, create_paid_style(style_owner))
+
+        assert accepted.status_code == 202, accepted.get_data(as_text=True)
+        assert self._stored_accounts(app, accepted.get_json()["id"]) == (style_owner.id, None, "user-4821")
+
+    def test_an_account_without_the_role_and_a_service_accounts_shared_key_are_refused(
+        self, client: FlaskClient, service_account: ApiUser, make_api_user: MakeApiUser, paid_style: str
+    ) -> None:
+        shared_key = client.put("/api/v2/sharedkeys", json={"kudos": 10}, headers=_headers(service_account.api_key)).get_json()["id"]
+
+        for refused_key in (make_api_user().api_key, shared_key):
+            refused = self._submit(client, refused_key, paid_style)
+            assert refused.status_code == 400, refused.get_data(as_text=True)
+            assert refused.get_json()["rc"] == "OnlyServiceAccountProxy"
+
+    def test_moderators_find_a_rejected_prompt_by_the_service_and_by_the_paying_account(
+        self,
+        client: FlaskClient,
+        api_key: str,
+        service_account: ApiUser,
+        style_owner: ApiUser,
+        paid_style: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from horde.apis.v2 import base
+
+        monkeypatch.setattr(base, "upload_prompt", lambda *_: None)
+        _patch_checker(monkeypatch, 2)
+        rejected = self._submit(client, service_account.api_key, paid_style, replacement_filter=False)
+        assert rejected.get_json()["rc"] == "CorruptPrompt"
+
+        for user_id in (service_account.id, style_owner.id):
+            query = {"user_id": user_id, "proxied_account": "user-4821"}
+            events = client.get(EVENTS_URL, query_string=query, headers=_headers(api_key)).get_json()["events"]
+            assert [(event["user_id"], event["service_user_id"]) for event in events] == [(style_owner.id, service_account.id)]
+
+    def test_worker_reports_alert_on_the_services_user_and_not_on_the_paying_account(
+        self, app: Flask, service_account: ApiUser, style_owner: ApiUser, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Reports are counted for the service's user, including those on requests paid for by a style's owner."""
+        from horde.classes.base import user as user_module
+        from horde.classes.base.user import User, UserProblemJobs
+        from horde.classes.stable.worker import ImageWorker
+        from horde.flask import db
+
+        alerts: list[str] = []
+        monkeypatch.setattr(user_module, "send_problem_user_notification", alerts.append)
+        monkeypatch.setattr(user_module.hr, "horde_r_get", lambda *_: None)
+        monkeypatch.setattr(user_module.hr, "horde_r_setex", lambda *_: None)
+
+        def report(payer: User, worker: ImageWorker, service_user_id: int | None) -> None:
+            waiting = SimpleNamespace(
+                id=str(uuid.uuid4()),
+                read_privileged_submitted_prompt=lambda **_: "submitted",
+                proxied_account="user-4821",
+                service_user_id=service_user_id,
+                params={},
+                get_model_names=lambda: ["model a"],
+            )
+            payer.record_problem_job(SimpleNamespace(id=str(uuid.uuid4()), wp=waiting), None, worker, "effective")
+
+        with app.app_context():
+            payer = db.session.get(User, style_owner.id)
+            service = db.session.get(User, service_account.id)
+            worker = ImageWorker(user_id=style_owner.id, name=f"reporter {uuid.uuid4().hex[:8]}", bridge_agent=AGENT)
+            db.session.add(worker)
+            db.session.commit()
+            db.session.add_all(
+                UserProblemJobs(
+                    user_id=style_owner.id,
+                    service_user_id=service_account.id,
+                    proxied_account="user-4821",
+                    job_id=str(uuid.uuid4()),
+                    worker_id=worker.id,
+                )
+                for _ in range(49)
+            )
+            db.session.commit()
+
+            report(payer, worker, service_account.id)
+            assert alerts == []
+            report(service, worker, None)
+
+        assert len(alerts) == 1
+        assert alerts[0].startswith(f"CSAM censor threshold: account {service_account.alias}:user-4821")
+        assert "51 worker reports" in alerts[0]
+
+    def test_a_restriction_on_the_service_keeps_the_evidence(
+        self, app: Flask, client: FlaskClient, api_key: str, service_account: ApiUser, style_owner: ApiUser
+    ) -> None:
+        """Evidence of a restricted account is kept past the ceiling, whether that account paid or sent the request."""
+        event_id = _record_aged(app, user_id=style_owner.id, age_days=31, service_user_id=service_account.id)
+        _modify(client, api_key, service_account.id, flagged=True)
+        policy = _policy(text=1, ipaddr=1, ceiling=30)
+
+        with app.app_context():
+            apply_evidence_retention(policy)
+        assert _stored(app, event_id).service_user_id == service_account.id
+
+        _modify(client, api_key, service_account.id, flagged=False)
+        with app.app_context():
+            apply_evidence_retention(policy)
+        anonymized = _stored(app, event_id)
+        assert (anonymized.user_id, anonymized.service_user_id, anonymized.proxied_account) == (None, None, None)

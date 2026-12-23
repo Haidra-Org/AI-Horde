@@ -2314,6 +2314,10 @@ class Models:
                     description="Worker that reported the job, for worker reports; it identifies the reporter, not the subject.",
                 ),
                 "proxied_account": fields.String(description="Service-account subject, when one was supplied."),
+                "service_user_id": fields.Integer(
+                    description="Service account that sent proxied_account when user_id paid through a style's shared key. "
+                    "Null when user_id is the service account.",
+                ),
                 "ipaddr": fields.String(
                     description="Submitting address; an IPv6 address is recorded as its /64 network.",
                 ),

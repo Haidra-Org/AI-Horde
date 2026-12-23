@@ -21,6 +21,7 @@ SQL_STATEMENTS = Path(__file__).resolve().parents[2] / "sql_statements"
 MIGRATION_PATHS = (
     SQL_STATEMENTS / "5.1.12.txt",
     SQL_STATEMENTS / "5.1.14.txt",
+    SQL_STATEMENTS / "6.1.2.txt",
 )
 """The migrations that create or change the moderation tables in production, in the order they are applied.
 
@@ -98,6 +99,9 @@ def test_moderation_migration_is_additive_and_repeatable(pg_dsn: str) -> None:
             assert {"prompt_moderation_events", "prompt_moderation_notes", "worker_suspicion_events"} <= tables
             columns = {column["name"]: column for column in inspector.get_columns("prompt_moderation_events")}
             assert {"ipaddr", "ip_subject_key", "models"} <= set(columns)
+            for table in ("prompt_moderation_events", "user_problem_jobs", "waiting_prompts"):
+                service_column = {column["name"]: column for column in inspector.get_columns(table)}["service_user_id"]
+                assert service_column["nullable"], table
             # Retention removes identity at the ceiling, so the account column accepts null.
             assert columns["user_id"]["nullable"]
             for flag in ("text_redacted", "ipaddr_redacted", "anonymized"):

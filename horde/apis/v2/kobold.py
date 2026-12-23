@@ -277,6 +277,7 @@ class TextAsyncGenerate(GenerateTemplate):
             "sharedkey_id": self.sharedkey.id if self.sharedkey else None,
             "style_id": self.existing_style.id if self.existing_style is not None else None,
             "proxied_account": self.args["proxied_account"],
+            "service_user_id": self.service_user_id,
             "webhook": self.args.webhook,
         }
 

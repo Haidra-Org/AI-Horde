@@ -352,6 +352,8 @@ class GenerateTemplate(Resource):
     same gentype."""
     submitted_prompt: str | None = None
     proxied_request = False
+    service_user_id: int | None = None
+    """The service account that sent ``proxied_account``, when another account pays through a style's shared key."""
     style_chose_models: bool = False
     """True when a style supplied the request's models, False when the request did or no style is used."""
 
@@ -678,10 +680,13 @@ class GenerateTemplate(Resource):
         self.sender, self.sender_principal = self._find_sender()
         # Reading a role runs a query, so an account that both sends and pays is listed once.
         restricting_accounts = [self.user] if self.sender.id == self.user.id else [self.user, self.sender]
-        if not self.principal.service and self.args["proxied_account"]:
-            raise e.BadRequest(message="Only service accounts can provide a proxied_account value.", rc="OnlyServiceAccountProxy")
-        if self.args["proxied_account"]:
-            check_proxied_account(self.args["proxied_account"])
+        proxied_account = self.args["proxied_account"]
+        if proxied_account:
+            if not self.sender_principal.service:
+                raise e.BadRequest(message="Only service accounts can provide a proxied_account value.", rc="OnlyServiceAccountProxy")
+            check_proxied_account(proxied_account)
+            if self.sender.id != self.user.id:
+                self.service_user_id = self.sender.id
         if any(account.deleted for account in restricting_accounts):
             raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
         if self.args.extra_source_images is not None and len(self.args.extra_source_images) > 0:
@@ -1071,6 +1076,7 @@ class GenerateTemplate(Resource):
                 moderation_prompt=moderation_prompt,
                 effective_prompt=None,
                 proxied_account=self.args.get("proxied_account"),
+                service_user_id=self.service_user_id,
                 ipaddr=self.user_ip,
                 models=self.models,
             ),

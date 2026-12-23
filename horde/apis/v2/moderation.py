@@ -200,7 +200,13 @@ class OperationsPromptEvents(Resource):
         help="Restrict to one event; the event_id of a moderator alert link.",
         location="args",
     )
-    get_parser.add_argument("user_id", type=int, required=False, help="Restrict to one account.", location="args")
+    get_parser.add_argument(
+        "user_id",
+        type=int,
+        required=False,
+        help="Restrict to one account. It matches the account that paid and the service account that sent the request.",
+        location="args",
+    )
     get_parser.add_argument(
         "proxied_account",
         type=str,

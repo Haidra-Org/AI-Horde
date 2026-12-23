@@ -468,6 +468,8 @@ class TextWaitingPrompt(WaitingPrompt):
         proxied_account = ""
         if self.proxied_account:
             proxied_account = f":{self.proxied_account}"
+        if self.service_user_id is not None:
+            proxied_account += f" (sent by service account #{self.service_user_id})"
         logger.info(
             f"New text2text prompt with ID {self.id} by {self.user.get_unique_alias()}{proxied_account}: "
             f"max_length:{self.max_length} * n:{self.n} == {self.total_usage} Total Tokens",
