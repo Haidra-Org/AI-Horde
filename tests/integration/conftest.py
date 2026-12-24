@@ -176,7 +176,10 @@ def _fake_redis_backend(app) -> Iterator[None]:
     from horde import horde_redis as horde_redis_module
 
     redis_conn = horde_redis_module.horde_redis
-    fake = fakeredis.FakeStrictRedis()
+    fake = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
+    # A cache write stores the value in the shared servers with its full expiry and in the host-local server for a few
+    # seconds. With one server for both, the local write would replace the shared entry and shorten its expiry.
+    local_fake = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
     # The chat signals and the delta stream create their own clients for the configured Redis host. Without a
     # server, every publish waits for a refused connection, which takes seconds on Windows.
     chat_fake = fakeredis.FakeStrictRedis(decode_responses=True)
@@ -187,9 +190,12 @@ def _fake_redis_backend(app) -> Iterator[None]:
     old_horde_r = redis_conn.horde_r
     old_horde_local_r = redis_conn.horde_local_r
     old_all_horde_redis = redis_conn.all_horde_redis
+    old_get_all_servers = horde_redis_module.get_all_redis_db_servers
 
     redis_conn.horde_r = fake
-    redis_conn.horde_local_r = fake
+    redis_conn.horde_local_r = local_fake
+    # A background thread of the app replaces the server list with the result of this function every few seconds.
+    horde_redis_module.get_all_redis_db_servers = lambda: [fake]
     redis_conn.all_horde_redis = [fake]
     chat_signal._publisher = chat_fake
     chat_progress._client = chat_fake
@@ -199,6 +205,7 @@ def _fake_redis_backend(app) -> Iterator[None]:
     try:
         yield
     finally:
+        horde_redis_module.get_all_redis_db_servers = old_get_all_servers
         redis_conn.horde_r = old_horde_r
         redis_conn.horde_local_r = old_horde_local_r
         redis_conn.all_horde_redis = old_all_horde_redis
