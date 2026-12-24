@@ -52,7 +52,7 @@ MODERATION_TABLES = (
     "worker_suspicion_events",
     "proxied_account_restrictions",
 )
-"""The tables the migration creates, which the ORM models must build identically."""
+"""The tables created by the migrations. The ORM models must build identical tables."""
 
 
 def _schema_engine(pg_dsn: str, schema_name: str) -> sqlalchemy.Engine:

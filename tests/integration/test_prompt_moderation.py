@@ -52,7 +52,7 @@ LISTING_ONLY_EVENT_KEYS = frozenset(
         "notes",
     },
 )
-"""Listed event keys that are not event columns; ``hold_source`` is derived in the listing query."""
+"""Listed event keys that are not event columns. ``hold_source`` and ``proxied_account_level`` are computed in the listing query."""
 API_ONLY_EVENT_KEYS = frozenset({"text_url"})
 """Event keys the listing endpoint adds to what ``get_prompt_events`` returns; the signed text URL is built per request."""
 TEST_IP_SUBJECT_SECRET = b"integration-test deployment secret"
