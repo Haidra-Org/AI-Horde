@@ -117,7 +117,7 @@ class UserProblemJobs(db.Model):
     It is null when the origin had a subject, and once retention removed it with the address.
     """
     proxied_account = db.Column(db.String(255), nullable=True, index=True)
-    """The account a service account submitted for, when it supplied one."""
+    """The service account's ID for the user of the request, when the service account supplied one."""
     service_user_id = db.Column(db.Integer, nullable=True)
     """The service account that sent ``proxied_account``, when ``user_id`` paid through a style's shared key.
 

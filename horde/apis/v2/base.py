@@ -1045,8 +1045,8 @@ class GenerateTemplate(Resource):
             return
         rejection_count = CounterMeasures.count_model_rejection(self.end_user.timeout_key)
         timeout_threshold = prompt_moderation.MODEL_REJECTION_TIMEOUT_THRESHOLD
-        # Raid mode times out every model rejection, as the filter path always does; the flag is one
-        # single-row query on a path that is already refusing the request.
+        # In raid mode every model rejection causes a timeout, as every filter rejection does. Reading the flag costs one
+        # single-row query, and the request is already being refused.
         if settings.mode_raid():
             timeout_threshold = 0
         if rejection_count <= timeout_threshold:
@@ -1077,8 +1077,8 @@ class GenerateTemplate(Resource):
             lines.append("IP timeout: every model rejection times out the address (raid mode).")
         else:
             lines.append(f"IP timeout: model rejections past {timeout_threshold} per hour time out the address.")
-        # The event carries the full pseudonym, so its review link is what lets a moderator list the subject's
-        # events; the notice itself shows only a prefix.
+        # The notice shows only a prefix of the pseudonym. The event has the full pseudonym, so a moderator can use the
+        # review link to list the subject's events.
         lines.extend(describe_moderation_event(event_id))
         mute_minutes = int(REJECTION_WINDOW.total_seconds() // 60)
         lines.append(f"Muted for this subject for {mute_minutes} minutes.")
