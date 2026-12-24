@@ -56,7 +56,7 @@ class StripeCache(PrimaryTimedFunction):
         """Returns the name of each patron, unless they have an alias defined in their note
         in which case it returns their alias instead
         """
-        return [p.get("alias", p["name"]) for p in self.get_sorted_patrons(**kwargs)]
+        return [p.get("alias", p["name"]) for p in self.get_patrons(**kwargs)]
 
     def get_monthly_kudos(self, user_id):
         if not self.is_patron(user_id):
@@ -79,9 +79,8 @@ class StripeCache(PrimaryTimedFunction):
 
     def get_sponsors(self):
         sponsors = []
-        for product in {"Recognised", "Cherised", "Treasured", "Celebrated", "Sponsor"}:
+        for product in {"Sponsor"}:
             for patron in self.get_patrons(product_name=product).values():
-                logger.debug(patron)
                 sponsors.append(
                     {
                         "name": patron.get("alias") if patron.get("alias") else patron["name"],
