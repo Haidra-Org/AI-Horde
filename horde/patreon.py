@@ -63,11 +63,11 @@ class PatreonCache(PrimaryTimedFunction):
         return patreon_benefits(self.patrons[user_id]["entitlement_amount"])
 
     def _get_credited(self, credit: SupporterCredit) -> list[dict[str, str | float]]:
-        """Return the entries with the given credit, from the highest entitlement to the lowest."""
+        """Return the entries with the given credit, from the highest monthly amount to the lowest."""
         return [p for p in self.get_sorted_patrons() if patreon_benefits(p["entitlement_amount"]).credit is credit]
 
     def get_patron_names(self) -> list[str]:
-        """Return the names of the members credited as patrons, from the highest entitlement to the lowest.
+        """Return the names of the members credited as patrons, from the highest monthly amount to the lowest.
 
         Returns:
             The alias from the member's note, or the member's name when the note does not have an alias.

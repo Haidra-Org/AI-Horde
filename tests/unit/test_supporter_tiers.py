@@ -14,6 +14,7 @@ from horde.supporter_tiers import (
     SupporterBenefits,
     SupporterCredit,
     patreon_benefits,
+    patreon_monthly_amount,
     stripe_benefits,
 )
 
@@ -53,7 +54,6 @@ def test_product_that_is_not_an_exact_tier_name_does_not_grant_benefits(product_
 @pytest.mark.parametrize(
     ("entitlement_amount", "monthly_kudos"),
     [
-        (0, 0),
         (1, 10_000),
         (3, 30_000),
         (9.99, 90_000),
@@ -62,8 +62,6 @@ def test_product_that_is_not_an_exact_tier_name_does_not_grant_benefits(product_
         (25, 900_000),
         (50, 1_500_000),
         (100, 1_500_000),
-        (102, 150_000),
-        (108, 150_000),
     ],
 )
 def test_patreon_tier_amount_grants_kudos(entitlement_amount: float, monthly_kudos: int) -> None:
@@ -73,8 +71,8 @@ def test_patreon_tier_amount_grants_kudos(entitlement_amount: float, monthly_kud
     assert benefits.is_known_tier
 
 
-@pytest.mark.parametrize("entitlement_amount", [11, 23, 26, 49, 99, 101, 109, 5000])
-def test_patreon_amount_between_tiers_does_not_grant_kudos(entitlement_amount: float) -> None:
+@pytest.mark.parametrize("entitlement_amount", [0, 0.99, 11, 23, 26, 49, 99, 101, 104.40, 108, 5000])
+def test_patreon_amount_that_does_not_match_a_tier_does_not_grant_kudos(entitlement_amount: float) -> None:
     benefits = patreon_benefits(entitlement_amount)
 
     assert benefits.monthly_kudos == 0
@@ -96,3 +94,26 @@ def test_patreon_amount_between_tiers_does_not_grant_kudos(entitlement_amount: f
 )
 def test_patreon_credit_changes_at_the_tier_boundaries(entitlement_amount: float, credit: SupporterCredit) -> None:
     assert patreon_benefits(entitlement_amount).credit is credit
+
+
+@pytest.mark.parametrize(
+    ("reported_amount", "months_between_charges", "tier_amounts", "monthly_amount"),
+    [
+        pytest.param(10, 1, [10], 10, id="monthly payment"),
+        pytest.param(7, 1, [3], 7, id="monthly payment above the tier price"),
+        pytest.param(5, 1, [], 5, id="monthly payment without a tier"),
+        pytest.param(106.38, 12, [10], 10, id="yearly payment"),
+        pytest.param(10.20, 12, [1], 1, id="yearly payment equal to another tier's monthly price"),
+        pytest.param(1077.55, 12, [100], 100, id="yearly sponsor payment"),
+        pytest.param(270, 12, [0, 3, 25], 25, id="yearly payment with several tiers"),
+        pytest.param(60, 12, [], 0, id="yearly payment without a tier"),
+        pytest.param(60, 12, [0], 0, id="yearly payment with only a free tier"),
+    ],
+)
+def test_patreon_monthly_amount(
+    reported_amount: float,
+    months_between_charges: int,
+    tier_amounts: list[float],
+    monthly_amount: float,
+) -> None:
+    assert patreon_monthly_amount(reported_amount, months_between_charges, tier_amounts) == monthly_amount

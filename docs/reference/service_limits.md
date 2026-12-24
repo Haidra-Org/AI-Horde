@@ -298,7 +298,7 @@ for an otherwise unrecorded number.
 | Front budgets, limits and recovery | `tests/unit/oai/test_settings.py`, `tests/unit/oai/test_lifecycle.py`, `tests/unit/oai/test_submit_recovery.py`, `tests/unit/test_chat_rate_limit.py` |
 | Stream caps and webhook delivery | `tests/unit/test_chat_progress.py`, `tests/integration/test_chat_progress.py`, `tests/unit/test_generation_webhook.py` |
 | Image URL bounds | `tests/unit/test_image_url_fetch.py`, `tests/unit/test_outbound.py` |
-| Financial supporter tiers and public credits | `tests/unit/test_supporter_tiers.py`, `tests/unit/test_sponsors.py`, `tests/integration/test_stripe_subscriber_sync.py` |
+| Financial supporter tiers and public credits | `tests/unit/test_supporter_tiers.py`, `tests/unit/test_patreon_members.py`, `tests/unit/test_sponsors.py`, `tests/integration/test_stripe_subscriber_sync.py` |
 | Financial supporter allowances | `tests/unit/test_user_roles.py`, `tests/unit/test_chat_request.py`, `tests/unit/test_image_worker_eligibility.py`, `tests/unit/test_kudos_interrogation.py` |
 | Trust promotion and moderation | `tests/unit/test_kudos_balance.py`, `tests/unit/test_moderation_retention_policy.py`, `tests/integration/test_rejection_countermeasures.py`, `tests/integration/test_prompt_moderation.py` |
 | Accounting windows and key expiry | `tests/unit/test_kudos_retention.py`, `tests/integration/test_kudos_retention_end_to_end.py` |

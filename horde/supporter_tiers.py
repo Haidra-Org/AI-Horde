@@ -14,6 +14,7 @@ The per-request allowances of a supporter do not depend on the tier. `User.is_tr
 from __future__ import annotations
 
 import enum
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 
@@ -73,8 +74,8 @@ PATREON_MONTHLY_KUDOS: dict[int, int] = {
 PATREON_KUDOS_PER_UNIT_BELOW_TIERS: int = 10_000
 """The monthly kudos for each whole unit of currency in a Patreon amount below the smallest listed tier."""
 
-PATREON_DISCOUNTED_YEARLY_AMOUNTS: range = range(102, 109)
-"""The amounts reported for a yearly membership of the 10 per month tier. The reported amount varies slightly."""
+PATREON_MINIMUM_KUDOS_AMOUNT: int = 1
+"""The smallest Patreon amount with a kudos award. A smaller amount does not match a tier."""
 
 PATREON_MINIMUM_PATRON_AMOUNT: int = 3
 """The amount of the smallest Patreon tier with an advertised public credit."""
@@ -103,11 +104,33 @@ def stripe_benefits(product_name: str) -> SupporterBenefits:
     return STRIPE_BENEFITS[StripeProduct(product_name)]
 
 
+def patreon_monthly_amount(reported_amount: float, months_between_charges: int, tier_amounts: Sequence[float]) -> float:
+    """Return the monthly amount that decides the benefits of a Patreon member.
+
+    Patreon reports the price of the whole period for a member who pays for several months at once. The price is
+    discounted and varies between members, so the tier cannot be found from it.
+
+    Args:
+        reported_amount: The amount the member is entitled to, in units of currency.
+        months_between_charges: The number of months covered by one payment.
+        tier_amounts: The listed monthly price of each tier the member is entitled to.
+
+    Returns:
+        The reported amount for a member who pays monthly, which can be more than the price of the tier. For a longer
+        period, the highest listed price, or 0 when the member does not have a paid tier. The reported amount of a
+        longer period is not divided by the months, because the discount puts the result below the price of the tier
+        and a kudos award cannot be taken back.
+    """
+    if months_between_charges <= 1:
+        return reported_amount
+    return max(tier_amounts, default=0)
+
+
 def patreon_benefits(entitlement_amount: float) -> SupporterBenefits:
     """Return the benefits of a Patreon membership.
 
     Args:
-        entitlement_amount: The amount the member is entitled to, in units of currency.
+        entitlement_amount: The member's monthly amount from `patreon_monthly_amount`, in units of currency.
 
     Returns:
         The benefits. An amount without a kudos award can still have a credit, because the credit depends only on the
@@ -123,8 +146,8 @@ def patreon_benefits(entitlement_amount: float) -> SupporterBenefits:
 
 def _patreon_monthly_kudos(whole_amount: int) -> int | None:
     """Return the monthly kudos for a Patreon amount, or None when the amount does not match a tier."""
-    if whole_amount in PATREON_DISCOUNTED_YEARLY_AMOUNTS:
-        return PATREON_MONTHLY_KUDOS[10]
+    if whole_amount < PATREON_MINIMUM_KUDOS_AMOUNT:
+        return None
     if whole_amount < min(PATREON_MONTHLY_KUDOS):
         return whole_amount * PATREON_KUDOS_PER_UNIT_BELOW_TIERS
     return PATREON_MONTHLY_KUDOS.get(whole_amount)

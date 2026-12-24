@@ -68,6 +68,7 @@ from horde.logger import logger
 from horde.metrics import WorkerRowsTier, request_outcomes, request_time_to_expiry
 from horde.r2 import delete_source_image
 from horde.request_scheduling import record_request_expiry_forecast
+from horde.supporter_tiers import patreon_monthly_amount
 from horde.vars import horde_instance_id
 from horde.worker_rows import (
     WORKER_ROWS_DIRTY_CHUNK_SIZE,
@@ -1322,7 +1323,7 @@ def store_patreon_members():
             77119,
             100,
             cursor=cursor,
-            includes=["user"],
+            includes=["user", "currently_entitled_tiers"],
             fields={
                 # See patreon/schemas/member.py
                 "member": [
@@ -1330,8 +1331,10 @@ def store_patreon_members():
                     "full_name",
                     "email",
                     "currently_entitled_amount_cents",
+                    "pledge_cadence",
                     "note",
                 ],
+                "tier": ["amount_cents"],
             },
         )
         if isinstance(members_response, dict) and "data" not in members_response:
@@ -1351,10 +1354,15 @@ def store_patreon_members():
         # If we do not have a user ID, we cannot use it
         if member.attribute("note") in [None, ""]:
             continue
+        entitled_tiers = member.relationship("currently_entitled_tiers") or []
         member_dict = {
             "name": member.attribute("full_name"),
             "email": member.attribute("email"),
-            "entitlement_amount": member.attribute("currently_entitled_amount_cents") / 100,
+            "entitlement_amount": patreon_monthly_amount(
+                reported_amount=member.attribute("currently_entitled_amount_cents") / 100,
+                months_between_charges=int(member.attribute("pledge_cadence") or 1),
+                tier_amounts=[(tier.attribute("amount_cents") or 0) / 100 for tier in entitled_tiers if tier is not None],
+            ),
         }
         note = json.loads(member.attribute("note"))
         if "stable_id" not in note:
