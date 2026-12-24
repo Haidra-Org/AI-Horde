@@ -160,7 +160,7 @@ class PromptModerationEvent(db.Model):
     worker_id: Mapped[str | None] = db.Column(db.String(36))
     """The worker that reported the job. It identifies the reporter, not the subject of the evidence."""
     proxied_account: Mapped[str | None] = db.Column(db.Text)
-    """The account a service account submitted for, when it supplied one."""
+    """The service account's ID for the user of the request, when the service account supplied one."""
     service_user_id: Mapped[int | None] = db.Column(db.Integer)
     """The service account that sent ``proxied_account``, when ``user_id`` paid through a style's shared key.
 

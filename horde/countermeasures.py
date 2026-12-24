@@ -265,9 +265,8 @@ class CounterMeasures:
         """
         if not ip_s_r:
             return 0
-        # The rejection is answered whatever Redis does, so a Redis failure only skips the countermeasure. The
-        # window is set before the increment, so a failure between the two can never leave a counter without an
-        # expiry, which would count the subject's rejections forever.
+        # A Redis failure must not change the response, so it only skips the count. The expiry is set before the
+        # increment, so a failure between the two cannot leave a counter that never expires.
         try:
             ip_s_r.set(key, 0, ex=window, nx=True)
             return int(ip_s_r.incr(key))
@@ -317,7 +316,7 @@ class CounterMeasures:
 
     @staticmethod
     def set_timeout(ipaddr, minutes):
-        """Puts the ip address into timeout for these amount of seconds"""
+        """Puts the IP address into timeout for this number of minutes"""
         if not ip_t_r:
             return
         ip_t_r.setex(ipaddr, timedelta(minutes=minutes), int(True))
