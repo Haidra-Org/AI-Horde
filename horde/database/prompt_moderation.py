@@ -883,8 +883,8 @@ def _under_moderation_action() -> ColumnElement[bool]:
     ``_submitter_restricted`` lists the accounts.
 
     The evidence is kept to identify accounts attempting to generate illegal content and to enforce the restrictions
-    that follow, and a restriction cannot be enforced against an account whose record is gone, so no retention step
-    touches these events.
+    that follow, and a restriction cannot be enforced against an account whose record is gone, so the retention steps
+    skip these events.
     """
     return or_(_has_note(), _submitter_restricted(PromptModerationEvent))
 
@@ -894,7 +894,7 @@ def _has_note() -> ColumnElement[bool]:
 
 
 def _hold_source() -> ColumnElement[str | None]:
-    """Return which ``_under_moderation_action`` predicate holds for an event, the note first, or null when neither does."""
+    """Return the reason that an event is under moderation action, or null when it is not. A note takes precedence."""
     return case(
         (_has_note(), EvidenceHoldSource.NOTE.value),
         (_submitter_restricted(PromptModerationEvent), EvidenceHoldSource.ACCOUNT_STATUS.value),
