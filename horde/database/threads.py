@@ -5,8 +5,9 @@
 import json
 import os
 import time
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import logfire
 
@@ -68,7 +69,8 @@ from horde.logger import logger
 from horde.metrics import WorkerRowsTier, request_outcomes, request_time_to_expiry
 from horde.r2 import delete_source_image
 from horde.request_scheduling import record_request_expiry_forecast
-from horde.supporter_tiers import patreon_monthly_amount
+from horde.stripe_subs import StripeCache
+from horde.supporter_tiers import SupporterCredit, patreon_benefits, patreon_monthly_amount, stripe_benefits
 from horde.vars import horde_instance_id
 from horde.worker_rows import (
     WORKER_ROWS_DIRTY_CHUNK_SIZE,
@@ -1304,6 +1306,98 @@ def refresh_worker_speeds() -> None:
             logger.debug(f"Refreshed speed on {refreshed} workers and pruned {pruned} surplus performance samples")
 
 
+@dataclass
+class SupporterRefreshProblems:
+    """Represents the paying supporters of one refresh who may not get the benefits of their tier.
+
+    The supporters are listed by the ID of the member or subscription at the support service, so that the log does not
+    include names or email addresses.
+    """
+
+    unlinked: list[str] = field(default_factory=list)
+    """Supporters without a matching Horde user."""
+    unreadable: list[str] = field(default_factory=list)
+    """Supporters with a record that could not be read, such as a note that is not JSON or an invalid user ID."""
+    unknown_tier: list[str] = field(default_factory=list)
+    """Supporters with an amount or product that does not match a tier."""
+    uncredited: list[str] = field(default_factory=list)
+    """Supporters of a tier with a public credit who are not listed, because they do not have an alias."""
+
+    def _by_label(self) -> dict[str, list[str]]:
+        """Return the sorted IDs of each kind of problem that has any, by the label used in the log."""
+        problems_by_label = {
+            "unlinked": self.unlinked,
+            "unreadable": self.unreadable,
+            "unknown tier": self.unknown_tier,
+            "credited tier without an alias": self.uncredited,
+        }
+        return {label: sorted(supporter_ids) for label, supporter_ids in problems_by_label.items() if supporter_ids}
+
+    def log(self, service_name: str) -> None:
+        """Log the problems as one warning when they differ from the previous refresh of the service.
+
+        The same supporters are found on every refresh until a maintainer acts, and a warning repeated on every refresh
+        would hide a new problem. Unchanged problems are logged at debug level.
+        """
+        problems_by_label = self._by_label()
+        previous_problems_by_label = _previous_supporter_problems.get(service_name, {})
+        _previous_supporter_problems[service_name] = problems_by_label
+        if not problems_by_label:
+            if previous_problems_by_label:
+                logger.info(f"{service_name} supporters: the problems of the previous refresh are resolved")
+            return
+        listed_problems = ", ".join(f"{label} {supporter_ids}" for label, supporter_ids in problems_by_label.items())
+        message = f"{service_name} supporters who may not get their benefits: {listed_problems}"
+        if problems_by_label == previous_problems_by_label:
+            logger.debug(message)
+        else:
+            logger.warning(message)
+
+
+_previous_supporter_problems: dict[str, dict[str, list[str]]] = {}
+"""The problems found by the previous refresh of each support service in this process, by service name.
+
+The memory is not shared between nodes or kept over a restart, so a node repeats the warning once after it starts.
+"""
+
+
+def _parse_supporter_user_id(raw_user_id: str | int) -> int:
+    """Parse a Horde user ID entered as `5`, `"5"` or `"name#5"`."""
+    return int(str(raw_user_id).split("#")[-1])
+
+
+def _parse_patreon_member(member: Any) -> tuple[int, dict[str, Any]] | None:
+    """Return the Horde user ID and the cache entry of a Patreon member, or None when the note does not have a user ID.
+
+    Raises:
+        ValueError: The note is not a JSON object, or a number in the record is invalid.
+        TypeError: The record does not have an amount.
+    """
+    raw_note = member.attribute("note")
+    if raw_note in [None, ""]:
+        return None
+    note = json.loads(raw_note)
+    if not isinstance(note, dict):
+        raise ValueError("The note is not a JSON object")
+    if note.get("stable_id") in [None, ""]:
+        return None
+    entitled_tiers = member.relationship("currently_entitled_tiers") or []
+    member_dict = {
+        "name": member.attribute("full_name"),
+        "email": member.attribute("email"),
+        "entitlement_amount": patreon_monthly_amount(
+            reported_amount=member.attribute("currently_entitled_amount_cents") / 100,
+            months_between_charges=int(member.attribute("pledge_cadence") or 1),
+            tier_amounts=[(tier.attribute("amount_cents") or 0) / 100 for tier in entitled_tiers if tier is not None],
+        ),
+    }
+    if "alias" in note:
+        member_dict["alias"] = note["alias"]
+    if "sponsor_link" in note:
+        member_dict["sponsor_link"] = note["sponsor_link"]
+    return _parse_supporter_user_id(note["stable_id"]), member_dict
+
+
 @logger.catch(reraise=True)
 def store_patreon_members():
     if patreon is None:
@@ -1348,34 +1442,24 @@ def store_patreon_members():
             break
         cursor = api_client.extract_cursor(members_response)
     active_members = {}
+    problems = SupporterRefreshProblems()
     for member in members:
         if member.attribute("patron_status") != "active_patron":
             continue
-        # If we do not have a user ID, we cannot use it
-        if member.attribute("note") in [None, ""]:
+        try:
+            parsed_member = _parse_patreon_member(member)
+        except (ValueError, TypeError):
+            # One unreadable record must not keep the other supporters out of the cache.
+            problems.unreadable.append(member.id())
             continue
-        entitled_tiers = member.relationship("currently_entitled_tiers") or []
-        member_dict = {
-            "name": member.attribute("full_name"),
-            "email": member.attribute("email"),
-            "entitlement_amount": patreon_monthly_amount(
-                reported_amount=member.attribute("currently_entitled_amount_cents") / 100,
-                months_between_charges=int(member.attribute("pledge_cadence") or 1),
-                tier_amounts=[(tier.attribute("amount_cents") or 0) / 100 for tier in entitled_tiers if tier is not None],
-            ),
-        }
-        note = json.loads(member.attribute("note"))
-        if "stable_id" not in note:
+        if parsed_member is None:
+            problems.unlinked.append(member.id())
             continue
-        user_id = note["stable_id"]
-        if "#" in user_id:
-            user_id = user_id.split("#")[-1]
-        user_id = int(user_id)
-        if "alias" in note:
-            member_dict["alias"] = note["alias"]
-        if "sponsor_link" in note:
-            member_dict["sponsor_link"] = note["sponsor_link"]
+        user_id, member_dict = parsed_member
+        if not patreon_benefits(member_dict["entitlement_amount"]).is_known_tier:
+            problems.unknown_tier.append(member.id())
         active_members[user_id] = member_dict
+    problems.log("Patreon")
     cached_patreons = json.dumps(active_members)
     logger.info(
         f"patreon_cache ({len(active_members)}): {sorted(active_members.keys())}",
@@ -1386,6 +1470,35 @@ def store_patreon_members():
 # The largest page Stripe will serve for a list endpoint. Asking for it keeps a
 # full supporter refresh to as few round-trips as the API allows.
 STRIPE_MAX_PAGE_SIZE = 100
+
+
+def _read_stripe_subscription(subscription_data: dict[str, Any], product_names: dict[str, str]) -> dict[str, Any]:
+    """Return the cache entry of a Stripe subscription, with the Horde user ID as written in the metadata.
+
+    Args:
+        subscription_data: The subscription, as a dictionary.
+        product_names: The product names found so far by product ID. A product that is not there is fetched and added.
+
+    Raises:
+        KeyError: The subscription does not have a product or a customer.
+        IndexError: The subscription does not have an item.
+        TypeError: A part of the subscription does not have the expected type.
+        stripe.InvalidRequestError: Stripe does not have the product or the customer.
+    """
+    product_id = subscription_data["items"]["data"][0]["price"]["product"]
+    if product_id not in product_names:
+        product_names[product_id] = stripe.Product.retrieve(product_id).to_dict()["name"]
+    metadata = subscription_data.get("metadata", {})
+    customer_data = stripe.Customer.retrieve(subscription_data["customer"]).to_dict()
+    return {
+        "product_name": product_names[product_id],
+        "email": customer_data.get("email", "Unknown"),
+        "name": customer_data.get("name", "Unknown"),
+        "horde_id": (metadata.get("horde_id") if metadata.get("horde_id") else metadata.get("horde")),
+        "alias": metadata.get("alias"),
+        "sponsor_link": metadata.get("sponsor_link"),
+        "status": subscription_data["status"],
+    }
 
 
 @logger.catch(reraise=True)
@@ -1407,46 +1520,47 @@ def store_stripe_members():
     # product once per refresh keeps the request count proportional to the tiers
     # on offer rather than to the number of subscribers.
     product_names: dict[str, str] = {}
+    problems = SupporterRefreshProblems()
     for subscription in subscriptions:
         subscription_data = subscription.to_dict()
-        product_id = subscription_data["items"]["data"][0]["price"]["product"]
-        if product_id not in product_names:
-            product_names[product_id] = stripe.Product.retrieve(product_id).to_dict()["name"]
-        metadata = subscription_data.get("metadata", {})
-        customer = stripe.Customer.retrieve(subscription_data["customer"])
-        customer_data = customer.to_dict()
-        members.append(
-            {
-                "product_name": product_names[product_id],
-                "email": customer_data.get("email", "Unknown"),
-                "name": customer_data.get("name", "Unknown"),
-                "horde_id": (metadata.get("horde_id") if metadata.get("horde_id") else metadata.get("horde")),
-                "alias": metadata.get("alias"),
-                "sponsor_link": metadata.get("sponsor_link"),
-                "status": subscription_data["status"],
-            },
-        )
+        try:
+            member = _read_stripe_subscription(subscription_data, product_names)
+        except (KeyError, IndexError, TypeError, stripe.InvalidRequestError):
+            # Only an error that belongs to this record is skipped. A connection, authentication, rate limit or server
+            # error is raised and stops the refresh. The previous cache then stays in place, so an outage at Stripe does
+            # not remove the benefits of any supporter.
+            if subscription_data.get("status") == "active":
+                problems.unreadable.append(subscription_data["id"])
+            continue
+        members.append((subscription_data["id"], member))
     active_members = {}
     with get_app().app_context():
-        for member in members:
+        for subscription_id, member in members:
             if member["status"] != "active":
                 continue
             # If we do not have a user ID or email, we cannot use it
             if member.get("horde_id") in [None, ""]:
                 if member.get("email") in [None, ""]:
+                    problems.unlinked.append(subscription_id)
                     continue
                 existing_user = find_user_by_contact(member["email"])
                 if existing_user is None:
-                    logger.warning(
-                        f"Could not find horde user to match stripe member: {member}",
-                    )
+                    problems.unlinked.append(subscription_id)
                     continue
                 member["horde_id"] = existing_user.get_unique_alias()
-            user_id = member["horde_id"]
-            if "#" in user_id:
-                user_id = user_id.split("#")[-1]
-            user_id = int(user_id)
+            try:
+                user_id = _parse_supporter_user_id(member["horde_id"])
+            except ValueError:
+                # One unreadable record must not keep the other supporters out of the cache.
+                problems.unreadable.append(subscription_id)
+                continue
+            benefits = stripe_benefits(member["product_name"])
+            if not benefits.is_known_tier:
+                problems.unknown_tier.append(subscription_id)
+            if benefits.credit is not SupporterCredit.NONE and StripeCache.credited_name(member) is None:
+                problems.uncredited.append(subscription_id)
             active_members[user_id] = member
+    problems.log("Stripe")
     cached_stripe = json.dumps(active_members)
     logger.info(
         f"stripe_cache ({len(active_members)}): {sorted(active_members.keys())}",

@@ -49,6 +49,7 @@ class StripeV15ListResource:
 def test_store_stripe_members_accepts_v15_resources(monkeypatch) -> None:
     subscription = StripeV15Resource(
         {
+            "id": "sub_supporter",
             "items": {"data": [{"price": {"product": "prod_supporter"}}]},
             "customer": "cus_supporter",
             "metadata": {"horde_id": "Supporter#42", "alias": "Supporter", "sponsor_link": "https://example.com"},

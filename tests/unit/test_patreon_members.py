@@ -129,3 +129,122 @@ def test_yearly_member_without_a_paid_tier_stays_in_the_cache_without_benefits(
         credit=SupporterCredit.NONE,
         is_known_tier=False,
     )
+
+
+@pytest.fixture
+def logged_problems(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Collect the warnings logged by the refresh."""
+    from horde.database import threads
+
+    warnings: list[str] = []
+    monkeypatch.setattr(threads.logger, "warning", warnings.append)
+    # The refresh compares its problems with the previous refresh in the process, which another test may have run.
+    monkeypatch.setattr(threads, "_previous_supporter_problems", {})
+    return warnings
+
+
+@pytest.mark.parametrize(
+    "bad_attributes",
+    [
+        pytest.param({"note": "a generous person"}, id="plain text note"),
+        pytest.param({"note": '"5"'}, id="note is not an object"),
+        pytest.param({"note": '{"stable_id": "somebody"}'}, id="user ID is not a number"),
+        pytest.param({"note": '{"stable_id": "name#"}'}, id="user ID without a number"),
+        pytest.param({"currently_entitled_amount_cents": None}, id="no amount"),
+        pytest.param({"pledge_cadence": "yearly"}, id="billing period is not a number"),
+    ],
+)
+def test_unreadable_member_does_not_affect_the_other_members(
+    monkeypatch: pytest.MonkeyPatch,
+    logged_problems: list[str],
+    bad_attributes: dict[str, Any],
+) -> None:
+    unreadable_member = _member(6, 1000, 1, "cherished")
+    unreadable_member["attributes"].update(bad_attributes)
+
+    cached = _refresh(monkeypatch, [[_member(5, 1000, 1, "cherished"), unreadable_member, _member(7, 300, 1, "recognised")]])
+
+    assert set(cached) == {5, 7}
+    assert len(logged_problems) == 1
+    assert "unreadable ['member-6-1000']" in logged_problems[0]
+    assert "member@example.com" not in logged_problems[0]
+    assert "Member 6" not in logged_problems[0]
+
+
+@pytest.mark.parametrize("stable_id", ["5", 5, "name#5", "name#with#hashes#5"])
+def test_user_id_is_read_from_each_written_form(monkeypatch: pytest.MonkeyPatch, stable_id: str | int) -> None:
+    member = _member(5, 1000, 1, "cherished")
+    member["attributes"]["note"] = json.dumps({"stable_id": stable_id})
+
+    assert set(_refresh(monkeypatch, [[member]])) == {5}
+
+
+def test_unlinked_members_and_unknown_amounts_are_logged(monkeypatch: pytest.MonkeyPatch, logged_problems: list[str]) -> None:
+    unlinked_note = _member(8, 300, 1, "recognised")
+    unlinked_note["attributes"]["note"] = '{"alias": "Somebody"}'
+
+    cached = _refresh(monkeypatch, [[_member(None, 1000, 1, "cherished"), unlinked_note, _member(9, 1500, 1, None)]])
+
+    assert set(cached) == {9}
+    assert logged_problems == [
+        "Patreon supporters who may not get their benefits: unlinked ['member-8-300', 'member-None-1000'], unknown tier ['member-9-1500']",
+    ]
+
+
+def test_yearly_member_without_a_paid_tier_is_logged(monkeypatch: pytest.MonkeyPatch, logged_problems: list[str]) -> None:
+    cached = _refresh(monkeypatch, [[_member(5, 10638, 12, None), _member(6, 6000, 12, "free"), _member(7, 10638, 12, "cherished")]])
+
+    assert set(cached) == {5, 6, 7}
+    assert logged_problems == [
+        "Patreon supporters who may not get their benefits: unknown tier ['member-5-10638', 'member-6-6000']",
+    ]
+
+
+def test_problems_are_logged_as_a_warning_only_when_they_change(
+    monkeypatch: pytest.MonkeyPatch,
+    logged_problems: list[str],
+) -> None:
+    from horde.database import threads
+
+    debug_messages: list[str] = []
+    monkeypatch.setattr(threads.logger, "debug", debug_messages.append)
+    unlinked_member = _member(None, 1000, 1, "cherished")
+    unknown_amount_member = _member(9, 1500, 1, None)
+    first_warning = "Patreon supporters who may not get their benefits: unlinked ['member-None-1000']"
+    second_warning = first_warning + ", unknown tier ['member-9-1500']"
+
+    _refresh(monkeypatch, [[unlinked_member]])
+    assert logged_problems == [first_warning]
+
+    _refresh(monkeypatch, [[unlinked_member]])
+    assert logged_problems == [first_warning]
+    assert debug_messages == [first_warning]
+
+    _refresh(monkeypatch, [[unlinked_member, unknown_amount_member]])
+    assert logged_problems == [first_warning, second_warning]
+
+    _refresh(monkeypatch, [[_member(5, 1000, 1, "cherished")]])
+    _refresh(monkeypatch, [[unlinked_member]])
+    assert logged_problems == [first_warning, second_warning, first_warning]
+
+
+def test_problems_of_one_service_do_not_hide_the_same_problems_of_another(logged_problems: list[str]) -> None:
+    from horde.database.threads import SupporterRefreshProblems
+
+    SupporterRefreshProblems(unlinked=["a"]).log("Patreon")
+    SupporterRefreshProblems(unlinked=["a"]).log("Stripe")
+    SupporterRefreshProblems(unlinked=["a"]).log("Stripe")
+
+    assert logged_problems == [
+        "Patreon supporters who may not get their benefits: unlinked ['a']",
+        "Stripe supporters who may not get their benefits: unlinked ['a']",
+    ]
+
+
+def test_refresh_without_problems_does_not_log_a_warning(monkeypatch: pytest.MonkeyPatch, logged_problems: list[str]) -> None:
+    former_member = _member(None, 0, None, None)
+    former_member["attributes"]["patron_status"] = "former_patron"
+
+    _refresh(monkeypatch, [[_member(5, 1000, 1, "cherished"), former_member]])
+
+    assert logged_problems == []

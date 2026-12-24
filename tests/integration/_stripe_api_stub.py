@@ -88,10 +88,13 @@ class StripeAPIStub:
         subscriptions: list[dict[str, Any]],
         customers: list[dict[str, Any]],
         products: list[dict[str, Any]],
+        failing_paths: dict[str, int] | None = None,
     ) -> None:
         self.subscriptions = subscriptions
         self.customers = {c["id"]: c for c in customers}
         self.products = {p["id"]: p for p in products}
+        self.failing_paths = failing_paths or {}
+        """The HTTP status served for each path that fails, such as 429 for a rate limit."""
         self.request_paths: list[str] = []
         self._server: ThreadingHTTPServer | None = None
 
@@ -139,6 +142,10 @@ def _build_handler(stub: StripeAPIStub) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
             parsed = urlparse(self.path)
             stub.request_paths.append(self.path)
+            if parsed.path in stub.failing_paths:
+                payload = {"error": {"type": "api_error", "message": f"Failed to serve {parsed.path}"}}
+                self._respond(stub.failing_paths[parsed.path], payload)
+                return
             body = stub.resolve(parsed.path, parse_qs(parsed.query))
             if body is None:
                 payload = {"error": {"type": "invalid_request_error", "message": f"No such resource: {parsed.path}"}}
@@ -163,9 +170,10 @@ def serving_stripe_api(
     subscriptions: list[dict[str, Any]],
     customers: list[dict[str, Any]],
     products: list[dict[str, Any]],
+    failing_paths: dict[str, int] | None = None,
 ) -> Iterator[StripeAPIStub]:
     """Serve the given dataset on loopback for the duration of the context."""
-    stub = StripeAPIStub(subscriptions, customers, products)
+    stub = StripeAPIStub(subscriptions, customers, products, failing_paths)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _build_handler(stub))
     server.daemon_threads = True
     stub._server = server
