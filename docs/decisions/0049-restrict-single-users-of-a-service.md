@@ -49,8 +49,8 @@ and makes text unusable.
 user only. Once a user is not restricted, retention clears the `proxied_account` of decisions older than the evidence ceiling.
 An HMAC of the service and the ID stays, so the decisions can still be found by a search for the ID.
 
-**Visibility.** Each decision emits an event without the user's ID. The service is not notified, and learns of a block from the
-refusal. Moderators see whether a service still sends a blocked user's requests.
+**Visibility.** Each decision emits an event. The service is not notified, but the refusal of a blocked user's request
+states that the user is blocked. Moderators see whether a service still sends a blocked user's requests.
 
 ### Consequences
 

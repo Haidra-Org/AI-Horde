@@ -136,11 +136,21 @@ moderators see. An owner's change clears the reason. A moderator's reason must h
 surrounding whitespace is stripped, or the change returns `400 InvalidModerationNote`. Each change also emits the `horde.sharedkey.status_changed` event.
 A key created with a status starts with it, and its creation does not emit the event.
 
-When the prompt filter blocks a shared key request, the timeout applies to the request's address. The owner does
-not get a suspicion for the prompt. The key stays `active`. The
+When the prompt filter blocks a request sent with a shared key, the timeout applies to the request's address. The owner
+does not get a suspicion for the prompt, because a key does not identify its holder. The key stays `active`. The
 refusal is counted in `horde.sharedkey.filtered_prompts` and reported in the `horde.sharedkey.filtered_prompt` event.
-A moderator who reads the reports can suspend the key. A filtered prompt from the owner's personal key gives the owner
-a suspicion, as before, and is not reported for the owner's keys.
+
+Moderators get a notice at the third rejection from one address within an hour. They get another when 25 different
+addresses had a rejection within an hour. That notice is sent at most once a day for each owner. Both counts include all of
+the owner's keys, so a new key does not start a new count. These are the
+[notices about a service's users](service_accounts.md#rejected-prompts), counted for the owner of the keys. A notice
+shows the owner's account and a pseudonym of the address. It does not show the key, because a shared key's ID is a
+credential. A moderator can then suspend the key.
+
+A filtered prompt counts against the sender. If a style's key pays, that key is not reported and its owner does not get a
+suspicion. If the sender used a personal key, the sender's account gets the suspicion, unless the request has a
+[`proxied_account`](service_accounts.md#rejected-prompts). If the sender used a shared key, the prompt is reported for that
+key. A filtered prompt from the owner's personal key is not reported for the owner's keys.
 
 ## Account links
 
@@ -291,6 +301,8 @@ the caller's key pays for it, the refusal is not counted.
 | A request can only narrow a key's worker list, and a denylist is refused | `tests/unit/test_access_control.py`, `TestWorkerAllowlistResolution`; `tests/integration/test_sharedkey_access.py`, `TestWorkerAllowlist` |
 | Only a refusal returned to the client is counted, and a style key's refusal leaves the caller's workers as sent | `tests/unit/test_access_control.py`, `TestRefusalCount`; `tests/integration/test_sharedkey_access.py`, `TestStyleFundedKeys` |
 | A filtered prompt through a key times out the holder, is reported for the key, and does not give the owner a suspicion | `tests/integration/test_sharedkey_access.py`, `TestFilteredPrompts` |
+| Moderators get one notice at an address's third filtered prompt, and one about 25 addresses across an owner's keys | `tests/integration/test_sharedkey_access.py`, `TestFilteredPrompts` |
+| A filtered prompt through a style counts against the sender or the sender's key, and not against the style's key | `tests/integration/test_sharedkey_access.py`, `TestStyleFundedKeys` |
 | The network allowlist checks each end user behind the chat front | `tests/integration/test_sharedkey_access.py`, `TestChatFront` |
 | An owner cannot lift a moderator suspension | `tests/integration/test_sharedkey_access.py`, `TestSuspension` |
 | A linked transfer goes through and is reported, with the receiver's account for a shared key | `tests/integration/test_account_links.py`, `TestKudosCashOut` |
