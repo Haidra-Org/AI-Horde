@@ -286,8 +286,7 @@ limited to a `service_user_id`, and to one `proxied_account` of that service. `l
 and is removed a day later, so a value above 0 means that the service sent such a request within the last day.
 
 Each decision emits the `horde.moderation.proxied_account.restriction` event with the decision's ID, the service account, the
-moderator and the level. It does not include the `proxied_account` or the reason, because retention does not cover logs.
-The service is not notified.
+`proxied_account`, the moderator, the level and the reason. The service is not notified.
 
 Once the user is not restricted, retention removes the `proxied_account` from decisions older than the ceiling. It keeps
 `proxied_account_key`, an HMAC-SHA256 of the service and the ID, keyed with the deployment's `secret_key`. The decision can
@@ -510,10 +509,13 @@ The first model-path timeout of a subject in an hour (`claim_model_rejection_not
 notice with the pseudonym prefix, the count, the latest event and its review link. `horde.moderation.countermeasures`
 counts it with `horde.action` `timeout`.
 
-A request from a [service account](service_accounts.md#rejected-prompts) that has a `proxied_account` and no forwarded
-address is counted and timed out by its `proxied_account`, on both paths. For any request sent through a service,
-moderators get the notice about the service's user in place of the notice described above. A further notice reports a
-service with 25 such users in an hour ([`EndUser.report_rejection`](service_accounts.md#rejected-prompts)).
+When a request from a [service account](service_accounts.md#rejected-prompts) has a `proxied_account` and no forwarded
+address, rejections are counted for the `proxied_account` and the timeout applies to it, on both paths. For a rejected
+request sent through a service, the notice described above is replaced by two others. One is about the service's user, and
+one is about a service with 25 such users in an hour ([`EndUser.report_rejection`](service_accounts.md#rejected-prompts)).
+The same two notices are sent for requests with a
+[shared key](shared_keys_and_account_links.md#status-and-filtered-prompts). They are counted by address for the owner of the
+key.
 
 The threshold is a positive whole number read at startup. A malformed value stops startup.
 

@@ -95,18 +95,17 @@ class TestDecisions:
 
         assert _history(app, service_account.id, "ana") == [("flagged", "ana"), ("none", "ana"), ("blocked", "ana"), ("flagged", "ana")]
 
-    def test_each_decision_is_emitted_without_the_users_id_or_the_reason(
+    def test_each_decision_is_emitted_with_the_users_id_and_the_reason(
         self, service_account: ApiUser, restrict: Restrict, events: list[tuple[str, dict[str, Any]]]
     ) -> None:
         for level in (FLAGGED, NONE):
             restrict(service_account.id, "ana", level)
 
-        assert [(name, attributes["level"]) for name, attributes in events] == [
-            (proxied_accounts.RESTRICTION_EVENT, "flagged"),
-            (proxied_accounts.RESTRICTION_EVENT, "none"),
+        emitted = [(name, attributes["level"], attributes["proxied_account"], attributes["reason"]) for name, attributes in events]
+        assert emitted == [
+            (proxied_accounts.RESTRICTION_EVENT, "flagged", "ana", "repeated rejections"),
+            (proxied_accounts.RESTRICTION_EVENT, "none", "ana", "repeated rejections"),
         ]
-        assert "ana" not in str(events)
-        assert "repeated rejections" not in str(events)
 
     def test_a_search_by_user_finds_an_old_decision_after_the_id_is_cleared(
         self, app: Flask, service_account: ApiUser, restrict: Restrict

@@ -33,7 +33,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Disable rate limits and outside notices, set the pseudonym secret, and use a fake Redis for the address suspicion cache."""
     import fakeredis
 
-    from horde import countermeasures
+    from horde import countermeasures, end_user
     from horde.apis.v2 import base
     from horde.classes.base import user
     from horde.limiter import limiter
@@ -45,6 +45,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(base, "upload_prompt", lambda *_: None)
     monkeypatch.setattr(base, "send_problem_user_notification", lambda *_: None)
     monkeypatch.setattr(user, "send_problem_user_notification", lambda *_: None)
+    monkeypatch.setattr(end_user, "send_problem_user_notification", lambda *_: None)
     yield
     limiter.enabled = previous
 
@@ -761,6 +762,64 @@ class TestFilteredPrompts:
         assert _corrupt_prompt_suspicions(app, owner.id) == 1
         assert recorded.events == []
 
+    @pytest.fixture
+    def notices(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Capture the notices to moderators. Timeouts are off, so that every prompt is checked."""
+        from horde import countermeasures, end_user
+
+        sent: list[str] = []
+        monkeypatch.setattr(countermeasures, "ip_t_r", None)
+        monkeypatch.setattr(end_user, "send_problem_user_notification", sent.append)
+        return sent
+
+    def test_a_holders_third_filtered_prompt_sends_the_only_notice_of_the_hour(
+        self, client: FlaskClient, funded, monkeypatch: pytest.MonkeyPatch, notices: list[str]
+    ) -> None:
+        """The notice shows the owner and a pseudonym of the address. A shared key's ID is a credential and is not shown."""
+        from tests.integration.test_prompt_moderation import _patch_checker
+
+        owner = funded()
+        key_id = _create_key(client, owner)
+        _patch_checker(monkeypatch, 2)
+        holder_ip = _unique_ip()
+
+        for _ in range(2):
+            _assert_refused(_submit(client, key_id, ipaddr=holder_ip, **FILTERED), 400, "CorruptPrompt")
+        assert notices == []
+
+        for _ in range(4):
+            _assert_refused(_submit(client, key_id, ipaddr=holder_ip, **FILTERED), 400, "CorruptPrompt")
+        (notice,) = notices
+        assert f"the shared keys of account #{owner.id}\nIP subject " in notice
+        assert "had 3 rejected prompts" in notice
+        assert key_id not in notice
+        assert holder_ip not in notice
+
+    def test_many_addresses_with_one_filtered_prompt_each_send_one_notice_about_the_owners_keys(
+        self, client: FlaskClient, funded, monkeypatch: pytest.MonkeyPatch, notices: list[str]
+    ) -> None:
+        """A person who changes address and key between prompts causes this pattern. A timeout does not stop that person's next prompt."""
+        from horde.end_user import ServiceNoticeThresholds
+        from tests.integration.test_prompt_moderation import _patch_checker
+
+        owner = funded()
+        keys = [_create_key(client, owner), _create_key(client, owner)]
+        _patch_checker(monkeypatch, 2)
+
+        def reject(visit: int) -> None:
+            response = _submit(client, keys[visit % len(keys)], ipaddr=f"10.77.{visit}.1", **FILTERED)
+            _assert_refused(response, 400, "CorruptPrompt")
+
+        for visit in range(ServiceNoticeThresholds.REJECTED_USERS - 1):
+            reject(visit)
+        reject(0)
+        assert notices == []
+
+        for visit in range(100, 110):
+            reject(visit)
+        (notice,) = notices
+        assert f"the shared keys of account #{owner.id}\n{ServiceNoticeThresholds.REJECTED_USERS} different users" in notice
+
 
 class TestStyleFundedKeys:
     """A style's key pays for the requests of the style's users. When the key's policy refuses a request, the caller's key pays instead."""
@@ -792,6 +851,52 @@ class TestStyleFundedKeys:
         with app.app_context():
             waiting_prompt = db.session.get(ImageWaitingPrompt, uuid.UUID(request_id))
             return None if waiting_prompt.sharedkey_id is None else str(waiting_prompt.sharedkey_id)
+
+    def test_a_filtered_prompt_through_a_style_adds_a_suspicion_to_the_sender_and_is_not_reported_for_the_styles_key(
+        self,
+        app: Flask,
+        client: FlaskClient,
+        funded,
+        style_with_key,
+        monkeypatch: pytest.MonkeyPatch,
+        recorded: _EventRecorder,
+    ) -> None:
+        """The style's key pays for the request. The sender wrote the prompt and used a personal key."""
+        from horde.database.sharedkeys import FILTERED_PROMPT_EVENT
+        from tests.integration.test_prompt_moderation import _patch_checker
+
+        style_owner, _, style_id = style_with_key()
+        sender = funded()
+        _patch_checker(monkeypatch, 2)
+
+        _assert_refused(_submit(client, sender.api_key, style=style_id, **FILTERED), 400, "CorruptPrompt")
+
+        assert _corrupt_prompt_suspicions(app, sender.id) == 1
+        assert _corrupt_prompt_suspicions(app, style_owner.id) == 0
+        assert recorded.named(FILTERED_PROMPT_EVENT) == []
+
+    def test_a_filtered_prompt_sent_with_a_shared_key_through_a_style_is_reported_for_the_senders_key(
+        self,
+        app: Flask,
+        client: FlaskClient,
+        funded,
+        style_with_key,
+        monkeypatch: pytest.MonkeyPatch,
+        recorded: _EventRecorder,
+    ) -> None:
+        from horde.database.sharedkeys import FILTERED_PROMPT_EVENT
+        from tests.integration.test_prompt_moderation import _patch_checker
+
+        style_owner, _, style_id = style_with_key()
+        key_owner = funded()
+        sender_key = _create_key(client, key_owner)
+        _patch_checker(monkeypatch, 2)
+
+        _assert_refused(_submit(client, sender_key, style=style_id, **FILTERED), 400, "CorruptPrompt")
+
+        assert recorded.named(FILTERED_PROMPT_EVENT) == [{"sharedkey_id": sender_key, "owner_id": key_owner.id}]
+        assert _corrupt_prompt_suspicions(app, key_owner.id) == 0
+        assert _corrupt_prompt_suspicions(app, style_owner.id) == 0
 
     @pytest.mark.parametrize(
         ("policy", "funds"),

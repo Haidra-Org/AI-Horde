@@ -2,7 +2,11 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Identify the person that a request is made for, so that countermeasures apply to that person and not to a whole service."""
+"""Identify the person behind a request, so that countermeasures apply to that person.
+
+Many people send requests through one service account or with one shared key. A countermeasure against the account
+would apply to all of them.
+"""
 
 from __future__ import annotations
 
@@ -37,21 +41,25 @@ def blocked_refusals_key(restriction_id: int) -> str:
 
 
 class ServiceNoticeThresholds:
-    """Group the counts of rejected prompts at which moderators get a notice about a service."""
+    """Group the counts of rejected prompts at which moderators get a notice about a service or an owner's shared keys."""
 
     USER_REJECTIONS: int = 3
     """One user's rejections in an hour. A single one is common among honest users, and a persistent user reaches only a
     few because of timeouts."""
     REJECTED_USERS: int = 25
     """Different users with a rejection in an hour. Timeouts and notices about one user do not apply to a service that sends
-    a new ID with each request, and this count detects such a service. A large service can also reach it with honest users."""
+    a new ID with each request, or to a person who changes address while using a shared key. This count detects both. A
+    large service, or keys held by many people, can also reach it with honest users."""
     SERVICE_NOTICE_INTERVAL: timedelta = timedelta(days=1)
-    """How long the notice about a whole service is muted after it was sent."""
+    """How long the notice about a whole service, or about all of an owner's shared keys, is muted after it was sent."""
 
 
 @dataclass(frozen=True, kw_only=True)
 class EndUser:
-    """Represents the person that a request is made for. A service sends requests for many such people."""
+    """Represents the person behind a request.
+
+    A service sends requests for many such people, and many people can hold one shared key.
+    """
 
     address: str
     """The request's origin, which is an address or any text that a service forwarded."""
@@ -61,6 +69,8 @@ class EndUser:
     """The service account that sent the request or forwarded its address, or None for a request without a service."""
     proxied_account: str | None = None
     """The service's ID for the person."""
+    sharedkey_owner_id: int | None = None
+    """The owner of the shared key used to send the request, or None for a request without a shared key."""
     restriction: ProxiedAccountRestriction | None = None
     """The moderators' restriction on the person, if any."""
 
@@ -119,33 +129,52 @@ class EndUser:
         if timeout:
             raise e.TimeoutIP(self.address, timeout)
 
+    @property
+    def has_rejection_notices(self) -> bool:
+        """Return whether ``report_rejection`` counts the person's rejected prompts and sends the notices about them."""
+        return self.service_account_id is not None or self.sharedkey_owner_id is not None
+
     def report_rejection(self, event_id: int | None) -> None:
-        """Count a rejected prompt of a service's user, and send moderators the notices that are due.
+        """Count a rejected prompt sent through a service or with a shared key, and send moderators the notices that are due.
+
+        A service's users are counted for the service. The holders of shared keys are counted for the owner of the keys and
+        told apart by address, so that a new key does not start a new count. A request with a shared key that also came
+        through a service is counted for the service, which identifies the person more closely.
 
         Args:
             event_id: The evidence event of the rejection, or None when its write failed.
         """
-        if self.service_account_id is None:
+        if self.service_account_id is not None:
+            counted_for, source = str(self.service_account_id), f"service account #{self.service_account_id}"
+            many_users = (
+                "This can be normal for a large service. It also happens when a service sends a new ID with each request, "
+                "and timeouts then do not work."
+            )
+        elif self.sharedkey_owner_id is not None:
+            counted_for = f"sharedkey_owner:{self.sharedkey_owner_id}"
+            source = f"the shared keys of account #{self.sharedkey_owner_id}"
+            many_users = (
+                "This can be normal for keys that many people hold. It also happens when one person changes address, "
+                "and timeouts then do not work."
+            )
+        else:
             return
         ip_subject = CounterMeasures.ip_subject(self.address)
-        identity = self._account_key or f"{self.service_account_id}:{ip_subject or self.address}"
+        identity = self._account_key or f"{counted_for}:{ip_subject or self.address}"
         rejection_count = CounterMeasures.count_in_window(f"service_user_rejections:{identity}")
         if rejection_count == ServiceNoticeThresholds.USER_REJECTIONS:
-            self._notify(f"{self._describe(ip_subject)} had {rejection_count} rejected prompts in the past hour.", event_id)
+            finding = f"{self._describe(ip_subject)} had {rejection_count} rejected prompts in the past hour."
+            self._notify(source, finding, event_id)
         if rejection_count != 1:
             return
-        # A first rejection in the hour is one more user of the service with a rejection in the hour.
-        user_count = CounterMeasures.count_in_window(f"service_rejected_users:{self.service_account_id}")
-        notice_key = f"service_notice:{self.service_account_id}"
+        # Each user is counted once an hour, at the user's first rejection.
+        user_count = CounterMeasures.count_in_window(f"service_rejected_users:{counted_for}")
+        notice_key = f"service_notice:{counted_for}"
         if (
             user_count == ServiceNoticeThresholds.REJECTED_USERS
             and CounterMeasures.count_in_window(notice_key, ServiceNoticeThresholds.SERVICE_NOTICE_INTERVAL) == 1
         ):
-            self._notify(
-                f"{user_count} different users had rejected prompts in the past hour. This can be normal for a large service. "
-                "It also happens when a service sends a new ID with each request, and timeouts then do not work.",
-                event_id,
-            )
+            self._notify(source, f"{user_count} different users had rejected prompts in the past hour. {many_users}", event_id)
 
     def _describe(self, ip_subject: str | None) -> str:
         """Return a pseudonym, because a Discord message is kept longer than the evidence."""
@@ -155,8 +184,8 @@ class EndUser:
             kind, pseudonym = "IP subject", CounterMeasures.ip_subject_key(ip_subject)
         return f"{kind} {pseudonym[:12]}" if pseudonym else "One user"
 
-    def _notify(self, finding: str, event_id: int | None) -> None:
-        lines = [f"Rejected prompts through service account #{self.service_account_id}", finding, *describe_moderation_event(event_id)]
+    def _notify(self, source: str, finding: str, event_id: int | None) -> None:
+        lines = [f"Rejected prompts through {source}", finding, *describe_moderation_event(event_id)]
         if self.restriction is not None:
             lines.append(f"The latest user is already {self.restriction.level} (restriction {self.restriction.id}).")
         send_problem_user_notification("\n".join(lines))

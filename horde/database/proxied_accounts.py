@@ -70,8 +70,6 @@ def restrict_proxied_account(
 ) -> ProxiedAccountRestriction:
     """Record a decision about a user, commit, and emit ``RESTRICTION_EVENT``.
 
-    The event does not hold the ``proxied_account`` or the reason, because the evidence retention does not cover logs.
-
     Returns:
         The new decision.
     """
@@ -88,8 +86,10 @@ def restrict_proxied_account(
     attributes: dict[str, Any] = {
         "restriction_id": decision.id,
         "service_user_id": service_user_id,
+        "proxied_account": proxied_account,
         "moderator_id": moderator_id,
         "level": level.value,
+        "reason": reason,
     }
     emit_log_event(RESTRICTION_EVENT, attributes)
     return decision

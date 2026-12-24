@@ -679,7 +679,7 @@ class GenerateTemplate(Resource):
             raise e.InvalidAPIKey("generation")
         acting_sharedkey = self._get_acting_sharedkey()
         self.principal = RequestPrincipal(user=self.user, sharedkey=acting_sharedkey)
-        self.sender, self.sender_principal = self._find_sender()
+        self.sender, self.sender_principal, sender_sharedkey = self._find_sender()
         # Reading a role runs a query, so an account that both sends and pays is listed once.
         restricting_accounts = [self.user] if self.sender.id == self.user.id else [self.user, self.sender]
         proxied_account = self.args["proxied_account"]
@@ -701,6 +701,7 @@ class GenerateTemplate(Resource):
             forwarded=self.proxied_request,
             service_account_id=service_account_id,
             proxied_account=proxied_account or None,
+            sharedkey_owner_id=sender_sharedkey.user_id if sender_sharedkey is not None else None,
             restriction=find_restriction(self.sender.id, proxied_account) if proxied_account else None,
         )
         if any(account.deleted for account in restricting_accounts):
@@ -802,20 +803,20 @@ class GenerateTemplate(Resource):
             if not prompt_replaced:
                 self._handle_prompt_rejection(moderation_prompt, PromptModerationReason.FILTER_REJECTION)
                 # Moderators do not get ip blocked to allow for experiments. Requests through a moderator's shared key are blocked.
-                if not self.principal.moderator:
+                if not self.sender_principal.moderator:
                     prompt_dict = {
                         "prompt": self.prompt,
                         "user": self.username,
                         "type": "regex",
                     }
                     upload_prompt(prompt_dict)
-                    acting_sharedkey = self._get_acting_sharedkey()
-                    # Report shared key prompts against the key and apply the timeout to the request IP.
-                    if acting_sharedkey is not None:
-                        report_sharedkey_filtered_prompt(acting_sharedkey)
+                    # The sender wrote the prompt, and a style's key only pays for it. A shared key does not identify
+                    # its holder, so the prompt is reported for the sender's key and the owner does not get a suspicion.
+                    if sender_sharedkey is not None:
+                        report_sharedkey_filtered_prompt(sender_sharedkey)
                     elif not proxied_account:
                         # A service's user wrote this prompt, so the service does not get a suspicion. The evidence event records the user.
-                        self.user.report_suspicion(1, Suspicions.CORRUPT_PROMPT)
+                        self.sender.report_suspicion(1, Suspicions.CORRUPT_PROMPT)
                     self._time_out_end_user()
                 if self.proxied_request:
                     raise e.CorruptPrompt(self.username, self.user_ip, self.prompt, proxy_service_ip=request.remote_addr)
@@ -860,22 +861,23 @@ class GenerateTemplate(Resource):
         #                       "unethical images on its own and as such has had to be prevented from use. "
         #                        "Thank you for understanding.")
 
-    def _find_sender(self) -> tuple[User, RequestPrincipal]:
-        """Return the account that sent the request, and its effective roles.
+    def _find_sender(self) -> tuple[User, RequestPrincipal, UserSharedKey | None]:
+        """Return the account that sent the request, its effective roles, and the shared key that it used.
 
         This is the paying account except when a style's shared key pays. The holder of the caller's key then sent the
-        request, so submit limits and account restrictions are those of the holder. Kudos, concurrency and the
-        allowances of a generation are those of the paying account.
+        request, and the holder's submit limits apply. The paying account's kudos, concurrency and generation allowances
+        apply. A deletion or a flag on either account applies to the request.
 
         Returns:
-            The sender and the sender's effective roles. A sender that used a shared key has that key's roles.
+            The sender, the sender's effective roles, and the shared key used to send the request, if any. A sender that used
+            a shared key has that key's roles.
 
         Raises:
             e.InvalidAPIKey: The caller's key does not belong to an account.
             e.Forbidden: The caller's shared key is suspended. An empty or expired key does not pay here, so it is accepted.
         """
         if not self.sharedkey_via_style:
-            return self.user, self.principal
+            return self.user, self.principal, self._get_acting_sharedkey()
         caller_sharedkey = database.find_sharedkey(self.apikey)
         if caller_sharedkey is not None:
             _, refusal_message, refusal_code = caller_sharedkey.is_valid()
@@ -884,7 +886,7 @@ class GenerateTemplate(Resource):
         sender = caller_sharedkey.user if caller_sharedkey is not None else database.find_user_by_api_key(self.apikey)
         if sender is None:
             raise e.InvalidAPIKey("generation")
-        return sender, RequestPrincipal(user=sender, sharedkey=caller_sharedkey)
+        return sender, RequestPrincipal(user=sender, sharedkey=caller_sharedkey), caller_sharedkey
 
     def _time_out_end_user(self) -> None:
         logger.info(f"{self.end_user.timeout_key} from user {self.username} going into timeout!")
@@ -1057,7 +1059,7 @@ class GenerateTemplate(Resource):
         self._time_out_end_user()
         if CounterMeasures.claim_model_rejection_notice(self.end_user.timeout_key):
             moderation_countermeasures.add(1, {"horde.action": "timeout"})
-            if self.end_user.service_account_id is None:
+            if not self.end_user.has_rejection_notices:
                 self._notify_model_rejection_timeout(rejection_count, timeout_threshold, event_id)
 
     def _notify_model_rejection_timeout(self, rejection_count: int, timeout_threshold: int, event_id: int | None) -> None:
