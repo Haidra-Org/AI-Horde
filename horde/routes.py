@@ -26,9 +26,8 @@ from horde.countermeasures import CounterMeasures
 from horde.database import functions as database
 from horde.flask import cache, db
 from horde.logger import logger
-from horde.patreon import patrons
 from horde.recaptcha import RecaptchaOutcome, record_recaptcha_disabled, refusal_message, verify_registration_token
-from horde.stripe_subs import stripe_subs
+from horde.supporters import get_supporter_credits
 from horde.utils import ConvertAmount, generate_api_key, hash_api_key, is_profane, sanitize_string
 from horde.vars import (
     google_verification_string,
@@ -223,15 +222,13 @@ def index():
 @logger.catch(reraise=True)
 @cache.cached(timeout=300)
 def patrons_route():
-    every_supporter = patrons.get_names(min_entitlement=3, max_entitlement=99) + stripe_subs.get_names()
-    all_patrons = ", ".join(every_supporter)
-    all_sponsors = patrons.get_sponsors() + stripe_subs.get_sponsors()
+    supporter_credits = get_supporter_credits()
     return render_template(
         "document.html",
         doc="sponsors.html",
         page_title="Sponsors",
-        all_patrons=all_patrons,
-        all_sponsors=all_sponsors,
+        all_patrons=", ".join(supporter_credits.patron_names),
+        all_sponsors=supporter_credits.sponsors,
     )
 
 

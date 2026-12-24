@@ -131,9 +131,8 @@ from horde.metrics import (
     submit_set_gen_duration,
     waitress_metrics,
 )
-from horde.patreon import patrons
 from horde.r2 import upload_prompt
-from horde.stripe_subs import stripe_subs
+from horde.supporters import get_supporter_credits
 from horde.suspicions import Suspicions
 from horde.telemetry import pyroscope_tag
 from horde.utils import hash_api_key, hash_dictionary, is_profane, sanitize_string
@@ -5324,13 +5323,12 @@ class DocsSponsors(Resource):
         self.args = self.get_parser.parse_args()
         if self.args.format not in ["html", "markdown"]:
             raise e.BadRequest("'format' needs to be one of ['html', 'markdown']")
-        all_patrons = ", ".join(patrons.get_names(min_entitlement=3, max_entitlement=99))
-        all_sponsors = patrons.get_sponsors() + stripe_subs.get_sponsors()
+        supporter_credits = get_supporter_credits()
         html_template = render_template(
             "sponsors.html",
             page_title="Sponsors",
-            all_patrons=all_patrons,
-            all_sponsors=all_sponsors,
+            all_patrons=", ".join(supporter_credits.patron_names),
+            all_sponsors=supporter_credits.sponsors,
         )
         if self.args.format == "markdown":
             return {"markdown": markdownify(html_template).strip("\n")}, 200

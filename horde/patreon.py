@@ -7,6 +7,7 @@ import os
 
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
+from horde.supporter_tiers import SupporterBenefits, SupporterCredit, patreon_benefits
 from horde.threads import PrimaryTimedFunction
 
 
@@ -55,44 +56,41 @@ class PatreonCache(PrimaryTimedFunction):
     def get_ids(self, **kwargs):
         return list(self.get_patrons(**kwargs).keys())
 
-    def get_names(self, **kwargs):
-        """Returns the name of each patron, unless they have an alias defined in their note
-        in which case it returns their alias instead
+    def get_benefits(self, user_id: int) -> SupporterBenefits | None:
+        """Return the benefits of a member's tier, or None when the user is not in this cache."""
+        if not self.is_patron(user_id):
+            return None
+        return patreon_benefits(self.patrons[user_id]["entitlement_amount"])
+
+    def _get_credited(self, credit: SupporterCredit) -> list[dict[str, str | float]]:
+        """Return the entries with the given credit, from the highest entitlement to the lowest."""
+        return [p for p in self.get_sorted_patrons() if patreon_benefits(p["entitlement_amount"]).credit is credit]
+
+    def get_patron_names(self) -> list[str]:
+        """Return the names of the members credited as patrons, from the highest entitlement to the lowest.
+
+        Returns:
+            The alias from the member's note, or the member's name when the note does not have an alias.
         """
-        return [p.get("alias", p["name"]) for p in self.get_sorted_patrons(**kwargs)]
+        return [p.get("alias", p["name"]) for p in self._get_credited(SupporterCredit.PATRON)]
 
     def get_sorted_patrons(self, **kwargs):
         all_patrons = self.get_patrons(**kwargs)
         return sorted(all_patrons.values(), key=lambda x: x["entitlement_amount"], reverse=True)
 
     def get_monthly_kudos(self, user_id):
-        if not self.is_patron(user_id):
+        benefits = self.get_benefits(user_id)
+        if benefits is None:
             return 0
-        eamount = int(self.patrons[user_id]["entitlement_amount"])
-        # Yearly amounts with discounts
-        # 10 per month
-        # Amount changes a bit randomly
-        if eamount > 101 and eamount < 109:
-            return 150_000
-        # Monthly amounts
-        if eamount == 100:
-            return 1_500_000
-        if eamount == 50:
-            return 1_500_000
-        if eamount == 25:
-            return 900_000
-        if eamount == 24:
-            return 600_000
-        if eamount == 10:
-            return 150_000
-        if eamount < 10:
-            return eamount * 10_000
-        logger.warning(f"Found patron '{user_id}' with non-standard entitlement: {eamount}")
-        return 0
+        if not benefits.is_known_tier:
+            logger.warning(
+                f"Found patron '{user_id}' with non-standard entitlement: {int(self.patrons[user_id]['entitlement_amount'])}",
+            )
+        return benefits.monthly_kudos
 
     def get_sponsors(self):
         sponsors = []
-        for p in self.get_sorted_patrons(min_entitlement=100):
+        for p in self._get_credited(SupporterCredit.SPONSOR):
             sponsors.append(
                 {
                     "name": p.get("alias", p["name"]),

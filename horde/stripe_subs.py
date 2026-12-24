@@ -7,6 +7,7 @@ import os
 
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
+from horde.supporter_tiers import SupporterBenefits, SupporterCredit, stripe_benefits
 from horde.threads import PrimaryTimedFunction
 
 
@@ -52,41 +53,55 @@ class StripeCache(PrimaryTimedFunction):
     def get_ids(self, **kwargs):
         return list(self.get_patrons(**kwargs).keys())
 
-    def get_names(self, **kwargs):
-        """Returns the name of each patron, unless they have an alias defined in their note
-        in which case it returns their alias instead
+    @staticmethod
+    def credited_name(patron: dict[str, str | None]) -> str | None:
+        """Return the name that credits a subscriber in public, or None when the subscriber cannot be listed.
+
+        Only the alias is shown. The name of the Stripe customer is a billing detail, so it is not published.
         """
-        return [p.get("alias", p["name"]) for p in self.get_patrons(**kwargs)]
+        return patron.get("alias") or None
+
+    def get_benefits(self, user_id: int) -> SupporterBenefits | None:
+        """Return the benefits of a subscriber's tier, or None when the user is not in this cache."""
+        if not self.is_patron(user_id):
+            return None
+        return stripe_benefits(self.patrons[user_id]["product_name"])
+
+    def _get_credited(self, credit: SupporterCredit) -> list[dict[str, str | None]]:
+        """Return the entries with the given credit, from the most monthly kudos to the least."""
+        entries_with_benefits = [(patron, stripe_benefits(patron["product_name"])) for patron in self.patrons.values()]
+        credited = [(patron, benefits) for patron, benefits in entries_with_benefits if benefits.credit is credit]
+        credited.sort(key=lambda entry: entry[1].monthly_kudos, reverse=True)
+        return [patron for patron, _ in credited]
+
+    def get_patron_names(self) -> list[str]:
+        """Return the aliases of the subscribers credited as patrons, from the highest tier to the lowest.
+
+        Returns:
+            The aliases. A subscriber without an alias is left out.
+        """
+        credited_names = [self.credited_name(patron) for patron in self._get_credited(SupporterCredit.PATRON)]
+        return [credited_name for credited_name in credited_names if credited_name]
 
     def get_monthly_kudos(self, user_id):
-        if not self.is_patron(user_id):
+        benefits = self.get_benefits(user_id)
+        if benefits is None:
             return 0
-        product_name = self.patrons[user_id]["product_name"]
-        if product_name == "Superior Person":
-            return 20_000
-        if product_name == "Recognised":
-            return 75_000
-        if product_name == "Cherished":
-            return 200_000
-        if product_name == "Treasured":
-            return 700_000
-        if product_name == "Celebrated":
-            return 1_500_000
-        if product_name == "Sponsor":
-            return 1_500_000
-        logger.warning(f"Found patron '{user_id}' with non-standard product: {product_name}")
-        return 0
+        if not benefits.is_known_tier:
+            logger.warning(f"Found patron '{user_id}' with non-standard product: {self.patrons[user_id]['product_name']}")
+        return benefits.monthly_kudos
 
-    def get_sponsors(self):
+    def get_sponsors(self) -> list[dict[str, str | None]]:
+        """Return the `name` and `url` of each subscriber credited as a sponsor.
+
+        Returns:
+            The sponsors. The `url` is None without a link, and a sponsor without an alias is left out.
+        """
         sponsors = []
-        for product in {"Sponsor"}:
-            for patron in self.get_patrons(product_name=product).values():
-                sponsors.append(
-                    {
-                        "name": patron.get("alias") if patron.get("alias") else patron["name"],
-                        "url": patron.get("sponsor_link"),
-                    },
-                )
+        for patron in self._get_credited(SupporterCredit.SPONSOR):
+            credited_name = self.credited_name(patron)
+            if credited_name:
+                sponsors.append({"name": credited_name, "url": patron.get("sponsor_link")})
         return sponsors
 
 

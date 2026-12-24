@@ -285,3 +285,66 @@ def test_cached_supporters_grant_their_tier_monthly_kudos(
     assert stripe_subs.get_monthly_kudos(21) == RECOGNISED_MONTHLY_KUDOS
     assert stripe_subs.get_monthly_kudos(22) == SUPERIOR_PERSON_MONTHLY_KUDOS
     assert stripe_subs.get_monthly_kudos(999) == 0
+
+
+def test_refreshed_supporters_are_credited_by_tier_and_alias(
+    app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The records written by the refresh can be read for the public credits.
+
+    Most subscriptions do not have an alias or a sponsor link. A subscriber without an alias is not credited, because
+    the name of the Stripe customer is not published.
+    """
+    from horde.patreon import patrons
+    from horde.stripe_subs import stripe_subs
+    from horde.supporters import get_supporter_credits
+
+    monkeypatch.setattr(patrons, "patrons", {})
+    monkeypatch.setattr(stripe_subs, "patrons", {})
+
+    with _sync_from_stripe(
+        monkeypatch,
+        subscriptions=[
+            subscription("sub_a", customer_id="cus_named", product_id="prod_recognised", metadata={"horde_id": "A#31"}),
+            subscription(
+                "sub_b",
+                customer_id="cus_aliased",
+                product_id="prod_recognised",
+                metadata={"horde_id": "B#32", "alias": "Public Alias"},
+            ),
+            subscription("sub_c", customer_id="cus_unnamed", product_id="prod_recognised", metadata={"horde_id": "C#33"}),
+            subscription("sub_d", customer_id="cus_sponsor", product_id="prod_sponsor", metadata={"horde_id": "D#34"}),
+            subscription(
+                "sub_e",
+                customer_id="cus_superior",
+                product_id="prod_superior",
+                metadata={"horde_id": "E#35", "alias": "Uncredited Tier"},
+            ),
+            subscription(
+                "sub_f",
+                customer_id="cus_aliased_sponsor",
+                product_id="prod_sponsor",
+                metadata={"horde_id": "F#36", "alias": "Sponsor Alias", "sponsor_link": "https://example.com/sponsor"},
+            ),
+        ],
+        customers=[
+            customer("cus_named", email="named@example.com", name="Billing Name Of A Patron"),
+            customer("cus_aliased", email="aliased@example.com", name="Private Name"),
+            customer("cus_unnamed", email="unnamed@example.com", name=None),
+            customer("cus_sponsor", email="sponsor@example.com", name="Billing Name Of A Sponsor"),
+            customer("cus_superior", email="superior@example.com", name="Private Name"),
+            customer("cus_aliased_sponsor", email="aliased-sponsor@example.com", name="Private Name"),
+        ],
+        products=[
+            product("prod_recognised", name="Recognised"),
+            product("prod_sponsor", name="Sponsor"),
+            product("prod_superior", name="Superior Person"),
+        ],
+    ):
+        stripe_subs.call_function()
+
+    assert stripe_subs.get_member_ids() == {31, 32, 33, 34, 35, 36}
+    supporter_credits = get_supporter_credits()
+    assert supporter_credits.patron_names == ["Public Alias"]
+    assert supporter_credits.sponsors == [{"name": "Sponsor Alias", "url": "https://example.com/sponsor"}]
