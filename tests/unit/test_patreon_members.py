@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from horde.supporter_tiers import SupporterBenefits, SupporterCredit, patreon_benefits
+from horde.supporter_tiers import SupporterBenefits, SupporterCredit, SupportService, patreon_benefits
 
 pytest.importorskip("patreon")
 
@@ -231,9 +231,9 @@ def test_problems_are_logged_as_a_warning_only_when_they_change(
 def test_problems_of_one_service_do_not_hide_the_same_problems_of_another(logged_problems: list[str]) -> None:
     from horde.database.threads import SupporterRefreshProblems
 
-    SupporterRefreshProblems(unlinked=["a"]).log("Patreon")
-    SupporterRefreshProblems(unlinked=["a"]).log("Stripe")
-    SupporterRefreshProblems(unlinked=["a"]).log("Stripe")
+    SupporterRefreshProblems(unlinked=["a"]).log(SupportService.PATREON)
+    SupporterRefreshProblems(unlinked=["a"]).log(SupportService.STRIPE)
+    SupporterRefreshProblems(unlinked=["a"]).log(SupportService.STRIPE)
 
     assert logged_problems == [
         "Patreon supporters who may not get their benefits: unlinked ['a']",

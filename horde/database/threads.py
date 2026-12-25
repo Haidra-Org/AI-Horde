@@ -70,7 +70,7 @@ from horde.metrics import WorkerRowsTier, request_outcomes, request_time_to_expi
 from horde.r2 import delete_source_image
 from horde.request_scheduling import record_request_expiry_forecast
 from horde.stripe_subs import StripeCache
-from horde.supporter_tiers import SupporterCredit, patreon_benefits, patreon_monthly_amount, stripe_benefits
+from horde.supporter_tiers import SupporterCredit, SupportService, patreon_benefits, patreon_monthly_amount, stripe_benefits
 from horde.vars import horde_instance_id
 from horde.worker_rows import (
     WORKER_ROWS_DIRTY_CHUNK_SIZE,
@@ -1306,6 +1306,13 @@ def refresh_worker_speeds() -> None:
             logger.debug(f"Refreshed speed on {refreshed} workers and pruned {pruned} surplus performance samples")
 
 
+PATREON_ACTIVE_STATUS: str = "active_patron"
+"""Include Patreon members with this `patron_status` in the report."""
+
+STRIPE_ACTIVE_STATUS: str = "active"
+"""Include Stripe subscriptions with this `status` in the report."""
+
+
 @dataclass
 class SupporterRefreshProblems:
     """Represents the paying supporters of one refresh who may not get the benefits of their tier.
@@ -1333,15 +1340,19 @@ class SupporterRefreshProblems:
         }
         return {label: sorted(supporter_ids) for label, supporter_ids in problems_by_label.items() if supporter_ids}
 
-    def log(self, service_name: str) -> None:
+    def log(self, service: SupportService) -> None:
         """Log the problems as one warning when they differ from the previous refresh of the service.
 
         The same supporters are found on every refresh until a maintainer acts, and a warning repeated on every refresh
         would hide a new problem. Unchanged problems are logged at debug level.
+
+        Args:
+            service: The service that was refreshed.
         """
+        service_name = service.value.capitalize()
         problems_by_label = self._by_label()
-        previous_problems_by_label = _previous_supporter_problems.get(service_name, {})
-        _previous_supporter_problems[service_name] = problems_by_label
+        previous_problems_by_label = _previous_supporter_problems.get(service, {})
+        _previous_supporter_problems[service] = problems_by_label
         if not problems_by_label:
             if previous_problems_by_label:
                 logger.info(f"{service_name} supporters: the problems of the previous refresh are resolved")
@@ -1354,8 +1365,8 @@ class SupporterRefreshProblems:
             logger.warning(message)
 
 
-_previous_supporter_problems: dict[str, dict[str, list[str]]] = {}
-"""The problems found by the previous refresh of each support service in this process, by service name.
+_previous_supporter_problems: dict[SupportService, dict[str, list[str]]] = {}
+"""The problems found by the previous refresh of each support service in this process.
 
 The memory is not shared between nodes or kept over a restart, so a node repeats the warning once after it starts.
 """
@@ -1444,7 +1455,7 @@ def store_patreon_members():
     active_members = {}
     problems = SupporterRefreshProblems()
     for member in members:
-        if member.attribute("patron_status") != "active_patron":
+        if member.attribute("patron_status") != PATREON_ACTIVE_STATUS:
             continue
         try:
             parsed_member = _parse_patreon_member(member)
@@ -1459,7 +1470,7 @@ def store_patreon_members():
         if not patreon_benefits(member_dict["entitlement_amount"]).is_known_tier:
             problems.unknown_tier.append(member.id())
         active_members[user_id] = member_dict
-    problems.log("Patreon")
+    problems.log(SupportService.PATREON)
     cached_patreons = json.dumps(active_members)
     logger.info(
         f"patreon_cache ({len(active_members)}): {sorted(active_members.keys())}",
@@ -1529,14 +1540,14 @@ def store_stripe_members():
             # Only an error that belongs to this record is skipped. A connection, authentication, rate limit or server
             # error is raised and stops the refresh. The previous cache then stays in place, so an outage at Stripe does
             # not remove the benefits of any supporter.
-            if subscription_data.get("status") == "active":
+            if subscription_data.get("status") == STRIPE_ACTIVE_STATUS:
                 problems.unreadable.append(subscription_data["id"])
             continue
         members.append((subscription_data["id"], member))
     active_members = {}
     with get_app().app_context():
         for subscription_id, member in members:
-            if member["status"] != "active":
+            if member["status"] != STRIPE_ACTIVE_STATUS:
                 continue
             # If we do not have a user ID or email, we cannot use it
             if member.get("horde_id") in [None, ""]:
@@ -1560,7 +1571,7 @@ def store_stripe_members():
             if benefits.credit is not SupporterCredit.NONE and StripeCache.credited_name(member) is None:
                 problems.uncredited.append(subscription_id)
             active_members[user_id] = member
-    problems.log("Stripe")
+    problems.log(SupportService.STRIPE)
     cached_stripe = json.dumps(active_members)
     logger.info(
         f"stripe_cache ({len(active_members)}): {sorted(active_members.keys())}",

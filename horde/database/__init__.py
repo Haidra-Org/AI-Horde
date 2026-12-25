@@ -30,6 +30,7 @@ def start_background_threads():
     from horde.argparser import args
     from horde.database.classes import CachedPasskeys, Quorum
     from horde.logger import logger
+    from horde.supporter_tiers import SUPPORTER_REFRESH_INTERVAL_SECONDS, SupportService
     from horde.threads import PrimaryTimedFunction
     from horde.worker_rows import WORKER_ROWS_ROLLING_INTERVAL_SECONDS
 
@@ -53,8 +54,8 @@ def start_background_threads():
     if not args.check_prompts:
         PrimaryTimedFunction(60, threads.check_waiting_prompts, quorum=quorum)
     PrimaryTimedFunction(60, threads.check_interrogations, quorum=quorum)
-    PrimaryTimedFunction(3600, threads.store_patreon_members, quorum=quorum)
-    PrimaryTimedFunction(1800, threads.store_stripe_members, quorum=quorum)
+    PrimaryTimedFunction(SUPPORTER_REFRESH_INTERVAL_SECONDS[SupportService.PATREON], threads.store_patreon_members, quorum=quorum)
+    PrimaryTimedFunction(SUPPORTER_REFRESH_INTERVAL_SECONDS[SupportService.STRIPE], threads.store_stripe_members, quorum=quorum)
     PrimaryTimedFunction(3600, threads.assign_monthly_kudos, quorum=quorum)
     # The applier is the single writer of the materialized kudos balances; it runs
     # frequently to keep applier lag within a few seconds.
