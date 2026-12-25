@@ -283,6 +283,21 @@ def check_for_mod(api_key, operation, whitelisted_users=None):
     return mod
 
 
+def is_admin(user: User) -> bool:
+    """Return True when the user is listed in the `ADMINS` environment variable.
+
+    `ADMINS` is a JSON list of `name#id` aliases. An unset variable or empty list denies access to everyone,
+    even in insecure mode.
+
+    Args:
+        user: The user to check.
+    """
+    listed_admins = os.getenv("ADMINS")
+    if not listed_admins:
+        return False
+    return user.get_unique_alias() in json.loads(listed_admins)
+
+
 # I have to put it outside the class as I can't figure out how to extend the argparser
 # and also pass it to the @api.expect decorator inside the class
 def _check_policy_workers_exist(policy: SharedKeyPolicyInput) -> None:
@@ -3414,25 +3429,25 @@ class UserSingle(Resource):
         ret_dict = {}
         # Admin Access
         if self.args.kudos is not None:
-            if not os.getenv("ADMINS") or admin.get_unique_alias() not in json.loads(os.getenv("ADMINS")):
+            if not is_admin(admin):
                 raise e.NotAdmin(admin.get_unique_alias(), "PUT UserSingle")
             user.modify_kudos(self.args.kudos, "admin", entry_type=KudosEntryType.ADMIN_ADJUSTMENT)
             from horde.database.kudos_reservations import effective_kudos
 
             ret_dict["new_kudos"] = float(effective_kudos(user))
         if self.args.monthly_kudos is not None:
-            if not os.getenv("ADMINS") or admin.get_unique_alias() not in json.loads(os.getenv("ADMINS")):
+            if not is_admin(admin):
                 raise e.NotAdmin(admin.get_unique_alias(), "PUT UserSingle")
             user.modify_monthly_kudos(self.args.monthly_kudos)
             ret_dict["monthly_kudos"] = user.monthly_kudos
         if self.args.usage_multiplier is not None:
-            if not os.getenv("ADMINS") or admin.get_unique_alias() not in json.loads(os.getenv("ADMINS")):
+            if not is_admin(admin):
                 raise e.NotAdmin(admin.get_unique_alias(), "PUT UserSingle")
             user.usage_multiplier = self.args.usage_multiplier
             db.session.commit()
             ret_dict["usage_multiplier"] = user.usage_multiplier
         if self.args.moderator is not None:
-            if not os.getenv("ADMINS") or admin.get_unique_alias() not in json.loads(os.getenv("ADMINS")):
+            if not is_admin(admin):
                 raise e.NotAdmin(admin.get_unique_alias(), "PUT UserSingle")
             user.set_moderator(self.args.moderator)
             ret_dict["moderator"] = user.moderator
@@ -3992,7 +4007,7 @@ class HordeModes(Resource):
         ret_dict = {}
         cfg = settings.get_settings()
         if self.args.maintenance_mode is not None:
-            if not os.getenv("ADMINS") or admin.get_unique_alias() not in json.loads(os.getenv("ADMINS")):
+            if not is_admin(admin):
                 raise e.NotAdmin(admin.get_unique_alias(), "PUT HordeModes")
             cfg.maintenance = self.args.maintenance_mode
             if cfg.maintenance:
