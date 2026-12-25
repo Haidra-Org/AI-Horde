@@ -8,7 +8,7 @@ import os
 import random
 import secrets
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 import bleach
 import dateutil.relativedelta
@@ -101,6 +101,11 @@ def hash_dictionary(dictionary):
     hash_object = hashlib.sha256(json_string.encode())
     # Get the hexadecimal representation of the hash
     return hash_object.hexdigest()
+
+
+def naive_utcnow() -> datetime:
+    """Return the current time in UTC without a timezone, as the database stores times."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def get_message_expiry_date():

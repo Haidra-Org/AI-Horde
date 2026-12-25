@@ -5,7 +5,8 @@
 import json
 import os
 import time
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -70,6 +71,16 @@ from horde.metrics import WorkerRowsTier, request_outcomes, request_time_to_expi
 from horde.r2 import delete_source_image
 from horde.request_scheduling import record_request_expiry_forecast
 from horde.stripe_subs import StripeCache
+from horde.supporter_report import (
+    UNEXPECTED_RESPONSE_ERROR_CLASS,
+    SupporterLink,
+    SupporterProblem,
+    SupporterReportEntry,
+    order_problems,
+    record_refresh_failure,
+    recording_refresh_failure,
+    save_supporter_report,
+)
 from horde.supporter_tiers import SupporterCredit, SupportService, patreon_benefits, patreon_monthly_amount, stripe_benefits
 from horde.vars import horde_instance_id
 from horde.worker_rows import (
@@ -1312,33 +1323,51 @@ PATREON_ACTIVE_STATUS: str = "active_patron"
 STRIPE_ACTIVE_STATUS: str = "active"
 """Include Stripe subscriptions with this `status` in the report."""
 
+STRIPE_MONTHS_OF_INTERVAL: dict[str, int] = {
+    "month": 1,
+    "year": 12,
+}
+"""Months per Stripe billing interval. Daily and weekly prices do not convert to whole months."""
 
-@dataclass
+LOGGED_SUPPORTER_PROBLEM_LABELS: dict[SupporterProblem, str] = {
+    SupporterProblem.UNLINKED: "unlinked",
+    SupporterProblem.UNREADABLE: "unreadable",
+    SupporterProblem.UNKNOWN_TIER: "unknown tier",
+    SupporterProblem.NO_ALIAS: "credited tier without an alias",
+}
+"""Warn about problems that can prevent a grant or public credit. Other labels appear only in the report."""
+
+
 class SupporterRefreshProblems:
-    """Represents the paying supporters of one refresh who may not get the benefits of their tier.
+    """Group problems by member or subscription ID to keep names and email addresses out of logs."""
 
-    The supporters are listed by the ID of the member or subscription at the support service, so that the log does not
-    include names or email addresses.
-    """
+    def __init__(self) -> None:
+        self._supporter_ids: dict[SupporterProblem, list[str]] = {}
 
-    unlinked: list[str] = field(default_factory=list)
-    """Supporters without a matching Horde user."""
-    unreadable: list[str] = field(default_factory=list)
-    """Supporters with a record that could not be read, such as a note that is not JSON or an invalid user ID."""
-    unknown_tier: list[str] = field(default_factory=list)
-    """Supporters with an amount or product that does not match a tier."""
-    uncredited: list[str] = field(default_factory=list)
-    """Supporters of a tier with a public credit who are not listed, because they do not have an alias."""
+    def add(self, problem: SupporterProblem, supporter_id: str) -> None:
+        """Record a problem for one membership.
+
+        Args:
+            problem: The problem found for the supporter.
+            supporter_id: The ID of the member or subscription at the support service.
+        """
+        self._supporter_ids.setdefault(problem, []).append(supporter_id)
+
+    def has(self, problem: SupporterProblem, supporter_id: str) -> bool:
+        """Return True when the supporter is listed under the problem."""
+        return supporter_id in self._supporter_ids.get(problem, [])
+
+    def of_supporter(self, supporter_id: str) -> tuple[SupporterProblem, ...]:
+        """Return this membership's problems in the order of `SupporterProblem`."""
+        return order_problems({problem for problem in self._supporter_ids if self.has(problem, supporter_id)})
 
     def _by_label(self) -> dict[str, list[str]]:
-        """Return the sorted IDs of each kind of problem that has any, by the label used in the log."""
-        problems_by_label = {
-            "unlinked": self.unlinked,
-            "unreadable": self.unreadable,
-            "unknown tier": self.unknown_tier,
-            "credited tier without an alias": self.uncredited,
+        """Group affected IDs by warning label and sort them to make comparisons independent of input order."""
+        return {
+            label: sorted(self._supporter_ids[problem])
+            for problem, label in LOGGED_SUPPORTER_PROBLEM_LABELS.items()
+            if self._supporter_ids.get(problem)
         }
-        return {label: sorted(supporter_ids) for label, supporter_ids in problems_by_label.items() if supporter_ids}
 
     def log(self, service: SupportService) -> None:
         """Log the problems as one warning when they differ from the previous refresh of the service.
@@ -1377,6 +1406,45 @@ def _parse_supporter_user_id(raw_user_id: str | int) -> int:
     return int(str(raw_user_id).split("#")[-1])
 
 
+@dataclass(frozen=True)
+class _PatreonBilling:
+    """Patreon billing period, entitlement and highest-priced tier."""
+
+    reported_amount: float
+    """Patreon entitlement for one billing period in currency units."""
+    months_between_charges: int
+    """The number of months covered by one payment."""
+    monthly_amount: float
+    """Monthly amount used to calculate benefits."""
+    tier_title: str | None
+    """The title of the entitled tier with the highest listed price, or None without a tier or a title."""
+
+
+def _read_patreon_billing(member: Any) -> _PatreonBilling:
+    """Return the billing values of a Patreon member.
+
+    The cache entry and the supporter report both read the values here, so that they cannot differ.
+
+    Raises:
+        ValueError: A number in the record is invalid.
+        TypeError: The record does not have an amount.
+    """
+    entitled_tiers = [tier for tier in member.relationship("currently_entitled_tiers") or [] if tier is not None]
+    reported_amount = member.attribute("currently_entitled_amount_cents") / 100
+    months_between_charges = int(member.attribute("pledge_cadence") or 1)
+    highest_tier = max(entitled_tiers, key=lambda tier: tier.attribute("amount_cents") or 0, default=None)
+    return _PatreonBilling(
+        reported_amount=reported_amount,
+        months_between_charges=months_between_charges,
+        monthly_amount=patreon_monthly_amount(
+            reported_amount=reported_amount,
+            months_between_charges=months_between_charges,
+            tier_amounts=[(tier.attribute("amount_cents") or 0) / 100 for tier in entitled_tiers],
+        ),
+        tier_title=highest_tier.attribute("title") if highest_tier is not None else None,
+    )
+
+
 def _parse_patreon_member(member: Any) -> tuple[int, dict[str, Any]] | None:
     """Return the Horde user ID and the cache entry of a Patreon member, or None when the note does not have a user ID.
 
@@ -1392,15 +1460,10 @@ def _parse_patreon_member(member: Any) -> tuple[int, dict[str, Any]] | None:
         raise ValueError("The note is not a JSON object")
     if note.get("stable_id") in [None, ""]:
         return None
-    entitled_tiers = member.relationship("currently_entitled_tiers") or []
     member_dict = {
         "name": member.attribute("full_name"),
         "email": member.attribute("email"),
-        "entitlement_amount": patreon_monthly_amount(
-            reported_amount=member.attribute("currently_entitled_amount_cents") / 100,
-            months_between_charges=int(member.attribute("pledge_cadence") or 1),
-            tier_amounts=[(tier.attribute("amount_cents") or 0) / 100 for tier in entitled_tiers if tier is not None],
-        ),
+        "entitlement_amount": _read_patreon_billing(member).monthly_amount,
     }
     if "alias" in note:
         member_dict["alias"] = note["alias"]
@@ -1409,7 +1472,68 @@ def _parse_patreon_member(member: Any) -> tuple[int, dict[str, Any]] | None:
     return _parse_supporter_user_id(note["stable_id"]), member_dict
 
 
+def _duplicate_supporter_ids(linked_user_ids: dict[str, int]) -> set[str]:
+    """Return all membership IDs linked to users with multiple memberships in this refresh.
+
+    Args:
+        linked_user_ids: The Horde user ID of each linked supporter of the refresh, by supporter ID.
+    """
+    membership_counts = Counter(linked_user_ids.values())
+    return {supporter_id for supporter_id, user_id in linked_user_ids.items() if membership_counts[user_id] > 1}
+
+
+def _patreon_report_entries(
+    *,
+    members: list[Any],
+    linked_user_ids: dict[str, int],
+    problems: SupporterRefreshProblems,
+) -> list[SupporterReportEntry]:
+    """Return one report entry per active member in Patreon response order.
+
+    Args:
+        members: Every member returned by Patreon, of any status.
+        linked_user_ids: The Horde user ID of each member written to the cache, by member ID, in the order written.
+        problems: The problems found by the refresh.
+    """
+    duplicate_member_ids = _duplicate_supporter_ids(linked_user_ids)
+    # The cache keeps one entry for each user, so the last member written for a user is the one in effect.
+    member_id_in_effect = {user_id: member_id for member_id, user_id in linked_user_ids.items()}
+    entries = []
+    for member in members:
+        if member.attribute("patron_status") != PATREON_ACTIVE_STATUS:
+            continue
+        member_id = member.id()
+        user_id = linked_user_ids.get(member_id)
+        member_problems = set(problems.of_supporter(member_id))
+        if member_id in duplicate_member_ids:
+            member_problems.add(SupporterProblem.DUPLICATE)
+        try:
+            billing = _read_patreon_billing(member)
+        except (ValueError, TypeError) as err:
+            # The cache skips members without a note, so this may be the first attempt to read their billing data.
+            logger.debug(f"The billing of Patreon member {member_id} could not be read: {type(err).__name__}")
+            member_problems.add(SupporterProblem.UNREADABLE)
+            billing = None
+        entries.append(
+            SupporterReportEntry(
+                source_id=member_id,
+                name=member.attribute("full_name") or None,
+                email=member.attribute("email") or None,
+                user_id=user_id,
+                linked_by=SupporterLink.NOTE if user_id is not None else None,
+                tier=billing.tier_title if billing else None,
+                months_between_charges=billing.months_between_charges if billing else None,
+                reported_amount=billing.reported_amount if billing else None,
+                monthly_amount=billing.monthly_amount if billing else None,
+                in_effect=user_id is not None and member_id_in_effect[user_id] == member_id,
+                problems=order_problems(member_problems),
+            ),
+        )
+    return entries
+
+
 @logger.catch(reraise=True)
+@recording_refresh_failure(SupportService.PATREON)
 def store_patreon_members():
     if patreon is None:
         logger.debug("patreon library not installed, skipping store_patreon_members")
@@ -1439,13 +1563,17 @@ def store_patreon_members():
                     "pledge_cadence",
                     "note",
                 ],
-                "tier": ["amount_cents"],
+                "tier": [
+                    "amount_cents",
+                    "title",
+                ],
             },
         )
         if isinstance(members_response, dict) and "data" not in members_response:
             logger.error(
                 f"Unexpected response received from patreon: {members_response}",
             )
+            record_refresh_failure(service=SupportService.PATREON, error_class=UNEXPECTED_RESPONSE_ERROR_CLASS)
             return
         members += members_response.data()
         if members_response.json_data.get("links") is None:
@@ -1453,6 +1581,7 @@ def store_patreon_members():
             break
         cursor = api_client.extract_cursor(members_response)
     active_members = {}
+    linked_user_ids: dict[str, int] = {}
     problems = SupporterRefreshProblems()
     for member in members:
         if member.attribute("patron_status") != PATREON_ACTIVE_STATUS:
@@ -1461,21 +1590,27 @@ def store_patreon_members():
             parsed_member = _parse_patreon_member(member)
         except (ValueError, TypeError):
             # One unreadable record must not keep the other supporters out of the cache.
-            problems.unreadable.append(member.id())
+            problems.add(SupporterProblem.UNREADABLE, member.id())
             continue
         if parsed_member is None:
-            problems.unlinked.append(member.id())
+            problems.add(SupporterProblem.UNLINKED, member.id())
             continue
         user_id, member_dict = parsed_member
         if not patreon_benefits(member_dict["entitlement_amount"]).is_known_tier:
-            problems.unknown_tier.append(member.id())
+            problems.add(SupporterProblem.UNKNOWN_TIER, member.id())
         active_members[user_id] = member_dict
+        linked_user_ids[member.id()] = user_id
     problems.log(SupportService.PATREON)
     cached_patreons = json.dumps(active_members)
     logger.info(
         f"patreon_cache ({len(active_members)}): {sorted(active_members.keys())}",
     )
     hr.horde_r_set("patreon_cache", cached_patreons)
+    # Write the cache first so a report failure cannot interrupt the benefits update.
+    save_supporter_report(
+        service=SupportService.PATREON,
+        build_entries=lambda: _patreon_report_entries(members=members, linked_user_ids=linked_user_ids, problems=problems),
+    )
 
 
 # The largest page Stripe will serve for a list endpoint. Asking for it keeps a
@@ -1512,7 +1647,79 @@ def _read_stripe_subscription(subscription_data: dict[str, Any], product_names: 
     }
 
 
+def _stripe_months_between_charges(subscription_data: dict[str, Any]) -> int | None:
+    """Return the number of months covered by one payment of a subscription, or None for a period not in months.
+
+    Raises:
+        KeyError: The subscription does not have a price.
+        IndexError: The subscription does not have an item.
+        TypeError: A part of the subscription does not have the expected type.
+        ValueError: The count of the period is not a number.
+        AttributeError: The price is not a dictionary.
+    """
+    recurring = subscription_data["items"]["data"][0]["price"].get("recurring") or {}
+    if recurring.get("interval") not in STRIPE_MONTHS_OF_INTERVAL:
+        return None
+    return STRIPE_MONTHS_OF_INTERVAL[recurring["interval"]] * int(recurring.get("interval_count") or 1)
+
+
+def _stripe_report_entries(
+    *,
+    subscriptions: list[dict[str, Any]],
+    members_by_subscription_id: dict[str, dict[str, Any]],
+    linked_user_ids: dict[str, int],
+    problems: SupporterRefreshProblems,
+) -> list[SupporterReportEntry]:
+    """Return one report entry per active subscription in Stripe response order.
+
+    Args:
+        subscriptions: Every subscription returned by Stripe, of any status.
+        members_by_subscription_id: The cache entry of each subscription that could be read, by subscription ID.
+        linked_user_ids: The Horde user ID of each subscription written to the cache, by subscription ID, in the order
+            written.
+        problems: The problems found by the refresh.
+    """
+    duplicate_subscription_ids = _duplicate_supporter_ids(linked_user_ids)
+    # The cache keeps one entry for each user, so the last subscription written for a user is the one in effect.
+    subscription_id_in_effect = {user_id: subscription_id for subscription_id, user_id in linked_user_ids.items()}
+    entries = []
+    for subscription_data in subscriptions:
+        if subscription_data.get("status") != STRIPE_ACTIVE_STATUS:
+            continue
+        subscription_id = subscription_data["id"]
+        member = members_by_subscription_id.get(subscription_id)
+        user_id = linked_user_ids.get(subscription_id)
+        subscription_problems = set(problems.of_supporter(subscription_id))
+        if subscription_id in duplicate_subscription_ids:
+            subscription_problems.add(SupporterProblem.DUPLICATE)
+        linked_by = None
+        if user_id is not None:
+            was_linked_by_email = problems.has(SupporterProblem.LINKED_BY_EMAIL, subscription_id)
+            linked_by = SupporterLink.EMAIL if was_linked_by_email else SupporterLink.METADATA
+        try:
+            months_between_charges = _stripe_months_between_charges(subscription_data)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as err:
+            # The refresh already lists a subscription without an item or a price as unreadable.
+            logger.debug(f"The billing period of Stripe subscription {subscription_id} could not be read: {type(err).__name__}")
+            months_between_charges = None
+        entries.append(
+            SupporterReportEntry(
+                source_id=subscription_id,
+                name=(member["name"] or None) if member else None,
+                email=(member["email"] or None) if member else None,
+                user_id=user_id,
+                linked_by=linked_by,
+                tier=member["product_name"] if member else None,
+                months_between_charges=months_between_charges,
+                in_effect=user_id is not None and subscription_id_in_effect[user_id] == subscription_id,
+                problems=order_problems(subscription_problems),
+            ),
+        )
+    return entries
+
+
 @logger.catch(reraise=True)
+@recording_refresh_failure(SupportService.STRIPE)
 def store_stripe_members():
     if stripe is None:
         logger.debug("stripe library not installed, skipping store_stripe_members")
@@ -1527,6 +1734,8 @@ def store_stripe_members():
     # bounds how many round-trips a full refresh costs.
     subscriptions = stripe.Subscription.list(limit=STRIPE_MAX_PAGE_SIZE).auto_paging_iter()
     members = []
+    subscriptions_read: list[dict[str, Any]] = []
+    linked_user_ids: dict[str, int] = {}
     # Supporters concentrate onto a handful of products, so resolving each
     # product once per refresh keeps the request count proportional to the tiers
     # on offer rather than to the number of subscribers.
@@ -1534,6 +1743,7 @@ def store_stripe_members():
     problems = SupporterRefreshProblems()
     for subscription in subscriptions:
         subscription_data = subscription.to_dict()
+        subscriptions_read.append(subscription_data)
         try:
             member = _read_stripe_subscription(subscription_data, product_names)
         except (KeyError, IndexError, TypeError, stripe.InvalidRequestError):
@@ -1541,7 +1751,7 @@ def store_stripe_members():
             # error is raised and stops the refresh. The previous cache then stays in place, so an outage at Stripe does
             # not remove the benefits of any supporter.
             if subscription_data.get("status") == STRIPE_ACTIVE_STATUS:
-                problems.unreadable.append(subscription_data["id"])
+                problems.add(SupporterProblem.UNREADABLE, subscription_data["id"])
             continue
         members.append((subscription_data["id"], member))
     active_members = {}
@@ -1552,31 +1762,43 @@ def store_stripe_members():
             # If we do not have a user ID or email, we cannot use it
             if member.get("horde_id") in [None, ""]:
                 if member.get("email") in [None, ""]:
-                    problems.unlinked.append(subscription_id)
+                    problems.add(SupporterProblem.UNLINKED, subscription_id)
                     continue
                 existing_user = find_user_by_contact(member["email"])
                 if existing_user is None:
-                    problems.unlinked.append(subscription_id)
+                    problems.add(SupporterProblem.UNLINKED, subscription_id)
                     continue
                 member["horde_id"] = existing_user.get_unique_alias()
+                problems.add(SupporterProblem.LINKED_BY_EMAIL, subscription_id)
             try:
                 user_id = _parse_supporter_user_id(member["horde_id"])
             except ValueError:
                 # One unreadable record must not keep the other supporters out of the cache.
-                problems.unreadable.append(subscription_id)
+                problems.add(SupporterProblem.UNREADABLE, subscription_id)
                 continue
             benefits = stripe_benefits(member["product_name"])
             if not benefits.is_known_tier:
-                problems.unknown_tier.append(subscription_id)
+                problems.add(SupporterProblem.UNKNOWN_TIER, subscription_id)
             if benefits.credit is not SupporterCredit.NONE and StripeCache.credited_name(member) is None:
-                problems.uncredited.append(subscription_id)
+                problems.add(SupporterProblem.NO_ALIAS, subscription_id)
             active_members[user_id] = member
+            linked_user_ids[subscription_id] = user_id
     problems.log(SupportService.STRIPE)
     cached_stripe = json.dumps(active_members)
     logger.info(
         f"stripe_cache ({len(active_members)}): {sorted(active_members.keys())}",
     )
     hr.horde_r_set("stripe_cache", cached_stripe)
+    # Write the cache first so a report failure cannot interrupt the benefits update.
+    save_supporter_report(
+        service=SupportService.STRIPE,
+        build_entries=lambda: _stripe_report_entries(
+            subscriptions=subscriptions_read,
+            members_by_subscription_id=dict(members),
+            linked_user_ids=linked_user_ids,
+            problems=problems,
+        ),
+    )
 
 
 @logger.catch(reraise=True)

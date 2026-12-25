@@ -25,11 +25,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from horde.database.threads import STRIPE_MAX_PAGE_SIZE
 
 # What Stripe serves when the caller does not ask for a page size, which is what
 # makes an unpaged read truncate silently rather than obviously.
 STRIPE_DEFAULT_PAGE_SIZE = 10
+
+SUPERIOR_PERSON_MONTHLY_KUDOS = 20_000
+"""The monthly kudos advertised for the Superior Person product."""
+RECOGNISED_MONTHLY_KUDOS = 75_000
+"""The monthly kudos advertised for the Recognised product."""
 
 
 def subscription(
@@ -39,8 +46,12 @@ def subscription(
     product_id: str,
     status: str = "active",
     metadata: dict[str, str] | None = None,
+    billing_interval: str = "month",
 ) -> dict[str, Any]:
-    """Build a subscription in Stripe's wire format."""
+    """Build a subscription in Stripe's wire format.
+
+    ``billing_interval`` is the unit of the price's billing period, such as ``month`` or ``year``.
+    """
     return {
         "id": subscription_id,
         "object": "subscription",
@@ -59,6 +70,7 @@ def subscription(
                         "id": f"price_{product_id}",
                         "object": "price",
                         "product": product_id,
+                        "recurring": {"interval": billing_interval, "interval_count": 1},
                     },
                 },
             ],
@@ -162,6 +174,34 @@ def _build_handler(stub: StripeAPIStub) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(raw)
 
     return Handler
+
+
+@contextmanager
+def refreshing_from_stripe(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    subscriptions: list[dict[str, Any]],
+    customers: list[dict[str, Any]],
+    products: list[dict[str, Any]],
+    failing_paths: dict[str, int] | None = None,
+) -> Iterator[StripeAPIStub]:
+    """Run one supporter-cache refresh against a stubbed Stripe API."""
+    from horde.database import threads
+
+    if threads.stripe is None:
+        pytest.skip("stripe SDK is not installed")
+
+    with serving_stripe_api(
+        subscriptions=subscriptions,
+        customers=customers,
+        products=products,
+        failing_paths=failing_paths,
+    ) as stub:
+        monkeypatch.setenv("STRIPE_API_KEY", "sk_test_loopback")
+        monkeypatch.setattr(threads.stripe, "api_base", stub.api_base)
+        monkeypatch.setattr(threads.stripe, "max_network_retries", 0)
+        threads.store_stripe_members()
+        yield stub
 
 
 @contextmanager

@@ -33,6 +33,8 @@ from horde.classes.base.style_contract import (
 )
 from horde.enums import WarningMessage
 from horde.exceptions import KNOWN_RC
+from horde.supporter_report import SupporterLink, SupporterProblem
+from horde.supporter_tiers import SupporterCredit, SupportService
 from horde.vars import horde_noun, horde_title
 
 
@@ -2500,6 +2502,125 @@ class Models:
                 "bridge_agent": self.response_model_worker_details["bridge_agent"],
                 "models": self.response_model_worker_details["models"],
                 "contact": self.response_model_worker_details["contact"],
+            },
+        )
+        self.response_model_supporter = api.model(
+            "Supporter",
+            {
+                "service": fields.String(
+                    description="Membership service.",
+                    enum=[service.value for service in SupportService],
+                ),
+                "source_id": fields.String(description="Patreon member ID or Stripe subscription ID."),
+                "name": fields.String(description="Private name from the service, if available."),
+                "email": fields.String(description="Private email address from the service, if available."),
+                "user_id": fields.Integer(
+                    description="Linked Horde account ID, or null if the refresh could not establish a link. The account may no "
+                    "longer exist.",
+                ),
+                "username": fields.String(
+                    description="Horde username without the ID, or null if the account is missing or unlinked.",
+                ),
+                "linked_by": fields.String(
+                    description="How the refresh linked the account. `note` means stable_id in a Patreon note. Stripe uses "
+                    "`metadata` for horde_id or horde and `email` for a match against the user's contact field. Null if "
+                    "unlinked.",
+                    enum=[link.value for link in SupporterLink],
+                ),
+                "tier": fields.String(description="Highest-priced Patreon tier title or Stripe product name, if available."),
+                "months_between_charges": fields.Integer(
+                    description="Months per payment, usually 1 or 12. Null if unavailable or billed in days or weeks.",
+                ),
+                "reported_amount": fields.Float(
+                    description="Patreon entitlement for the full billing period in currency units. Null for Stripe.",
+                ),
+                "monthly_amount": fields.Float(
+                    description="Patreon amount used to calculate benefits. For multi-month payments, this is the highest listed "
+                    "monthly tier price or zero without a paid tier. Stripe uses the product name and returns null here.",
+                ),
+                "in_effect": fields.Boolean(
+                    description="True for the membership selected for this user at this service. If several memberships link to the "
+                    "same user, the refresh keeps the last one processed.",
+                ),
+                "monthly_grant": fields.Integer(
+                    description="Monthly kudos from this membership on the responding server. Zero if the membership is missing "
+                    "from the cache, has an unknown tier or is not in effect.",
+                ),
+                "manual_monthly_kudos": fields.Integer(
+                    description="Monthly kudos set by an admin, or null without a Horde account.",
+                ),
+                "total_monthly_grant": fields.Integer(
+                    description="Account total across both services, including manual and moderator grants. This repeats on each "
+                    "row for the same account. Null without an account.",
+                ),
+                "last_received": UTCDateTime(
+                    description="Scheduled date of the last grant. The user may have received it later. Null before the first grant "
+                    "or without an account.",
+                ),
+                "next_due": UTCDateTime(
+                    description="One calendar month after last_received. Null before the first grant, when the total is zero or "
+                    "without an account.",
+                ),
+                "grants_behind": fields.Integer(
+                    description="Additional grants due after the next one. Zero means at most one grant is due. The hourly job "
+                    "issues at most one grant per run and does not check past membership. Null without an account.",
+                ),
+                "credit": fields.String(
+                    description="Sponsors page section for this tier. Check public_name to see whether the supporter is listed.",
+                    enum=[credit.value for credit in SupporterCredit],
+                ),
+                "public_name": fields.String(
+                    description="Name for the sponsors page, or null if unlisted. Stripe requires an alias. Patreon uses the "
+                    "member's name if the note omits the alias.",
+                ),
+                "problems": fields.List(
+                    fields.String(enum=[problem.value for problem in SupporterProblem]),
+                    description="Issues detected for this membership. Each row counts once toward problem_count. "
+                    "Check in_effect for duplicates. A linked_by_email match relies on contact details entered by the "
+                    "user. A not_loaded label means the server lacks a cache entry for this user and service.",
+                ),
+            },
+        )
+        self.response_model_supporter_service = api.model(
+            "SupporterService",
+            {
+                "service": fields.String(
+                    description="Service covered by this report.",
+                    enum=[service.value for service in SupportService],
+                ),
+                "refreshed_at": UTCDateTime(
+                    description="UTC time of the last saved report. If null, the report is missing or unreadable and both counts are zero.",
+                ),
+                "last_failure_at": UTCDateTime(
+                    description="UTC time of the last recorded failure, or null if unavailable. A successful refresh leaves this "
+                    "timestamp intact.",
+                ),
+                "last_failure_class": fields.String(
+                    description="Error class of the last recorded failure, or null if unavailable. Error messages can contain "
+                    "private data and are omitted.",
+                ),
+                "is_stale": fields.Boolean(
+                    description="True if the report is unreadable, a recorded failure has no later successful refresh, or the "
+                    "report is over two refresh intervals old. Before the first refresh, is_stale can be false even "
+                    "when refreshed_at is null.",
+                ),
+                "supporter_count": fields.Integer(
+                    description="Number of active memberships before filtering by problems_only.",
+                ),
+                "problem_count": fields.Integer(description="Number of memberships with at least one problem."),
+                "supporters": fields.List(
+                    fields.Nested(self.response_model_supporter),
+                    description="Matching memberships in the order returned by the service.",
+                ),
+            },
+        )
+        self.response_model_supporters = api.model(
+            "Supporters",
+            {
+                "services": fields.List(
+                    fields.Nested(self.response_model_supporter_service),
+                    description="One report per requested service, Patreon first.",
+                ),
             },
         )
         self.response_model_moderation_overview = api.model(

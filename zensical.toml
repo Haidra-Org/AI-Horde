@@ -46,6 +46,7 @@ nav = [
         { "Moderation operations" = "reference/moderation_operations.md" },
         { "Shared keys and account links" = "reference/shared_keys_and_account_links.md" },
         { "Service accounts" = "reference/service_accounts.md" },
+        { "Supporters view" = "reference/supporters_view.md" },
         { "Style contract" = "reference/style_contract.md" },
         { "Outbound requests" = "reference/outbound_requests.md" },
         { "Request scheduling" = "reference/request_scheduling.md" },

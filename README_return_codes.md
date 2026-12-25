@@ -202,6 +202,7 @@ The errors returned by the AI horde are always in this json format
 | InvalidOperationsLimit | The page size for a moderator operations listing is out of range |
 | InvalidPromptEncoding | The prompt contains characters that cannot be encoded (unpaired UTF-16 surrogates) |
 | InvalidRemixModel | Image remix is not available for this model baseline |
+| InvalidSupportService | Set `service` to `patreon` or `stripe`, or omit it to list both services |
 | InvalidSuspicionID | No suspicion reason exists with the given ID |
 | InvalidTransparencyCN | Transparent images cannot be generated in ControlNet workflows |
 | InvalidTransparencyImg2Img | Transparent images cannot be generated in img2img workflows |

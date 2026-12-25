@@ -9,6 +9,7 @@ import horde.apis.v2.moderation as moderation
 import horde.apis.v2.stable as stable
 import horde.apis.v2.stable_styles as stable_styles
 import horde.apis.v2.styles as styles
+import horde.apis.v2.supporters as supporters
 from horde.apis.v2.base import api
 
 api.add_resource(stable.ImageAsyncGenerate, "/generate/async")
@@ -71,6 +72,7 @@ api.add_resource(moderation.OperationsWorkerSuspicionEvents, "/operations/modera
 api.add_resource(moderation.OperationsSharedKey, "/operations/moderation/sharedkeys/<string:sharedkey_id>")
 api.add_resource(moderation.OperationsAccountLinks, "/operations/moderation/account_links")
 api.add_resource(moderation.OperationsProxiedAccounts, "/operations/moderation/proxied_accounts")
+api.add_resource(supporters.OperationsSupporters, "/operations/supporters")
 api.add_resource(stable.Interrogate, "/interrogate/async")
 api.add_resource(stable.InterrogationStatus, "/interrogate/status/<string:id>")
 api.add_resource(stable.InterrogatePop, "/interrogate/pop")

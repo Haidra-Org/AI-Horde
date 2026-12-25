@@ -76,6 +76,7 @@ procedure for one subject sit together.
 - How-to: [Kudos ledger operations](how-to/kudos_ledger_operations.md)
 - Reference: [Service limits and behavioral constants](reference/service_limits.md)
 - Reference: [Shared keys and account links reference](reference/shared_keys_and_account_links.md)
+- Reference: [Supporters view reference](reference/supporters_view.md)
 - Reference: [Kudos accounting reference](reference/kudos_accounting.md)
 - Reference: [Image baseline policy reference](reference/baseline_policy.md)
 
@@ -102,6 +103,7 @@ procedure for one subject sit together.
 - Reference: [Moderation operations reference](reference/moderation_operations.md)
 - Reference: [Shared keys and account links reference](reference/shared_keys_and_account_links.md)
 - Reference: [Service accounts reference](reference/service_accounts.md)
+- Reference: [Supporters view reference](reference/supporters_view.md)
 - Reference: [Request scheduling telemetry and forecasts](reference/request_scheduling.md)
 - Reference: [Chat front reference](reference/chat_front.md)
 - Reference: [Outbound requests reference](reference/outbound_requests.md)

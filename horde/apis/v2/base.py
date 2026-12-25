@@ -298,6 +298,30 @@ def is_admin(user: User) -> bool:
     return user.get_unique_alias() in json.loads(listed_admins)
 
 
+def check_for_admin(*, api_key: str, operation: str) -> User:
+    """Return the admin account associated with the API key.
+
+    Insecure mode does not bypass this check, unlike `check_for_mod`.
+
+    Args:
+        api_key: The key sent with the request.
+        operation: The method and resource, for the log.
+
+    Returns:
+        The admin.
+
+    Raises:
+        e.InvalidAPIKey: The key does not belong to a user.
+        e.NotAdmin: The user is not an admin.
+    """
+    admin = database.find_user_by_api_key(api_key)
+    if not admin:
+        raise e.InvalidAPIKey("Admin action: " + operation)
+    if not is_admin(admin):
+        raise e.NotAdmin(admin.get_unique_alias(), operation)
+    return admin
+
+
 # I have to put it outside the class as I can't figure out how to extend the argparser
 # and also pass it to the @api.expect decorator inside the class
 def _check_policy_workers_exist(policy: SharedKeyPolicyInput) -> None:

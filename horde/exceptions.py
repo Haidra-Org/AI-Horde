@@ -204,6 +204,7 @@ KNOWN_RC = [
     "InvalidModerationReason",
     "InvalidModerationNote",
     "ModerationEventNotFound",
+    "InvalidSupportService",
     "InvalidWorkerID",
     "InvalidWorkerListLimit",
     "InvalidWorkerListCursor",

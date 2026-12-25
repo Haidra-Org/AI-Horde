@@ -14,53 +14,21 @@ and what monthly kudos those cached records grant.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
 from tests.integration._stripe_api_stub import (
+    RECOGNISED_MONTHLY_KUDOS,
     STRIPE_DEFAULT_PAGE_SIZE,
-    StripeAPIStub,
+    SUPERIOR_PERSON_MONTHLY_KUDOS,
     customer,
     product,
-    serving_stripe_api,
+    refreshing_from_stripe,
     subscription,
 )
 
 pytest.importorskip("stripe")
-
-RECOGNISED_MONTHLY_KUDOS = 75_000
-SUPERIOR_PERSON_MONTHLY_KUDOS = 20_000
-
-
-@contextmanager
-def _sync_from_stripe(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    subscriptions: list[dict[str, Any]],
-    customers: list[dict[str, Any]],
-    products: list[dict[str, Any]],
-    failing_paths: dict[str, int] | None = None,
-) -> Iterator[StripeAPIStub]:
-    """Run one supporter-cache refresh against a stubbed Stripe API."""
-    from horde.database import threads
-
-    if threads.stripe is None:
-        pytest.skip("stripe SDK is not installed")
-
-    with serving_stripe_api(
-        subscriptions=subscriptions,
-        customers=customers,
-        products=products,
-        failing_paths=failing_paths,
-    ) as stub:
-        monkeypatch.setenv("STRIPE_API_KEY", "sk_test_loopback")
-        monkeypatch.setattr(threads.stripe, "api_base", stub.api_base)
-        monkeypatch.setattr(threads.stripe, "max_network_retries", 0)
-        threads.store_stripe_members()
-        yield stub
 
 
 def _cached_supporters() -> dict[str, dict[str, Any]]:
@@ -112,7 +80,7 @@ def test_every_active_subscriber_is_cached_regardless_of_api_page_count(
         customer(f"cus_{index}", email=f"supporter{index}@example.com", name=f"Supporter {index}") for index in range(subscriber_count)
     ]
 
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=subscriptions,
         customers=customers,
@@ -134,7 +102,7 @@ def test_supporter_record_is_built_from_stripe_resource_objects(
     product name and contact details live on separate resources that must be
     fetched and merged into one record.
     """
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription(
@@ -173,7 +141,7 @@ def test_subscriber_is_matched_to_a_horde_account_by_contact_email(
     """A subscription with no horde metadata is matched on the customer's email."""
     _make_supporter(app, user_id=4242, username="EmailMatched", contact="matched@example.com")
 
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription("sub_by_email", customer_id="cus_by_email", product_id="prod_superior", metadata={}),
@@ -192,7 +160,7 @@ def test_legacy_horde_metadata_key_still_identifies_the_supporter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Subscriptions tagged with the older ``horde`` key resolve the same way."""
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription(
@@ -220,7 +188,7 @@ def test_unidentifiable_and_lapsed_subscriptions_are_left_out_of_the_cache(
     customer matches no horde account cannot be attributed to anyone. Neither
     may abort the refresh for the supporters that do resolve.
     """
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription(
@@ -263,7 +231,7 @@ def test_cached_supporters_grant_their_tier_monthly_kudos(
     """
     from horde.stripe_subs import stripe_subs
 
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription(
@@ -309,7 +277,7 @@ def test_refreshed_supporters_are_credited_by_tier_and_alias(
     monkeypatch.setattr(patrons, "patrons", {})
     monkeypatch.setattr(stripe_subs, "patrons", {})
 
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription("sub_a", customer_id="cus_named", product_id="prod_recognised", metadata={"horde_id": "A#31"}),
@@ -374,7 +342,7 @@ def test_unreadable_and_unlinked_subscribers_do_not_affect_the_others(
     logged_problems: list[str],
 ) -> None:
     """A subscriber with a problem is logged by subscription ID, without a name or email address."""
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription("sub_bad_id", customer_id="cus_a", product_id="prod_recognised", metadata={"horde_id": "somebody"}),
@@ -426,7 +394,7 @@ def test_subscription_that_cannot_be_read_does_not_affect_the_others(
     )
     lapsed_without_items["items"]["data"] = []
 
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription("sub_first", customer_id="cus_a", product_id="prod_recognised", metadata={"horde_id": "A#52", "alias": "A"}),
@@ -471,12 +439,12 @@ def test_stripe_outage_stops_the_refresh_and_keeps_the_previous_cache(
     ]
     customers = [customer("cus_a", email="a@example.com", name="A"), customer("cus_b", email="b@example.com", name="B")]
     products = [product("prod_recognised", name="Recognised")]
-    with _sync_from_stripe(monkeypatch, subscriptions=subscriptions, customers=customers, products=products):
+    with refreshing_from_stripe(monkeypatch, subscriptions=subscriptions, customers=customers, products=products):
         assert set(_cached_supporters()) == {"61", "62"}
 
     with (
         pytest.raises(threads.stripe.StripeError) as raised,
-        _sync_from_stripe(
+        refreshing_from_stripe(
             monkeypatch,
             subscriptions=subscriptions,
             customers=customers,
@@ -496,7 +464,7 @@ def test_subscriber_of_a_credited_tier_without_an_alias_is_logged(
     logged_problems: list[str],
 ) -> None:
     """The subscriber keeps the kudos and the allowances. Only the public credit needs the alias."""
-    with _sync_from_stripe(
+    with refreshing_from_stripe(
         monkeypatch,
         subscriptions=[
             subscription("sub_patron", customer_id="cus_a", product_id="prod_recognised", metadata={"horde_id": "A#71"}),
@@ -530,7 +498,7 @@ def test_unchanged_problems_are_logged_as_a_warning_once(
     logged_problems: list[str],
 ) -> None:
     def refresh(*subscription_ids: str) -> None:
-        with _sync_from_stripe(
+        with refreshing_from_stripe(
             monkeypatch,
             subscriptions=[
                 subscription(subscription_id, customer_id="cus_a", product_id="prod_recognised") for subscription_id in subscription_ids
