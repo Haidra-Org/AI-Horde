@@ -58,6 +58,25 @@ from horde.worker_rows import mark_worker_rows_dirty
 
 uuid_column_type = lambda: UUID(as_uuid=True) if not SQLITE_MODE else db.String(36)  # FIXME # noqa E731
 
+MONTHLY_GRANT_INTERVAL: dateutil.relativedelta.relativedelta = dateutil.relativedelta.relativedelta(months=+1)
+"""The time from one monthly kudos grant of a user to the next."""
+
+MODERATOR_MONTHLY_KUDOS: int = 300_000
+"""The kudos added to each monthly grant of a moderator."""
+
+
+def next_monthly_grant_due(last_received: datetime) -> datetime:
+    """Return the next due date, one calendar month after the previous grant.
+
+    If the day does not exist in the next month, use the last day of that month. The scheduled job issues
+    the grant once the due date has passed and stores that date even if the job runs late.
+
+    Args:
+        last_received: When the previous grant was due, as stored in `User.monthly_kudos_last_received`.
+    """
+    return last_received + MONTHLY_GRANT_INTERVAL
+
+
 # Which unit a STAT_RECORD posting denominates, by record type: request and
 # fulfilment and style rows count events; usage and contribution rows total
 # scaled things. Kept beside the emitting primitive so the mapping is one place.
@@ -1303,7 +1322,7 @@ class User(db.Model):
         if force:
             has_month_passed = True
         elif self.monthly_kudos_last_received:
-            has_month_passed = datetime.utcnow() > self.monthly_kudos_last_received + dateutil.relativedelta.relativedelta(months=+1)
+            has_month_passed = datetime.utcnow() > next_monthly_grant_due(self.monthly_kudos_last_received)
         else:
             # If the user is supposed to receive Kudos, but doesn't have a last received date,
             # it means it is a moderator who hasn't received it the first time
@@ -1318,7 +1337,7 @@ class User(db.Model):
                 self.monthly_kudos_last_received = datetime.utcnow()
             # We increase the last received date by 1 exact month from the previous reward time, to avoid date creeping forward
             elif not prevent_date_change:
-                self.monthly_kudos_last_received = self.monthly_kudos_last_received + dateutil.relativedelta.relativedelta(months=+1)
+                self.monthly_kudos_last_received = next_monthly_grant_due(self.monthly_kudos_last_received)
             self.modify_kudos(kudos_amount, "recurring", entry_type=KudosEntryType.AWARD)
             logger.info(
                 f"User {self.get_unique_alias()} received their {kudos_amount} monthly Kudos. "
@@ -1328,7 +1347,7 @@ class User(db.Model):
     def calculate_monthly_kudos(self):
         base_amount = self.monthly_kudos
         if self.moderator:
-            base_amount += 300000
+            base_amount += MODERATOR_MONTHLY_KUDOS
         base_amount += patrons.get_monthly_kudos(self.id)
         base_amount += stripe_subs.get_monthly_kudos(self.id)
         return base_amount
