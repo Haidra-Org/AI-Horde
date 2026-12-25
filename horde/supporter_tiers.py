@@ -8,6 +8,8 @@ Patreon reports the amount a member is entitled to and Stripe reports a product 
 `stripe_benefits` convert them to `SupporterBenefits`, which the monthly kudos award and the sponsors page read for both
 services.
 
+`SupportService` lists the services, and `SUPPORTER_REFRESH_INTERVAL_SECONDS` holds how often each one is read.
+
 The per-request allowances of a supporter do not depend on the tier. `User.is_trustworthy` grants them to every member.
 """
 
@@ -16,6 +18,24 @@ from __future__ import annotations
 import enum
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+
+class SupportService(enum.StrEnum):
+    """The services through which a supporter pays."""
+
+    PATREON = "patreon"
+    """Patreon memberships."""
+    STRIPE = "stripe"
+    """Stripe subscriptions."""
+
+
+SUPPORTER_REFRESH_INTERVAL_SECONDS: dict[SupportService, int] = {
+    SupportService.PATREON: 3600,
+    SupportService.STRIPE: 1800,
+}
+"""Refresh interval in seconds for each service. The background job and local cache reloads run on separate
+timers with the same interval.
+"""
 
 
 class SupporterCredit(enum.StrEnum):

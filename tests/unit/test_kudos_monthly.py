@@ -25,8 +25,8 @@ import dateutil.relativedelta
 import pytest
 from sqlalchemy.orm import Session
 
-from horde.classes.base import user as user_module
 from horde.enums import UserRoleTypes
+from horde.supporter_caches import SUPPORTER_CACHES
 from tests.fixture_types import MakeUser, MakeUserRole
 
 MODERATOR_MONTHLY_BONUS: int = 300000
@@ -34,8 +34,8 @@ MODERATOR_MONTHLY_BONUS: int = 300000
 
 @pytest.fixture(autouse=True)
 def _no_external_subscriptions(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(user_module.patrons, "get_monthly_kudos", lambda user_id: 0)
-    monkeypatch.setattr(user_module.stripe_subs, "get_monthly_kudos", lambda user_id: 0)
+    for cache in SUPPORTER_CACHES.values():
+        monkeypatch.setattr(cache, "get_monthly_kudos", lambda user_id: 0)
 
 
 class TestModifyMonthlyEntitlement:

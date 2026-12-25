@@ -3,11 +3,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import json
+import math
 import os
+from typing import Any
 
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
-from horde.supporter_tiers import SupporterBenefits, SupporterCredit, patreon_benefits
+from horde.supporter_tiers import (
+    SUPPORTER_REFRESH_INTERVAL_SECONDS,
+    SupporterBenefits,
+    SupporterCredit,
+    SupportService,
+    patreon_benefits,
+)
 from horde.threads import PrimaryTimedFunction
 
 
@@ -29,7 +37,8 @@ class PatreonCache(PrimaryTimedFunction):
         except Exception as e:
             logger.error(f"Error retrieving patreon cache from redis: {e}")
 
-    def is_patron(self, user_id):
+    def is_patron(self, user_id: int) -> bool:
+        """Return True when the user is a member in this cache."""
         return user_id in self.patrons
 
     def get_member_ids(self) -> frozenset[int]:
@@ -56,11 +65,35 @@ class PatreonCache(PrimaryTimedFunction):
     def get_ids(self, **kwargs):
         return list(self.get_patrons(**kwargs).keys())
 
+    def get_monthly_kudos_member_ids(self) -> set[int]:
+        """Return the user IDs of the members considered by the monthly kudos award.
+
+        Returns:
+            The IDs of the members with an entitlement of 0 or more. A member's monthly kudos are computed from the
+            entitlement, so a member whose entitlement is negative is left out.
+        """
+        # The ID list is capped at an entitlement of 1000 by default, for the name lists on the front page.
+        return set(self.get_ids(max_entitlement=math.inf))
+
+    @staticmethod
+    def credited_name(patron: dict[str, Any]) -> str | None:
+        """Return the public alias from the Patreon note, falling back to the member's name if the key is absent."""
+        return patron.get("alias", patron["name"])
+
     def get_benefits(self, user_id: int) -> SupporterBenefits | None:
         """Return the benefits of a member's tier, or None when the user is not in this cache."""
-        if not self.is_patron(user_id):
+        patron = self.patrons.get(user_id)
+        if patron is None:
             return None
-        return patreon_benefits(self.patrons[user_id]["entitlement_amount"])
+        return patreon_benefits(patron["entitlement_amount"])
+
+    def get_credited_name(self, user_id: int) -> str | None:
+        """Return the public name for the sponsors page, or None if the user is unlisted."""
+        # The entry is read once, because a reload replaces the cache while requests are served.
+        patron = self.patrons.get(user_id)
+        if patron is None or patreon_benefits(patron["entitlement_amount"]).credit is SupporterCredit.NONE:
+            return None
+        return self.credited_name(patron)
 
     def _get_credited(self, credit: SupporterCredit) -> list[dict[str, str | float]]:
         """Return the entries with the given credit, from the highest monthly amount to the lowest."""
@@ -72,20 +105,22 @@ class PatreonCache(PrimaryTimedFunction):
         Returns:
             The alias from the member's note, or the member's name when the note does not have an alias.
         """
-        return [p.get("alias", p["name"]) for p in self._get_credited(SupporterCredit.PATRON)]
+        return [self.credited_name(p) for p in self._get_credited(SupporterCredit.PATRON)]
 
     def get_sorted_patrons(self, **kwargs):
         all_patrons = self.get_patrons(**kwargs)
         return sorted(all_patrons.values(), key=lambda x: x["entitlement_amount"], reverse=True)
 
-    def get_monthly_kudos(self, user_id):
+    def get_monthly_kudos(self, user_id: int) -> int:
+        """Return the monthly kudos of a member's tier.
+
+        Returns:
+            The kudos. It is 0 for a user who is not in this cache and for an amount that does not match a tier. The
+            refresh job logs the members with such an amount, so they are not logged again here for each read.
+        """
         benefits = self.get_benefits(user_id)
         if benefits is None:
             return 0
-        if not benefits.is_known_tier:
-            logger.warning(
-                f"Found patron '{user_id}' with non-standard entitlement: {int(self.patrons[user_id]['entitlement_amount'])}",
-            )
         return benefits.monthly_kudos
 
     def get_sponsors(self):
@@ -93,14 +128,14 @@ class PatreonCache(PrimaryTimedFunction):
         for p in self._get_credited(SupporterCredit.SPONSOR):
             sponsors.append(
                 {
-                    "name": p.get("alias", p["name"]),
+                    "name": self.credited_name(p),
                     "url": p.get("sponsor_link"),
                 },
             )
         return sponsors
 
 
-patrons = PatreonCache(3600, None)
+patrons = PatreonCache(SUPPORTER_REFRESH_INTERVAL_SECONDS[SupportService.PATREON], None)
 # We call it now to ensure the cache if full when the monthly kudos assignment
 # is done because the thread take a second longer to fire than the import
 if hr.horde_r and os.environ.get("PATREON_CREATOR_ACCESS_TOKEN"):

@@ -7,7 +7,13 @@ import os
 
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
-from horde.supporter_tiers import SupporterBenefits, SupporterCredit, stripe_benefits
+from horde.supporter_tiers import (
+    SUPPORTER_REFRESH_INTERVAL_SECONDS,
+    SupporterBenefits,
+    SupporterCredit,
+    SupportService,
+    stripe_benefits,
+)
 from horde.threads import PrimaryTimedFunction
 
 
@@ -29,7 +35,8 @@ class StripeCache(PrimaryTimedFunction):
         except Exception as e:
             logger.error(f"Error retrieving stripe cache from redis: {e}")
 
-    def is_patron(self, user_id):
+    def is_patron(self, user_id: int) -> bool:
+        """Return True when the user is a subscriber in this cache."""
         return user_id in self.patrons
 
     def get_member_ids(self) -> frozenset[int]:
@@ -53,19 +60,29 @@ class StripeCache(PrimaryTimedFunction):
     def get_ids(self, **kwargs):
         return list(self.get_patrons(**kwargs).keys())
 
+    def get_monthly_kudos_member_ids(self) -> set[int]:
+        """Return the user IDs of the subscribers considered by the monthly kudos award, which is every subscriber."""
+        return set(self.get_ids())
+
     @staticmethod
     def credited_name(patron: dict[str, str | None]) -> str | None:
-        """Return the name that credits a subscriber in public, or None when the subscriber cannot be listed.
-
-        Only the alias is shown. The name of the Stripe customer is a billing detail, so it is not published.
-        """
+        """Return the public alias or None. The customer's billing name is private."""
         return patron.get("alias") or None
 
     def get_benefits(self, user_id: int) -> SupporterBenefits | None:
         """Return the benefits of a subscriber's tier, or None when the user is not in this cache."""
-        if not self.is_patron(user_id):
+        patron = self.patrons.get(user_id)
+        if patron is None:
             return None
-        return stripe_benefits(self.patrons[user_id]["product_name"])
+        return stripe_benefits(patron["product_name"])
+
+    def get_credited_name(self, user_id: int) -> str | None:
+        """Return the public name for the sponsors page, or None if the user is unlisted."""
+        # The entry is read once, because a reload replaces the cache while requests are served.
+        patron = self.patrons.get(user_id)
+        if patron is None or stripe_benefits(patron["product_name"]).credit is SupporterCredit.NONE:
+            return None
+        return self.credited_name(patron)
 
     def _get_credited(self, credit: SupporterCredit) -> list[dict[str, str | None]]:
         """Return the entries with the given credit, from the most monthly kudos to the least."""
@@ -83,12 +100,16 @@ class StripeCache(PrimaryTimedFunction):
         credited_names = [self.credited_name(patron) for patron in self._get_credited(SupporterCredit.PATRON)]
         return [credited_name for credited_name in credited_names if credited_name]
 
-    def get_monthly_kudos(self, user_id):
+    def get_monthly_kudos(self, user_id: int) -> int:
+        """Return the monthly kudos of a subscriber's tier.
+
+        Returns:
+            The kudos. It is 0 for a user who is not in this cache and for a product that is not a tier. The refresh
+            job logs the subscribers with such a product, so they are not logged again here for each read.
+        """
         benefits = self.get_benefits(user_id)
         if benefits is None:
             return 0
-        if not benefits.is_known_tier:
-            logger.warning(f"Found patron '{user_id}' with non-standard product: {self.patrons[user_id]['product_name']}")
         return benefits.monthly_kudos
 
     def get_sponsors(self) -> list[dict[str, str | None]]:
@@ -105,7 +126,7 @@ class StripeCache(PrimaryTimedFunction):
         return sponsors
 
 
-stripe_subs = StripeCache(1800, None)
+stripe_subs = StripeCache(SUPPORTER_REFRESH_INTERVAL_SECONDS[SupportService.STRIPE], None)
 # We call it now to ensure the cache if full when the monthly kudos assignment
 # is done because the thread take a second longer to fire than the import
 if hr.horde_r and os.environ.get("STRIPE_API_KEY"):

@@ -50,8 +50,7 @@ from horde.enums import KudosAuditDetail, KudosEntryType, KudosStatRecord, Kudos
 from horde.flask import SQLITE_MODE, db
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
-from horde.patreon import patrons
-from horde.stripe_subs import stripe_subs
+from horde.supporter_caches import SUPPORTER_CACHES
 from horde.suspicions import SUSPICION_LOGS, Suspicions
 from horde.utils import generate_api_key, generate_client_id, get_db_uuid, is_profane, sanitize_string
 from horde.worker_rows import mark_worker_rows_dirty
@@ -664,36 +663,32 @@ class User(db.Model):
         """
         # Membership is the only test, as in `is_supporter`. The entitlement-filtered ID lists of the caches would leave
         # out a member whose entitlement is outside their range or cannot be compared.
-        return set(patrons.get_member_ids() | stripe_subs.get_member_ids())
+        return set().union(*(cache.get_member_ids() for cache in SUPPORTER_CACHES.values()))
 
     @staticmethod
     def get_monthly_kudos_supporter_ids() -> set[int]:
         """Return the user IDs of the supporters considered by the monthly kudos assignment.
 
         Unlike [`get_supporter_ids`][horde.classes.base.user.User.get_supporter_ids], this reads the entitlement-filtered
-        ID lists of the caches. A Patreon member's monthly kudos are computed from the member's entitlement, so a member
+        ID list of each cache. A Patreon member's monthly kudos are computed from the member's entitlement, so a member
         whose entitlement is negative is not included.
 
         Returns:
             The IDs of the users in the entitlement-filtered supporter lists.
         """
-        # The Patreon cache's ID list is capped at an entitlement of 1000 by default, for the name lists on the front
-        # page. Lifting the cap includes every member with an entitlement of 0 or more.
-        return set(patrons.get_ids(max_entitlement=math.inf)) | set(stripe_subs.get_ids())
+        return set().union(*(cache.get_monthly_kudos_member_ids() for cache in SUPPORTER_CACHES.values()))
 
     def is_supporter(self) -> bool:
         """Return whether the user currently supports the Horde financially.
 
-        Every way of supporting the Horde counts the same, such as a Patreon membership or a Stripe subscription. Each
-        support method keeps its own cache on this node, refreshed by its own job. This method and
-        [`get_supporter_ids`][horde.classes.base.user.User.get_supporter_ids] read every such cache, so adding a support
-        method means adding its cache to both. Support is not stored on the user, so there is nothing to grant when support
-        starts and nothing to remove when it stops.
+        This method and [`get_supporter_ids`][horde.classes.base.user.User.get_supporter_ids] check all caches in
+        [`SUPPORTER_CACHES`][horde.supporter_caches.SUPPORTER_CACHES]. Membership changes take effect when this
+        server reloads the relevant cache.
 
         Returns:
             True when the user is in any supporter cache.
         """
-        return patrons.is_patron(self.id) or stripe_subs.is_patron(self.id)
+        return any(cache.is_patron(self.id) for cache in SUPPORTER_CACHES.values())
 
     def is_trustworthy(self) -> bool:
         """Return whether the user gets the per-request allowances of a trusted user.
@@ -1348,8 +1343,7 @@ class User(db.Model):
         base_amount = self.monthly_kudos
         if self.moderator:
             base_amount += MODERATOR_MONTHLY_KUDOS
-        base_amount += patrons.get_monthly_kudos(self.id)
-        base_amount += stripe_subs.get_monthly_kudos(self.id)
+        base_amount += sum(cache.get_monthly_kudos(self.id) for cache in SUPPORTER_CACHES.values())
         return base_amount
 
     def modify_kudos(

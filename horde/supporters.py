@@ -11,8 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from horde.patreon import patrons
-from horde.stripe_subs import stripe_subs
+from horde.supporter_caches import SUPPORTER_CACHES
 
 
 @dataclass(frozen=True)
@@ -26,12 +25,12 @@ class SupporterCredits:
 
 
 def get_supporter_credits() -> SupporterCredits:
-    """Return the patrons and sponsors to credit, from the Patreon and Stripe caches of this node.
+    """Return public credits from this server's supporter caches.
 
     Returns:
-        The credits, with Patreon members listed before Stripe subscribers.
+        Patrons and sponsors grouped by service in `SUPPORTER_CACHES` order.
     """
     return SupporterCredits(
-        patron_names=patrons.get_patron_names() + stripe_subs.get_patron_names(),
-        sponsors=patrons.get_sponsors() + stripe_subs.get_sponsors(),
+        patron_names=[patron_name for cache in SUPPORTER_CACHES.values() for patron_name in cache.get_patron_names()],
+        sponsors=[sponsor for cache in SUPPORTER_CACHES.values() for sponsor in cache.get_sponsors()],
     )
