@@ -101,11 +101,15 @@ class TestDecisions:
         for level in (FLAGGED, NONE):
             restrict(service_account.id, "ana", level)
 
-        emitted = [(name, attributes["level"], attributes["proxied_account"], attributes["reason"]) for name, attributes in events]
+        emitted = [
+            (name, attributes["restriction_level"], attributes["proxied_account"], attributes["reason"]) for name, attributes in events
+        ]
         assert emitted == [
             (proxied_accounts.RESTRICTION_EVENT, "flagged", "ana", "repeated rejections"),
             (proxied_accounts.RESTRICTION_EVENT, "none", "ana", "repeated rejections"),
         ]
+        # A log backend reads an attribute with this name as the severity of the record.
+        assert all("level" not in attributes for _, attributes in events)
 
     def test_a_search_by_user_finds_an_old_decision_after_the_id_is_cleared(
         self, app: Flask, service_account: ApiUser, restrict: Restrict

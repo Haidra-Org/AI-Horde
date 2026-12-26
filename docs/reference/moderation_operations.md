@@ -286,7 +286,8 @@ limited to a `service_user_id`, and to one `proxied_account` of that service. `l
 and is removed a day later, so a value above 0 means that the service sent such a request within the last day.
 
 Each decision emits the `horde.moderation.proxied_account.restriction` event with the decision's ID, the service account, the
-`proxied_account`, the moderator, the level and the reason. The service is not notified.
+`proxied_account`, the moderator, the level and the reason. The level is in the `restriction_level` attribute, and the
+record's severity is INFO like every other event. The service is not notified.
 
 Once the user is not restricted, retention removes the `proxied_account` from decisions older than the ceiling. It keeps
 `proxied_account_key`, an HMAC-SHA256 of the service and the ID, keyed with the deployment's `secret_key`. The decision can

@@ -88,7 +88,8 @@ def restrict_proxied_account(
         "service_user_id": service_user_id,
         "proxied_account": proxied_account,
         "moderator_id": moderator_id,
-        "level": level.value,
+        # Log backends read an attribute named `level` as the record's severity, which would replace INFO.
+        "restriction_level": level.value,
         "reason": reason,
     }
     emit_log_event(RESTRICTION_EVENT, attributes)
