@@ -113,9 +113,11 @@ These limits apply to each submit endpoint separately:
 | Service account, address forwarded | 2 per second, 90 per minute for each forwarded address | 60 per second for all of them together |
 | Users' own keys, address forwarded | 2 per second, 90 per minute for each forwarded address | 2 per second for each key |
 
-The higher limits start after the first accepted request and last for a day after the latest one. Each API process keeps
-a separate list. Trusted and education accounts also give their address the higher limits. Every API key used from such an
-address can submit 60 requests per second. Chat requests have
+The higher limits start after the first request that passes the checks on the API key and the account, and that is not
+sent for a [blocked user](#restricted-users). A later check can still refuse that request, for example the
+[limit per proxied account](#limit-per-proxied-account) or the prompt checks. The limits last for a day after the latest
+such request. Each API process keeps a separate list. Trusted and education accounts also give their address the higher
+limits. Every API key used from such an address can submit 60 requests per second. Chat requests have
 [separate limits per address](chat_requests.md#rate-limits).
 
 ### Limit per proxied account
