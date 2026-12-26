@@ -201,15 +201,14 @@ def _raise_if_above_ceiling(policy: StyleParameterPolicy, parameter_name: str, c
         client_value: The value the request set it to.
 
     Raises:
-        horde.exceptions.BadRequest: If the value is above the ceiling.
+        horde.exceptions.BadRequest: If the value is not an integer or exceeds the ceiling.
     """
     ceiling = policy.ceiling_for(parameter_name)
     if ceiling is None:
         return
 
-    # A ceiling is an integer bound. A value of another type is left to the params model to reject.
     if not isinstance(client_value, int) or isinstance(client_value, bool):
-        return
+        raise e.BadRequest(f"params.{parameter_name} must be an integer.")
 
     if client_value > ceiling:
         raise e.BadRequest(

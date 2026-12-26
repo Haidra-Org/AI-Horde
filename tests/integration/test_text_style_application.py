@@ -803,8 +803,10 @@ class TestTextStyleParameterPolicy:
                 assert payload["max_length"] == 480
                 assert payload["temperature"] == STYLE_PARAMS["temperature"]
 
+    @pytest.mark.parametrize("max_length", [512, 512.0])
     def test_a_param_above_the_ceiling_is_refused_rather_than_trimmed(
         self,
+        max_length: int | float,
         client,
         request_headers: dict[str, str],
     ) -> None:
@@ -813,7 +815,7 @@ class TestTextStyleParameterPolicy:
             parameter_policy={"override": "all", "ceilings": {"max_length": 256}},
         )
         with created_style(client, request_headers, body) as style_id:
-            response = post_request(client, request_headers, style=style_id, params={"max_length": 512})
+            response = post_request(client, request_headers, style=style_id, params={"max_length": max_length})
 
             assert response.status_code == 400, response.get_data(as_text=True)
             assert response.get_json()["rc"] == "StyleParameterAboveCeiling"

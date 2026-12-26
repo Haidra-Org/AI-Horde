@@ -359,8 +359,10 @@ class TestImageStyleParameterPolicy:
                 assert payload["ddim_steps"] == 30
                 assert payload["width"] == STYLE_PARAMS["width"]
 
+    @pytest.mark.parametrize("steps", [30, 30.0])
     def test_a_param_above_the_ceiling_is_refused_rather_than_trimmed(
         self,
+        steps: int | float,
         client,
         request_headers: dict[str, str],
     ) -> None:
@@ -369,7 +371,7 @@ class TestImageStyleParameterPolicy:
             parameter_policy={"override": "all", "ceilings": {"steps": 20}},
         )
         with created_style(client, request_headers, body) as style_id:
-            response = post_request(client, request_headers, style=style_id, params={"steps": 30})
+            response = post_request(client, request_headers, style=style_id, params={"steps": steps})
 
             assert response.status_code == 400, response.get_data(as_text=True)
             assert response.get_json()["rc"] == "StyleParameterAboveCeiling"
@@ -850,6 +852,23 @@ class TestImageStyleTemplateFields:
 
 class TestImageDryRunResolvedRequest:
     """What a dry run returns alongside the quote."""
+
+    def test_whole_numbers_in_float_form_resolve_to_integers(self, client, request_headers: dict[str, str]) -> None:
+        params = {"steps": 17.0, "width": 512.0, "height": 512.0, "n": 2.0}
+        response = post_dry_run(client, request_headers, params=params)
+
+        assert response.status_code == 200, response.get_data(as_text=True)
+        resolved = response.get_json()["resolved"]["params"]
+        for name, value in params.items():
+            assert type(resolved[name]) is int
+            assert resolved[name] == value
+
+    @pytest.mark.parametrize("steps", [17.5, "17", True, 0.0, 501.0])
+    def test_invalid_steps_are_refused_by_the_request_schema(self, client, request_headers: dict[str, str], steps: object) -> None:
+        response = post_dry_run(client, request_headers, params={"steps": steps})
+
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert "params.steps" in response.get_json()["errors"]
 
     def test_a_request_without_a_style_resolves_to_itself(self, client, request_headers: dict[str, str]) -> None:
         response = post_dry_run(

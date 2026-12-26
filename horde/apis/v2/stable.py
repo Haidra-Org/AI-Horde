@@ -138,6 +138,7 @@ def image_style_contract_vocabulary() -> StyleContractVocabulary:
 
 class ImageAsyncGenerate(GenerateTemplate):
     gentype = "image"
+    parameter_fields = models.input_model_generation_payload.resolved
 
     decorators = [
         limiter.limit(

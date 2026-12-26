@@ -136,6 +136,15 @@ class TestParameterMerge:
 class TestParameterCeilings:
     """A ceiling refuses a request rather than quietly repricing it."""
 
+    def test_a_malformed_value_cannot_skip_a_ceiling(self) -> None:
+        with pytest.raises(e.BadRequest) as rejection:
+            merge_client_parameters(
+                style_parameters=STYLE_PARAMETERS,
+                client_parameters={"max_length": "1024"},
+                policy=policy_of(override="all", ceilings={"max_length": 512}),
+            )
+        assert "max_length" in rejection.value.specific
+
     def test_a_value_above_the_ceiling_is_rejected(self) -> None:
         with pytest.raises(e.BadRequest) as rejection:
             merge_client_parameters(

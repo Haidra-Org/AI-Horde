@@ -172,6 +172,7 @@ def text_style_contract_vocabulary() -> StyleContractVocabulary:
 
 class TextAsyncGenerate(GenerateTemplate):
     gentype = "text"
+    parameter_fields = models.input_model_generation_payload.resolved
     requires_chat_workers = False
     """Whether only workers that accept chat jobs can serve the request, which bounds how far its context grows."""
     creation_availability: database.RequestWorkerAvailability | None = None
