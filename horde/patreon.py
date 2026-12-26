@@ -77,8 +77,19 @@ class PatreonCache(PrimaryTimedFunction):
 
     @staticmethod
     def credited_name(patron: dict[str, Any]) -> str | None:
-        """Return the public alias from the Patreon note, falling back to the member's name if the key is absent."""
-        return patron.get("alias", patron["name"])
+        """Return the name to publish for a member, or None when the member cannot be listed.
+
+        The note is written by hand, so the alias can be null, empty or a value that is not text. Such an alias does not
+        fall back to the member's name, because the member may have asked for an alias to keep that name private.
+
+        Returns:
+            The alias from the note. Without an `alias` key in the note, the member's name at Patreon. None when the
+            value to use is missing, empty or not text.
+        """
+        credited_name = patron["alias"] if "alias" in patron else patron.get("name")
+        if isinstance(credited_name, str) and credited_name.strip():
+            return credited_name
+        return None
 
     def get_benefits(self, user_id: int) -> SupporterBenefits | None:
         """Return the benefits of a member's tier, or None when the user is not in this cache."""
@@ -103,9 +114,11 @@ class PatreonCache(PrimaryTimedFunction):
         """Return the names of the members credited as patrons, from the highest monthly amount to the lowest.
 
         Returns:
-            The alias from the member's note, or the member's name when the note does not have an alias.
+            The alias from the member's note, or the member's name when the note does not have an alias. A member
+            without a name that can be published is left out.
         """
-        return [self.credited_name(p) for p in self._get_credited(SupporterCredit.PATRON)]
+        credited_names = [self.credited_name(p) for p in self._get_credited(SupporterCredit.PATRON)]
+        return [credited_name for credited_name in credited_names if credited_name is not None]
 
     def get_sorted_patrons(self, **kwargs):
         all_patrons = self.get_patrons(**kwargs)
@@ -123,13 +136,24 @@ class PatreonCache(PrimaryTimedFunction):
             return 0
         return benefits.monthly_kudos
 
-    def get_sponsors(self):
+    def get_sponsors(self) -> list[dict[str, str | None]]:
+        """Return the `name` and `url` of each member credited as a sponsor.
+
+        Returns:
+            The sponsors. The `url` is None without a link, and a sponsor without a name that can be published is left
+            out.
+        """
         sponsors = []
         for p in self._get_credited(SupporterCredit.SPONSOR):
+            credited_name = self.credited_name(p)
+            if credited_name is None:
+                continue
+            sponsor_link = p.get("sponsor_link")
             sponsors.append(
                 {
-                    "name": self.credited_name(p),
-                    "url": p.get("sponsor_link"),
+                    "name": credited_name,
+                    # The link is typed by hand in the same note as the alias, so a value that is not text is not linked.
+                    "url": sponsor_link if isinstance(sponsor_link, str) else None,
                 },
             )
         return sponsors

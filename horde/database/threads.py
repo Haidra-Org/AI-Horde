@@ -68,6 +68,7 @@ from horde.flask import SQLITE_MODE, db, get_app
 from horde.horde_redis import horde_redis as hr
 from horde.logger import logger
 from horde.metrics import WorkerRowsTier, request_outcomes, request_time_to_expiry
+from horde.patreon import PatreonCache
 from horde.r2 import delete_source_image
 from horde.request_scheduling import record_request_expiry_forecast
 from horde.stripe_subs import StripeCache
@@ -1596,8 +1597,11 @@ def store_patreon_members():
             problems.add(SupporterProblem.UNLINKED, member.id())
             continue
         user_id, member_dict = parsed_member
-        if not patreon_benefits(member_dict["entitlement_amount"]).is_known_tier:
+        benefits = patreon_benefits(member_dict["entitlement_amount"])
+        if not benefits.is_known_tier:
             problems.add(SupporterProblem.UNKNOWN_TIER, member.id())
+        if benefits.credit is not SupporterCredit.NONE and PatreonCache.credited_name(member_dict) is None:
+            problems.add(SupporterProblem.NO_ALIAS, member.id())
         active_members[user_id] = member_dict
         linked_user_ids[member.id()] = user_id
     problems.log(SupportService.PATREON)

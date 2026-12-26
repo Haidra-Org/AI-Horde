@@ -211,6 +211,59 @@ def test_unlinked_members_and_unknown_amounts_are_logged(monkeypatch: pytest.Mon
     ]
 
 
+@pytest.mark.parametrize("unusable_alias", [None, "", 1234, ["Listed", "Twice"]])
+def test_member_of_a_credited_tier_with_an_unusable_alias_keeps_the_benefits_and_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    logged_problems: list[str],
+    unusable_alias: Any,
+) -> None:
+    """Only the public credit needs the alias. The alias of a tier without a credit is never published."""
+    credited = _member(5, 1000, 1, "cherished")
+    credited["attributes"]["note"] = json.dumps({"stable_id": 5, "alias": unusable_alias})
+    uncredited = _member(6, 100, 1, "superior")
+    uncredited["attributes"]["note"] = json.dumps({"stable_id": 6, "alias": unusable_alias})
+
+    stored = _refresh_stored(monkeypatch, [[credited, uncredited, _member(7, 1000, 1, "cherished")]])
+
+    cached = {int(user_id): entry for user_id, entry in json.loads(stored["patreon_cache"]).items()}
+    assert {user_id: patreon_benefits(entry["entitlement_amount"]).monthly_kudos for user_id, entry in cached.items()} == {
+        5: 150_000,
+        6: 10_000,
+        7: 150_000,
+    }
+    assert {member_id: entry["problems"] for member_id, entry in _report_entries(stored).items()} == {
+        "member-5-1000": ["no_alias"],
+        "member-6-100": [],
+        "member-7-1000": [],
+    }
+    assert logged_problems == ["Patreon supporters who may not get their benefits: credited tier without an alias ['member-5-1000']"]
+
+
+@pytest.mark.parametrize("unusable_alias", [None, 1234, ["Listed", "Twice"]])
+def test_view_lists_every_member_when_one_alias_is_unusable(monkeypatch: pytest.MonkeyPatch, unusable_alias: Any) -> None:
+    """One member's note must not hide the other members from the admins."""
+    from horde import supporters
+    from horde.patreon import patrons
+    from horde.stripe_subs import stripe_subs
+    from horde.supporter_report import SupporterProblem
+
+    unusable = _member(5, 1000, 1, "cherished")
+    unusable["attributes"]["note"] = json.dumps({"stable_id": 5, "alias": unusable_alias})
+    stored = _refresh_stored(monkeypatch, [[unusable, _member(7, 1000, 1, "cherished")]])
+    monkeypatch.setattr(patrons, "patrons", {int(user_id): entry for user_id, entry in json.loads(stored["patreon_cache"]).items()})
+    monkeypatch.setattr(stripe_subs, "patrons", {})
+    # The users are read from the database, which a unit test does not have.
+    monkeypatch.setattr(supporters, "_load_linked_users", lambda reports: {})
+
+    (patreon_view,) = supporters.get_supporters_view(services=[SupportService.PATREON])
+
+    assert [(row.user_id, row.credit, row.public_name, SupporterProblem.NO_ALIAS in row.problems) for row in patreon_view.supporters] == [
+        (5, SupporterCredit.PATRON, None, True),
+        (7, SupporterCredit.PATRON, "Member 7", False),
+    ]
+    assert supporters.get_supporter_credits().patron_names == ["Member 7"]
+
+
 def test_yearly_member_without_a_paid_tier_is_logged(monkeypatch: pytest.MonkeyPatch, logged_problems: list[str]) -> None:
     cached = _refresh(monkeypatch, [[_member(5, 10638, 12, None), _member(6, 6000, 12, "free"), _member(7, 10638, 12, "cherished")]])
 

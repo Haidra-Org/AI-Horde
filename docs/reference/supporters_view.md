@@ -95,7 +95,7 @@ can disappear from the filtered list.
 | `duplicate` | Several memberships at this service link to the same user. Check every flagged row. Only the last one processed has `in_effect: true`. |
 | `both_services` | Both reports show a membership in effect for this user. Check whether the user intended to support the Horde through both services. Even a request for one service checks both reports. |
 | `unknown_tier` | Compare the Patreon monthly amount or Stripe product name with `horde/supporter_tiers.py`. An unrecognized tier grants zero kudos. A Patreon member can still qualify for the sponsors page. |
-| `no_alias` | The Stripe tier includes public credit. Ask which name to publish and set `alias` in the subscription metadata. |
+| `no_alias` | The tier includes public credit, but the supporter is not listed. For Stripe, ask which name to publish and set `alias` in the subscription metadata. For Patreon, the note's `alias` is null, empty or not text, or the note omits `alias` and the member does not have a name. Set `alias` to a text value such as `"Example"`. |
 | `not_loaded` | The responding server lacks a cache entry for this user at this service. Retry after 60 minutes for Patreon or 30 minutes for Stripe. If the label persists, check that server's cache reloads. |
 | `grants_behind` | More than one grant is due. Check the [grant schedule](#monthly-kudos) and any gaps in the user's support history. |
 
@@ -129,7 +129,7 @@ the endpoint flags the selected membership with `not_loaded`.
 | --- | --- |
 | `monthly_grant` | Kudos per month from this membership. Zero when `in_effect` is false, the cache lacks an entry or the cached tier is unknown. |
 | `credit` | Sponsors page section (`patron` or `sponsor`). The default is `none` unless the membership is in effect and its cached tier includes public credit. |
-| `public_name` | Name for the sponsors page, or null if unlisted. Patreon uses the member's name if the note omits `alias`. Stripe requires an alias. |
+| `public_name` | Name for the sponsors page, or null if unlisted. Patreon uses the member's name only if the note omits `alias`. A Patreon `alias` that is null, empty or not text leaves the member unlisted. Stripe requires an alias. |
 
 ### Monthly kudos
 

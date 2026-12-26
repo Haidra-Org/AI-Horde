@@ -35,7 +35,7 @@ class SupporterProblem(enum.StrEnum):
     UNKNOWN_TIER = "unknown_tier"
     """The amount or product does not match a tier, so the membership does not grant kudos."""
     NO_ALIAS = "no_alias"
-    """The tier has a public credit, but the supporter does not have an alias and is not listed."""
+    """The tier has a public credit, but the supporter does not have a name that can be published and is not listed."""
     LINKED_BY_EMAIL = "linked_by_email"
     """The Stripe customer email matched a contact field that the Horde user can edit."""
     DUPLICATE = "duplicate"

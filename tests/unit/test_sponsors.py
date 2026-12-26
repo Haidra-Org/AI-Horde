@@ -26,7 +26,7 @@ ReadCredits = Callable[[], tuple[str, str]]
 """Fetches one output and returns its sponsors section and its patrons section."""
 
 
-def _patreon_member(name: str, entitlement_amount: float, **note_fields: str) -> dict[str, Any]:
+def _patreon_member(name: str | None, entitlement_amount: float, **note_fields: Any) -> dict[str, Any]:
     """Create a Patreon cache entry, where the alias and link exist only when the member's note has them."""
     return {"name": name, "email": "patreon@example.com", "entitlement_amount": entitlement_amount, **note_fields}
 
@@ -219,6 +219,56 @@ def test_patreon_member_without_an_alias_is_listed_by_name(fill_caches: Callable
 
     assert _patron_names(patrons_section) == ["Patreon Patron"]
     assert "<li>Patreon Sponsor</li>" in sponsors_section
+
+
+@pytest.mark.parametrize("unusable_alias", [None, "", "   ", 1234, ["Listed", "Twice"], {"name": "Nested"}, True])
+def test_patreon_alias_that_is_not_text_leaves_only_that_member_out(
+    fill_caches: Callable[..., None],
+    read_credits: ReadCredits,
+    unusable_alias: Any,
+) -> None:
+    """The note is written by hand. The member's name must not stand in for an alias that cannot be published."""
+    fill_caches(
+        patreon=[
+            _patreon_member("Private Patron Name", 10, alias=unusable_alias),
+            _patreon_member("Private Sponsor Name", 100, alias=unusable_alias, sponsor_link="https://example.com/unnamed"),
+            _patreon_member("Named Patron", 10),
+            _patreon_member("Named Sponsor", 100),
+        ],
+    )
+
+    sponsors_section, patrons_section = read_credits()
+
+    assert _patron_names(patrons_section) == ["Named Patron"]
+    assert "<li>Named Sponsor</li>" in sponsors_section
+    assert "https://example.com/unnamed" not in sponsors_section
+    assert not re.search(r"Private|None|1234|Listed|Nested|True", sponsors_section + patrons_section)
+
+
+def test_patreon_member_without_a_name_or_an_alias_is_left_out(fill_caches: Callable[..., None], read_credits: ReadCredits) -> None:
+    fill_caches(
+        patreon=[
+            _patreon_member(None, 10),
+            _patreon_member(None, 100),
+            _patreon_member(None, 10, alias="Aliased Patron"),
+            _patreon_member("Named Sponsor", 100),
+        ],
+    )
+
+    sponsors_section, patrons_section = read_credits()
+
+    assert _patron_names(patrons_section) == ["Aliased Patron"]
+    assert "<li>Named Sponsor</li>" in sponsors_section
+    assert "None" not in sponsors_section + patrons_section
+
+
+def test_patreon_sponsor_link_that_is_not_text_is_not_rendered(fill_caches: Callable[..., None], read_credits: ReadCredits) -> None:
+    fill_caches(patreon=[_patreon_member("Patreon Sponsor", 100, sponsor_link=["https://example.com/listed"])])
+
+    sponsors_section, _ = read_credits()
+
+    assert "<li>Patreon Sponsor</li>" in sponsors_section
+    assert "example.com/listed" not in sponsors_section
 
 
 def test_empty_caches_leave_only_the_fixed_sponsors(
