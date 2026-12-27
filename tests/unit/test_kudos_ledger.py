@@ -326,6 +326,36 @@ class TestStyleRewardAttribution:
         assert author.kudos == 100 + STYLE_SURCHARGE
         assert [row.amount for row in self._style_rewards(db_session, author)] == [STYLE_SURCHARGE]
 
+    def test_floor_metrics_report_only_the_committed_retry(self, db_session, make_user, monkeypatch):
+        from horde.database import kudos_ledger
+
+        count, amount = Mock(), Mock()
+        monkeypatch.setattr(kudos_ledger, "kudos_floor_adjustments", count)
+        monkeypatch.setattr(kudos_ledger, "kudos_floor_adjustments_created", amount)
+        requester = make_user()
+        floor = requester.get_min_kudos()
+        requester.kudos = floor
+        requester.record_usage(raw_things=0, kudos=10, usage_type="image")
+
+        def fail_after_flush() -> None:
+            db_session.flush()
+            raise RuntimeError("commit failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(db_session, "commit", fail_after_flush)
+            with pytest.raises(RuntimeError, match="commit failed"):
+                apply_pending_kudos()
+        db_session.rollback()
+        count.add.assert_not_called()
+        amount.add.assert_not_called()
+
+        _settle_all(db_session)
+        db_session.refresh(requester)
+        assert requester.kudos == floor
+        attributes = {"horde.account_class": "pseudonymous" if requester.is_pseudonymous() else "registered"}
+        count.add.assert_called_once_with(1, attributes)
+        amount.add.assert_called_once_with(10.0, attributes)
+
     def test_a_debit_the_floor_forgives_credits_nothing(self, db_session, make_user, monkeypatch):
         from horde import metrics
 

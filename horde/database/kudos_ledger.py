@@ -24,6 +24,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Final, TypedDict, cast
@@ -295,6 +296,7 @@ def apply_pending_kudos(
     team_kudos_deltas: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
     team_contribution_deltas: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
     team_fulfilment_deltas: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
+    adjustments: dict[int, _FloorAdjustment] = {}
     style_outcomes: list[tuple[StyleReward, Decimal]] = []
 
     if rows or stat_rows:
@@ -362,8 +364,8 @@ def apply_pending_kudos(
         # queueing pops behind the fold transaction. They run at the end of the
         # cycle instead.
         phase_t = time.monotonic()
-        floor_forgiven = _apply_user_deltas(user_balance_deltas, user_escrow_deltas, user_last_active)
-        style_outcomes = _credit_style_authors(style_debits, floor_forgiven)
+        adjustments = _apply_user_deltas(user_balance_deltas, user_escrow_deltas, user_last_active)
+        style_outcomes = _credit_style_authors(style_debits, adjustments)
         kudos_applier_phase_duration.record(time.monotonic() - phase_t, {"horde.kudos.phase": "user_fold"})
         phase_t = time.monotonic()
         _apply_user_stats_deltas(user_stats_deltas)
@@ -468,6 +470,14 @@ def apply_pending_kudos(
             len(quarantined_rows),
             ", ".join(f"{reason}={count}" for reason, count in sorted(quarantine_counts.items())),
         )
+    if adjustments:
+        total = Decimal(0)
+        for adjustment in adjustments.values():
+            attributes = {"horde.account_class": adjustment.account_class}
+            kudos_floor_adjustments.add(1, attributes)
+            kudos_floor_adjustments_created.add(float(adjustment.amount), attributes)
+            total += adjustment.amount
+        logger.info(f"Kudos floor adjustments created {total} kudos across {len(adjustments)} users this batch")
     # A failed fold retries the debit. Count each reward only after its transaction commits.
     style_credits = 0
     for reward, credit in style_outcomes:
@@ -650,24 +660,30 @@ def _promote_eligible_users(now: datetime) -> list[str]:
     return promoted_worker_ids
 
 
+@dataclass(frozen=True, slots=True)
+class _FloorAdjustment:
+    """A user's forgiven debit and the account class for post-commit reporting."""
+
+    amount: Decimal
+    account_class: str
+
+
 def _apply_user_deltas(
     balance_deltas: dict[int, Decimal],
     escrow_deltas: dict[int, Decimal],
     last_active: dict[int, datetime] | None = None,
-) -> dict[int, Decimal]:
+) -> dict[int, _FloorAdjustment]:
     """Write the batch's folded balances, escrows and activity times, flooring each spendable balance.
 
     Returns:
-        The amount the floor forgave this batch, per user it forgave anything for.
+        The floor adjustment for each user whose balance was clamped.
     """
     activity = last_active or {}
     user_ids = set(balance_deltas) | set(escrow_deltas) | set(activity)
-    forgiven: dict[int, Decimal] = {}
+    adjustments: dict[int, _FloorAdjustment] = {}
     if not user_ids:
-        return forgiven
+        return adjustments
     users = db.session.query(User).filter(User.id.in_(user_ids)).order_by(User.id.asc()).all()
-    floor_adjustment_count = 0
-    floor_adjustment_total = Decimal("0")
     # The applier's advisory lock makes it the only writer of these columns, so
     # absolute values computed from the rows read in this same transaction
     # cannot lose a concurrent update. All of them are then written back with a
@@ -693,21 +709,12 @@ def _apply_user_deltas(
                     detail={KudosAuditDetail.REASON: "minimum_balance_floor"},
                 )
                 correction.applied = True
-                forgiven[user.id] = Decimal(str(created))
-                # The FLOOR_ADJUSTMENT posting is the durable per-user audit
-                # record. Avoid a redundant log line here: a catch-up batch can
-                # floor hundreds of users, and formatting/writing one line per
-                # row materially stretches the projection transaction. Aggregate
-                # logging and metrics are emitted after the fold below.
-                floor_adjustment_count += 1
-                floor_adjustment_total += created
                 # Anon rides its floor continuously by design (unlimited
                 # anonymous consumption against a fixed overdraft), so the
                 # account class is exported to let alerting watch registered
                 # accounts without that structural baseline drowning them out.
                 account_class = "anon" if user.is_anon() else ("pseudonymous" if user.is_pseudonymous() else "registered")
-                kudos_floor_adjustments.add(1, {"horde.account_class": account_class})
-                kudos_floor_adjustments_created.add(float(created), {"horde.account_class": account_class})
+                adjustments[user.id] = _FloorAdjustment(Decimal(str(created)), account_class)
         new_escrow: _MaterializedKudosAmount = user.evaluating_kudos
         if user.id in escrow_deltas:
             new_escrow = round(user.evaluating_kudos + escrow_deltas[user.id], 2)
@@ -732,16 +739,12 @@ def _apply_user_deltas(
             last_active=written.c.last_active,
         ),
     )
-    if floor_adjustment_count:
-        logger.info(
-            f"Kudos floor adjustments created {floor_adjustment_total} kudos across {floor_adjustment_count} users this batch",
-        )
-    return forgiven
+    return adjustments
 
 
 def _credit_style_authors(
     style_debits: list[tuple[KudosLedger, StyleReward]],
-    floor_forgiven: Mapping[int, Decimal],
+    adjustments: Mapping[int, _FloorAdjustment],
 ) -> list[tuple[StyleReward, Decimal]]:
     """Credit each style author the part of their surcharge the requester's debit collected.
 
@@ -754,7 +757,7 @@ def _credit_style_authors(
     Args:
         style_debits: The batch's activation debits that carry a style surcharge, with their rewards, in id
             order.
-        floor_forgiven: The amount the floor forgave this batch, per requester.
+        adjustments: The floor adjustment for each affected requester.
 
     Returns:
         Each reward and its credited amount for post-commit accounting. Zero means the floor
@@ -764,7 +767,7 @@ def _credit_style_authors(
         return []
     involved_user_ids = {row.user_id for row, _ in style_debits} | {reward.author_id for _, reward in style_debits}
     users_by_id = {user.id: user for user in db.session.query(User).filter(User.id.in_(involved_user_ids)).all()}
-    unattributed = dict(floor_forgiven)
+    unattributed = {user_id: adjustment.amount for user_id, adjustment in adjustments.items()}
     outcomes: list[tuple[StyleReward, Decimal]] = []
     skipped = 0
     for row, reward in style_debits:
