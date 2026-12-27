@@ -135,13 +135,27 @@ curl -s "$HORDE/styles/image/<style-id>" | jq .shared_key
 Use a test style with a valid shared key for this check. Its owner-authenticated read returns the key's details
 and the unauthenticated read returns null. Without a configured shared key, both reads can return null.
 
+### Check parameter errors
+
+Send seed strings on native image requests. Existing image styles can keep their integer seeds.
+For an integer field such as `steps`, both `30` and `30.0` resolve to the integer `30`. A fractional
+value such as `30.5` is rejected. Keep `n` on the generation request.
+
+If a saved style fails with `StyleDeclarationInvalid`, check the field named in the error. A PATCH
+that omits `params` still checks the stored parameters. To repair invalid parameters, the owner
+must send a complete corrected `params` object to the route for the style's generation type. Review
+the original settings first because a style GET can omit fields outside the public style model.
+
 ### Style return codes
 
-These errors used to report `rc: BadRequest` or `rc: Forbidden`, and now report the code below.
+Use the `rc` field to identify the failure. Keep a fallback for servers that return the generic
+`BadRequest` or `Forbidden` codes.
 
 | Situation | `rc` now |
 | --- | --- |
-| A style of the other type on a request, or a collection mixing types | `StyleMismatch` |
+| A generation request or PATCH for the other style type, or a collection mixing types | `StyleMismatch` |
+| Invalid stored generation parameters, policy or template fields | `StyleDeclarationInvalid` |
+| An image seed string that cannot be converted | `BadSeed` |
 | A style read through the other type's route | `StyleGetMistmatch` |
 | A style prompt without `{p}`, or an image style prompt without `{np}` | `StylePromptMissingVars` |
 | A style written with a shared key that does not exist | `SharedKeyInvalid` |

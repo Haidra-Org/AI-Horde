@@ -160,6 +160,7 @@ The errors returned by the AI horde are always in this json format
 | BetaComparisonFault | You need to request at least 2 images for SDXL to allow for comparison |
 | BadCFGDecimals | cfg_scale must be rounded to 2 decimal places |
 | BadCFGNumber | cfg_scale must be a valid number |
+| BadSeed | The image seed string cannot be converted. Send a shorter decimal seed or a text seed. |
 | BadClientAgent | Banned client Agent |
 | SpecialMissingPayload | Special models have to include a special payload |
 | SpecialForbidden | This model can only be requested by a specific username |
@@ -222,9 +223,9 @@ The errors returned by the AI horde are always in this json format
 | PromptExceedsContext | The prompt does not fit the context length the request would run under |
 | SharedKeyAssignedStyles | This shared key is restricted to specific styles |
 | SharedKeyInvalid | The shared key given for the style does not exist |
-| StyleDeclarationInvalid | A style's stored parameter policy or template fields no longer pass validation, so the style cannot be applied |
+| StyleDeclarationInvalid | A stored style has invalid generation params, parameter policy or template fields. The owner can PATCH the affected field. |
 | StyleGetMistmatch | The style exists, but its type does not match the route it was read through |
-| StyleMismatch | The style's type does not match the request, or a collection mixes image and text styles |
+| StyleMismatch | The style type does not match the generation request or PATCH route, or a collection mixes image and text styles |
 | StyleModelNotAllowed | A requested model does not have the baseline required by the style |
 | StyleParameterAboveCeiling | A requested parameter is above the ceiling the style puts on it |
 | StylePolicyLockedMisplaced | A style's locked list is only read under the 'all_except' override mode |

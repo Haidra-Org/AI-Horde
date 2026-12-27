@@ -42,8 +42,7 @@ Set a generate request's `style` field to the UUID or name of a style or collect
 A style of the other generation type is refused with `StyleMismatch`.
 
 The style's params are the starting point and the request's params are discarded, with one exception:
-`n`, the number of takes requested, always comes from the request and defaults to 1. A policy cannot
-cover `n` either.
+`n`, the number of takes requested, always comes from the request and defaults to 1. A policy can cap `n` but cannot assign it to the style.
 
 Text and image styles differ in how the template is filled, covered under [Prompt template
 rules](#prompt-template-rules). An image request's prompt is split at the first `###` into the
@@ -256,7 +255,7 @@ change after it was written. The request is then refused with a 400.
 | --- | --- |
 | A value above the style's ceiling for that param | `StyleParameterAboveCeiling` |
 | A model chosen by the request without the baseline that the style requires | `StyleModelNotAllowed` |
-| The style's stored `parameter_policy` or `template_fields` fails validation | `StyleDeclarationInvalid` |
+| The style's stored `params` fail generation preparation, or its `parameter_policy` or `template_fields` fail validation | `StyleDeclarationInvalid` |
 
 An image style that does not set `width` or `height` takes each missing one from the request. That
 fallback applies only to a style without a policy. When a policy is declared, the policy controls
@@ -363,6 +362,58 @@ An image request is priced from its resolution, its sampler work and its post-pr
 params that an image policy may cap (`width`, `height`, `steps`) are the ones that change the price.
 
 ## Style endpoints
+
+### Generation parameter validation
+
+The generation model for each type defines field types and bounds. RESTX checks native requests
+against that model. The server also checks mapped chat parameters, parameters supplied on style
+writes and saved style parameters before merging. This includes generation fields omitted from the
+public style model. Undeclared extensions remain available. Style preparation ignores `n` because
+the request always supplies the batch count.
+
+Whole numbers such as `30.0` become integers for integer fields, including entries in a text
+`sampler_order` list. Fractions, strings and booleans fail integer validation. Normalization happens
+before the quote cache lookup and style ceiling checks. The merged parameters are then checked
+together for compatibility with each other and the selected models.
+
+The native image generation endpoint accepts seed strings. Empty or omitted seeds retain random
+generation. Digit strings must convert to a decimal integer within the interpreter's configured
+digit limit. Other strings use their UTF-8 bytes in little-endian order. The most significant
+32-bit word is the seed. A supplied string that fails conversion returns `BadSeed` with HTTP 400.
+
+Image styles keep accepting integer seeds in the signed 64-bit storage range. An integer seed
+passes through unchanged. A string seed goes through the conversion above, so changing the type
+can change the resulting image. A style can retain explicit nulls for `seed`, `seed_variation`,
+`control_type`, `control_strength`, `image_is_control`, `return_control_map` and `extra_texts`.
+With no fixed seed, an explicit null or zero `seed_variation` draws one random seed for the batch.
+Omitting `seed_variation` allows separate random seeds for each image.
+
+A style PATCH through the wrong generation type returns `StyleMismatch`. Invalid submitted
+parameters return HTTP 400 with field errors or a specific return code. Invalid saved parameters
+return `StyleDeclarationInvalid` on use or when a PATCH retains them. The owner can repair them
+by supplying replacement parameters.
+
+### Checking stored parameters before deployment
+
+From the repository root, run the checker in the target release's Python environment. Use a
+read-only PostgreSQL connection configured through the usual `psql` settings. This Bash example
+streams one JSON object per style and checks that both processes succeeded.
+
+```bash
+set -o pipefail
+psql -XqAt -v ON_ERROR_STOP=1 -c \
+  'SELECT row_to_json(s) FROM (SELECT id, style_type, params FROM styles) AS s' |
+  python -m tools.audit_style_parameters
+```
+
+The checker reads standard input. It prints each incompatible style ID and the failing fields,
+then totals for rows checked, invalid rows and failures by field. It exits with status 1 when it
+finds incompatible rows. Check the row count against the export before treating a clean report
+as evidence of compatibility. Keep the input private because it contains saved parameter values.
+
+This check covers generation field types, bounds and conversions. It does not apply model-specific
+rules or simulate a request. Review flagged rows before rollout. The checker applies the same
+style compatibility rules as the server and leaves all rows unchanged.
 
 ### Served fields
 
@@ -576,7 +627,7 @@ image request then falls back to the default model. The baseline of a model chos
 from `resolve_image_model_baseline`, which reads `model_reference.get_model_baseline`, so a model
 without a reference record resolves by its name suffix as it does elsewhere.
 
-`StyleContractArgs.parse_type_specific_args` checks the style's models against its declared baseline
+`StyleWrite.parse_declarations` checks the style's models against its declared baseline
 with `check_style_models_match_baseline`. On a `PATCH` that does not send `parameter_policy`, the check
 reads the stored policy. A stored policy that fails validation skips the check, because the request path
 refuses that style until its author writes a valid policy, and that write is checked.
@@ -711,7 +762,7 @@ The span that validates a styled generate request includes `horde.style.id`, `ho
 | --- | --- | --- |
 | Policy and placeholder declarations | `horde/classes/base/style_contract.py` | `StyleParameterPolicy`, `StyleModelPolicy`, `StyleTemplateFields` |
 | Declaration validation and storage | `horde/classes/base/style_contract.py` | `parse_parameter_policy`, `parse_template_fields`, `serialize_parameter_policy`, `load_parameter_policy`, `load_template_fields` |
-| A style's models against its declared baseline | `horde/classes/base/style_contract.py`, `horde/apis/v2/styles.py` | `check_style_models_match_baseline`, `StyleContractArgs.parse_type_specific_args` |
+| A style's models against its declared baseline | `horde/classes/base/style_contract.py`, `horde/apis/v2/styles.py` | `check_style_models_match_baseline`, `StyleWrite.parse_declarations` |
 | Param merge and ceilings | `horde/classes/base/style_application.py` | `merge_client_parameters` |
 | Model choice and the baseline check on the request's models | `horde/classes/base/style_application.py`, `horde/apis/v2/base.py` | `resolve_style_models`, `GenerateTemplate.style_chose_models` |
 | Image baselines and their resolver | `horde/apis/v2/stable.py` | `IMAGE_STYLE_BASELINE_NAMES`, `resolve_image_model_baseline` |
@@ -724,12 +775,13 @@ The span that validates a styled generate request includes `horde.style.id`, `ho
 | Crediting the owner the amount collected by the surcharge | `horde/database/kudos_ledger.py`, `horde/database/kudos_legacy_projection.py`, `horde/classes/base/kudos.py` | `_credit_style_authors`, `project_style_reward`, `StyleReward.collected` |
 | Token estimate and fit rule | `horde/classes/kobold/request_fit.py` | `estimate_prompt_tokens`, `prompt_fits_context` |
 | Context sizing and its bound | `horde/classes/kobold/request_fit.py` | `fit_context_length`, `context_growth_upper_bound` |
+| Generation parameter preparation | `horde/apis/generation_parameters.py` | `GenerationParameters.validate`, `GenerationParameters.prepare_style`, `GenerationParameters.normalize` |
 | Shared merge, resolution and dry-run body | `horde/apis/v2/base.py` | `GenerateTemplate.apply_style_contract`, `GenerateTemplate.get_resolved_request`, `GenerateTemplate.dry_run_quote_unknown` |
 | Vocabulary hook for the request path | `horde/apis/v2/base.py`, `horde/apis/v2/kobold.py`, `horde/apis/v2/stable.py` | `GenerateTemplate.style_contract_vocabulary`, `TextAsyncGenerate.style_contract_vocabulary`, `ImageAsyncGenerate.style_contract_vocabulary` |
 | Style application on a text request | `horde/apis/v2/kobold.py` | `TextAsyncGenerate.apply_style`, `TextAsyncGenerate.apply_context_fit` |
 | Style application on an image request | `horde/apis/v2/stable.py` | `ImageAsyncGenerate.apply_style`, `ImageAsyncGenerate.get_resolved_request` |
 | Declaration vocabulary and ceiling bounds | `horde/apis/v2/kobold.py`, `horde/apis/v2/stable.py` | `text_style_contract_vocabulary`, `image_style_contract_vocabulary`, `TEXT_CEILING_PARAMETER_NAMES`, `IMAGE_CEILING_PARAMETER_NAMES` |
-| Type-specific hooks called by the shared endpoints | `horde/apis/v2/styles.py` | `StyleContractArgs.style_contract_vocabulary`, `StyleContractArgs.parse_type_specific_args`, `StyleContractArgs.apply_type_specific_args` |
+| Type-specific hooks called by the shared endpoints | `horde/apis/v2/styles.py` | `StyleWrite.style_contract_vocabulary`, `StyleWrite.parse_declarations`, `StyleWrite.apply_declarations` |
 | Shared request and response shapes | `horde/apis/models/v2.py` | `model_style_parameter_policy`, `model_style_template_field`, `response_model_resolved_request` |
 | Per-type response shapes | `horde/apis/models/kobold_v2.py`, `horde/apis/models/stable_v2.py` | `response_model_async`, `response_model_resolved_request` |
 | Worker context ceiling | `horde/database/functions.py` | `get_highest_text_worker_limits`, `TextWorkerLimits` |
