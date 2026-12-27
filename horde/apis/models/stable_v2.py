@@ -568,7 +568,11 @@ class ImageModels(v2.Models):
                 "facefixer_strength": fields.Float(required=False, example=0.75, min=0, max=1.0),
                 "loras": fields.List(fields.Nested(self.input_model_loras, skip_none=True)),
                 "tis": fields.List(fields.Nested(self.input_model_tis, skip_none=True)),
-                "special": fields.Nested(self.input_model_special_payload, skip_none=True),
+                "special": fields.Nested(
+                    self.input_model_special_payload,
+                    skip_none=True,
+                    description="Worker-specific payload for accounts with the special role. Required for horde_special models.",
+                ),
                 "workflow": fields.String(
                     required=False,
                     default=None,

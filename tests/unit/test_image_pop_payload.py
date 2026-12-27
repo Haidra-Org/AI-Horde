@@ -23,7 +23,7 @@ pytestmark = pytest.mark.unit
 def _make_pop_payload(monkeypatch: pytest.MonkeyPatch, *, shared: bool) -> dict[str, object]:
     monkeypatch.setattr(
         "horde.classes.stable.waiting_prompt.generate_procgen_upload_url",
-        lambda procgen_id, is_shared: f"https://uploads.example/{procgen_id}?shared={is_shared}",
+        lambda procgen_id, is_shared=False: f"https://uploads.example/{procgen_id}?shared={is_shared}",
     )
     worker = SimpleNamespace(bridge_agent="AI Horde Worker:24.0.0")
     procgen = SimpleNamespace(id="generation-id", model="stable_diffusion", job_ttl=150, worker=worker)
@@ -40,6 +40,8 @@ def test_image_pop_payload_reports_sharing_intent(
     payload = _make_pop_payload(monkeypatch, shared=shared)
 
     assert payload["shared"] is shared
+    assert payload["r2_upload"] == "https://uploads.example/generation-id?shared=False"
+    assert payload["r2_uploads"] == [payload["r2_upload"]]
 
 
 def test_image_pop_response_model_preserves_shared_flag(monkeypatch: pytest.MonkeyPatch) -> None:

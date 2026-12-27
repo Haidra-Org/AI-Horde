@@ -156,8 +156,6 @@ The errors returned by the AI horde are always in this json format
 | TooManyLoras | You cannot request more than 5 loras per generation |
 | BadLoraVersion | explicit LoRa version requests have to be a version ID (i.e integer). |
 | TooManyTIs | You cannot request more than 20 Textual Inversions per generation. |
-| BetaAnonForbidden | Anonymous users cannot use the SDXL_beta. |
-| BetaComparisonFault | You need to request at least 2 images for SDXL to allow for comparison |
 | BadCFGDecimals | cfg_scale must be rounded to 2 decimal places |
 | BadCFGNumber | cfg_scale must be a valid number |
 | BadSeed | The image seed string cannot be converted. Send a shorter decimal seed or a text seed. |

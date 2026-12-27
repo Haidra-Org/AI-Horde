@@ -1249,7 +1249,6 @@ def get_available_models(filter_model_name: str = None):
             and filter_model_name not in model_reference.testing_models
             and filter_model_name not in model_reference.text_model_names
             and "horde_special" not in filter_model_name
-            and filter_model_name != "SDXL_beta::stability.ai#6901"
         ):
             continue
         # If we're doing a filter, and we've already found the model type, we don't want to look in other worker versions
@@ -2262,7 +2261,6 @@ def get_sorted_wp_filtered_to_worker(
                 and_(
                     ~wp_names_any_model,
                     not any("horde_special" in mname for mname in models_list),
-                    "SDXL_beta::stability.ai#6901" not in models_list,
                 ),
             ),
             or_(

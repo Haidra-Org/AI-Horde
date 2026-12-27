@@ -79,6 +79,8 @@ def test_simple_image_gen(client, request_headers: dict[str, str]) -> None:
     job_id = pop_results["id"]
     try:
         assert job_id is not None, pop_results
+        assert pop_results["shared"] is False
+        assert not pop_results["payload"].get("special")
         # 8 first-order work units at 1024x1024 calculate below the 150-second floor. The
         # assignment contract is returned to the worker as an integer number of seconds.
         assert pop_results["ttl"] == 150, pop_results
@@ -106,6 +108,7 @@ def test_simple_image_gen(client, request_headers: dict[str, str]) -> None:
     assert retrieve_req.status_code < 400, retrieve_req.get_data(as_text=True)
     retrieve_results = retrieve_req.get_json()
 
+    assert retrieve_results["shared"] is False
     assert len(retrieve_results["generations"]) == 1
     gen = retrieve_results["generations"][0]
     assert len(gen["gen_metadata"]) == 0

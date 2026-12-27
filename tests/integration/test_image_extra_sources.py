@@ -87,6 +87,7 @@ def test_simple_image_gen(client, request_headers: dict[str, str]) -> None:
     job_id = pop_results["id"]
     try:
         assert job_id is not None, pop_results
+        assert pop_results["shared"] is False
     except AssertionError as err:
         client.delete(f"/api/v2/generate/status/{req_id}", headers=request_headers)
         print("Request cancelled")

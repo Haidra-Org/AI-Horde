@@ -266,7 +266,7 @@ class TestAssignedJobTimeBudgetContract:
         monkeypatch.setattr("horde.classes.stable.waiting_prompt.check_bridge_capability", lambda *_args: True)
         monkeypatch.setattr(
             "horde.classes.stable.waiting_prompt.generate_procgen_upload_url",
-            lambda generation_id, _shared: f"https://upload.invalid/{generation_id}",
+            lambda generation_id: f"https://upload.invalid/{generation_id}",
         )
 
         popped = ImageWaitingPrompt.get_pop_payload(waiting_prompt, [generation], {"sampler_name": "k_heun"})

@@ -4,9 +4,7 @@
 
 from __future__ import annotations
 
-import json
 import math
-import os
 import time
 from typing import TYPE_CHECKING, override
 
@@ -25,12 +23,9 @@ from horde.metrics import (
 )
 from horde.model_reference import model_reference
 from horde.r2 import (
-    check_shared_image,
     download_procgen_image,
     generate_procgen_download_url,
     upload_generated_image,
-    upload_shared_generated_image,
-    upload_shared_metadata,
 )
 
 if TYPE_CHECKING:
@@ -58,13 +53,13 @@ class ImageProcessingGeneration(ProcessingGeneration):
         generation = self.generation
         if generation == "R2":
             if not self.wp.r2:
-                img = download_procgen_image(self.id, self.wp.shared)
+                img = download_procgen_image(self.id)
                 if img is None:
                     generation = "N/A"
                 else:
                     generation = convert_pil_to_b64(img)
             else:
-                generation = generate_procgen_download_url(str(self.id), self.wp.shared)
+                generation = generate_procgen_download_url(str(self.id))
         ret_dict = {
             "img": generation,
             "seed": self.seed,
@@ -144,17 +139,13 @@ class ImageProcessingGeneration(ProcessingGeneration):
             logger.warning(
                 f"Worker {self.worker.name} ({self.worker.id}) with bridge agent {self.worker.bridge_agent} returned a b64. Converting...",
             )
-            if self.wp.shared:
-                upload_method = upload_shared_generated_image
-            else:
-                upload_method = upload_generated_image
             filename = f"{self.id}.webp"
             image = convert_b64_to_pil(generation)
             if not image:
                 logger.error("Could not convert b64 image from the worker to PIL to upload!")
             else:
                 upload_t0 = time.monotonic()
-                upload_method(image, filename)
+                upload_generated_image(image, filename)
                 submit_server_upload_duration.record(
                     time.monotonic() - upload_t0,
                     {"horde.gentype": "image", "horde.upload": "image"},
@@ -162,13 +153,6 @@ class ImageProcessingGeneration(ProcessingGeneration):
                 # This signifies to send the download URL
                 generation = "R2"
         kudos = super().set_generation(generation, things_per_sec, **kwargs)
-        if self.wp.shared and not self.fake and generation == "R2":
-            metadata_t0 = time.monotonic()
-            self.upload_generation_metadata()
-            submit_server_upload_duration.record(
-                time.monotonic() - metadata_t0,
-                {"horde.gentype": "image", "horde.upload": "metadata"},
-            )
         if censored == "csam":
             self.wp.user.record_problem_job(
                 procgen=self,
@@ -177,22 +161,6 @@ class ImageProcessingGeneration(ProcessingGeneration):
                 prompt=self.wp.prompt,
             )
         return kudos
-
-    def upload_generation_metadata(self):
-        if not check_shared_image(f"{self.id}.webp"):
-            logger.warning(f"Avoiding json metadata upload because {self.id}.webp doesn't seem to exist.")
-            return
-        metadict = self.wp.get_share_metadata()
-        metadict["seed"] = self.seed
-        metadict["model"] = self.model
-        metadict["censored"] = self.censored
-        filename = f"{self.id}.json"
-        json_object = json.dumps(metadict, indent=4)
-        # Writing to sample.json
-        with open(filename, "w") as f:
-            f.write(json_object)
-        upload_shared_metadata(filename)
-        os.remove(filename)
 
     def set_job_ttl(self):
         """Persist the completion deadline offered to the worker for this assignment.

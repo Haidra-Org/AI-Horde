@@ -317,18 +317,6 @@ class ImageAsyncGenerate(GenerateTemplate):
             raise e.UnsupportedModel(rc="SourceImageRequiredForModel")
         if not self.args.source_image and any(model_name in model_reference.controlnet_models for model_name in self.args.models):
             raise e.UnsupportedModel(rc="UnexpectedModelName")
-        # If the beta has been requested, it takes over the model list
-        if "SDXL_beta::stability.ai#6901" in self.models:
-            if self.user.is_anon():
-                raise e.Forbidden("Anonymous users cannot use the SDXL_beta.", rc="BetaAnonForbidden")
-            self.models = ["SDXL_beta::stability.ai#6901"]
-            if self.params["n"] == 1:
-                raise e.BadRequest("You need to request at least 2 images for SDXL to allow for comparison", rc="BetaComparisonFault")
-            # SDXL_Beta always generates 2 images
-            self.params["n"] = 2
-        #     if any(model_name.startswith("stable_diffusion_2") for model_name in self.args.models):
-        #         raise e.UnsupportedModel
-
         if self.args["Client-Agent"] in ["My-Project:v0.0.1:My-Contact"]:
             raise e.Forbidden(
                 "This Client-Agent appears badly designed and is causing too many warnings. "
@@ -339,17 +327,6 @@ class ImageAsyncGenerate(GenerateTemplate):
 
     # We split this into its own function, so that it may be overriden
     def initiate_waiting_prompt(self):
-        # logger.debug(self.params)
-        shared = self.args.shared
-        # Anon users are always shared
-        if self.user.is_anon():
-            shared = True
-        if self.args.source_image:
-            shared = False
-        if "SDXL_beta::stability.ai#6901" in self.models:
-            shared = True
-        else:
-            shared = False
         _tb = time.monotonic()
         self.wp = ImageWaitingPrompt(
             worker_ids=self.workers,
@@ -369,7 +346,8 @@ class ImageAsyncGenerate(GenerateTemplate):
             ipaddr=self.user_ip,
             safe_ip=self.safe_ip,
             r2=self.args.r2,
-            shared=shared,
+            # Image sharing is disabled, so every request is stored as not shared.
+            shared=False,
             client_agent=self.args["Client-Agent"],
             sharedkey_id=self.sharedkey.id if self.sharedkey else None,
             style_id=self.existing_style.id if self.existing_style is not None else None,

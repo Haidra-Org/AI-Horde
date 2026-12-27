@@ -7,7 +7,6 @@ from __future__ import annotations
 import copy
 import math
 import os
-import random
 import time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -135,27 +134,15 @@ class ImageWaitingPrompt(WaitingPrompt):
             self.params["scheduler"] = scheduler_for_request(None, self.params["karras"])
         self.width = self.params["width"]
         self.height = self.params["height"]
-        # Silent change
-        # if any(model_name.startswith("stable_diffusion_2") for model_name in self.get_model_names()):
-        #     self.params['sampler_name'] = "dpmsolver"
-        # The total amount of to pixelsteps requested.
-        if "SDXL_beta::stability.ai#6901" in self.get_model_names():
-            self.seed = self.seed_to_int(self.params.get("seed"))
-        elif self.params.get("seed") == "":
+        if self.params.get("seed") == "":
             self.seed = None
         elif self.params.get("seed") is not None:
-            # logger.warning([self,'seed' in params, params])
             self.seed = self.seed_to_int(self.params.pop("seed"))
         if "seed_variation" in self.params:
             self.seed_variation = self.params.pop("seed_variation")
-            # I set the seed_to_int now, because it's anyway going to be incremented by the seed_variation
-            # I am not doing it in get_job_payload() because there seems to be a race condition
-            # in where even though I set self.gen_payload["seed"] to seed_to_int()
-            # It then crashes in self.gen_payload["seed"] += self.seed_variation trying to None + Int
+            # Resolve a single base seed before dispatch, even for explicitly disabled variation.
             if self.seed is None:
                 self.seed = self.seed_to_int(self.seed)
-        # logger.debug(self.params)
-        # logger.debug([self.prompt,self.params['width'],self.params['sampler_name']])
         # Usage is counted in model evaluations rather than denoising steps, so a solver that evaluates
         # the model more than once per step is recorded at what it actually consumed.
         self.things = self.width * self.height * self.get_estimated_sampler_work().work_units.value
@@ -200,13 +187,6 @@ class ImageWaitingPrompt(WaitingPrompt):
             ret_payload["seed"] = self.seed
         if not self.nsfw and self.censor_nsfw:
             ret_payload["use_nsfw_censor"] = True
-        if "SDXL_beta::stability.ai#6901" in self.get_model_names():
-            pipline_name = f"pipeline{2 - current_n}"
-            ret_payload["special"] = {
-                "model_name": pipline_name,
-                "pair_id": str(self.id),
-                "comfy_pipeline": f"{pipline_name}.json",
-            }
         return ret_payload
 
     def get_submitted_request(self) -> dict[str, Any]:
@@ -234,7 +214,7 @@ class ImageWaitingPrompt(WaitingPrompt):
         return ret_dict
 
     def get_share_metadata(self):
-        """This is uploaded along with the image to the shared R2, when this WP shared"""
+        """Build generation metadata using the effective prompt."""
         ret_dict = {
             "prompt": self.prompt,
             "width": self.params["width"],
@@ -288,10 +268,9 @@ class ImageWaitingPrompt(WaitingPrompt):
                             prompt_payload["source_mask"] = convert_pil_to_b64(src_msk, 50)
             if self.extra_source_images and check_bridge_capability("extra_source_images", procgen.worker.bridge_agent):
                 prompt_payload["extra_source_images"] = self.extra_source_images["esi"]
-            # We always ask the workers to upload the generation to R2 instead of sending it back as b64
-            # If they send it back as b64 anyway, we upload it outselves
-            prompt_payload["r2_upload"] = generate_procgen_upload_url(str(procgen.id), self.shared)
-            prompt_payload["r2_uploads"] = [generate_procgen_upload_url(str(p.id), self.shared) for p in procgen_list]
+            # Sharing permits reuse. Both worker uploads and the base64 fallback use transient storage.
+            prompt_payload["r2_upload"] = generate_procgen_upload_url(str(procgen.id))
+            prompt_payload["r2_uploads"] = [generate_procgen_upload_url(str(p.id)) for p in procgen_list]
         else:
             prompt_payload = {}
             self.faulted = True
@@ -411,15 +390,8 @@ class ImageWaitingPrompt(WaitingPrompt):
             kudos = kudos * 1.3
         for pp in self.gen_payload.get("post_processing", []):
             kudos = kudos * KNOWN_POST_PROCESSORS[pp]
-        # This represents the cost of using the resources of the horde
-        horde_tax = 3
-        # Sharing images reduces the tax
-        if self.shared:
-            horde_tax = 1
-        if kudos < 10:
-            horde_tax -= 1
-        horde_tax = 1  # FIXME: hlky meltdown disabled sharing
-        kudos += horde_tax
+        # The flat image tax also applies to the dry run quote.
+        kudos += 1
         if not self.slow_workers:
             kudos = kudos * 1.2
         if self.worker_blacklist:
@@ -647,12 +619,6 @@ class ImageWaitingPrompt(WaitingPrompt):
         ret_dict = super().get_status(**kwargs)
         ret_dict["shared"] = self.shared
         return ret_dict
-
-    def get_generations(self):
-        generations = super().get_generations()
-        if "SDXL_beta::stability.ai#6901" in self.get_model_names():
-            random.shuffle(generations)
-        return generations
 
     def extrapolate_dry_run_kudos(self, extra_source_images_count=0, kudos_adjustment=0):
         kudos = self.calculate_kudos()

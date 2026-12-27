@@ -145,8 +145,6 @@ KNOWN_RC = [
     "TooManyLoras",
     "BadLoraVersion",
     "TooManyTIs",
-    "BetaAnonForbidden",
-    "BetaComparisonFault",
     "BadCFGDecimals",
     "BadCFGNumber",
     "BadSeed",
