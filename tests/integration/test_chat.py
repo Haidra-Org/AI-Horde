@@ -1020,6 +1020,7 @@ def test_differing_token_limits_are_refused(client, request_headers: dict[str, s
     assert response.get_json()["rc"] == "ChatRequestConflict"
 
 
+@pytest.mark.usefixtures("chat_worker")
 def test_a_chat_dry_run_prices_the_request_without_queueing_it(client, request_headers: dict[str, str]) -> None:
     chat_body = {"model": CHAT_MODEL, "messages": CHAT_MESSAGES, "horde": {"dry_run": True}}
 

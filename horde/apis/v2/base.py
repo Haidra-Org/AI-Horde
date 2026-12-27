@@ -18,7 +18,7 @@ import logfire
 import redis
 import regex as re
 from flask import Response, render_template, request
-from flask_restx import Api, Namespace, Resource, inputs, marshal_with, reqparse
+from flask_restx import Namespace, Resource, inputs, marshal_with, reqparse
 from flask_restx.reqparse import ParseResult
 from markdownify import markdownify
 from opentelemetry import trace
@@ -387,7 +387,6 @@ def commit_request_cancellation(wp) -> bool:
 
 
 class GenerateTemplate(Resource):
-    api: Api
     args: ParseResult
     generation_parameters: GenerationParameters
     gentype = "template"

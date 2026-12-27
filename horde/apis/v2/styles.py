@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from flask import request
@@ -213,35 +213,25 @@ def _style_tags(tags: list[str] | None) -> list[str]:
     return tags.copy()
 
 
-class StyleContractArgs:
-    """Validate the effective style before creation or modification.
+class StyleWrite:
+    """Share parameter preparation, declaration checks and persistence across style writes.
 
     Each style type supplies its generation fields, policy vocabulary and parameter validation.
     Both writes store the same normalized params they validate. An omitted patch field retains
     its stored value.
     """
 
-    api: Api
+    api: Api | None
     warnings: set[WarningMessage] | None
     user: User
     models: list[str]
     style_name: str | None
     args: ParseResult
     generation_parameters: GenerationParameters
+    style_contract_vocabulary: Callable[[], StyleContractVocabulary]
     params: dict[str, Any]
     existing_style: Style | None = None
     """The style being patched. None on a resource that creates styles."""
-
-    def style_contract_vocabulary(self) -> StyleContractVocabulary:
-        """Return what this style type lets a policy talk about.
-
-        Returns:
-            The vocabulary a policy sent to this endpoint is validated against.
-
-        Raises:
-            NotImplementedError: If the style type did not supply one.
-        """
-        raise NotImplementedError("A style type accepting a parameter policy has to supply its vocabulary.")
 
     def validate_parameters(self, validator: ParamValidator) -> None:
         """Validate the effective parameters and prompt for this style type.
@@ -254,7 +244,7 @@ class StyleContractArgs:
         """
         raise NotImplementedError("A style type must validate its parameters and prompt.")
 
-    def parse_type_specific_args(self) -> None:
+    def parse_declarations(self) -> None:
         """Validate this request's policy and template field declarations onto the resource.
 
         Sets ``parameter_policy`` and ``template_fields`` to the JSON to store, or to None when the
@@ -302,7 +292,7 @@ class StyleContractArgs:
                 raise e.BadRequest(reason or "This shared key is invalid.", rc=refusal_code or "SharedKeyInvalid")
         if self.existing_style is None and self.user.deleted:
             raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
-        self.parse_type_specific_args()
+        self.parse_declarations()
 
         if self.style_name is not None and (self.existing_style is None or self.style_name != self.existing_style.name):
             owner = self.user.get_unique_alias()
@@ -352,7 +342,7 @@ class StyleContractArgs:
             # author writes a valid policy, and the models are checked again on that write.
             return None
 
-    def apply_type_specific_args(self, style: Style) -> bool:
+    def apply_declarations(self, style: Style) -> bool:
         """Write the declarations this request carried onto a style.
 
         Args:
@@ -374,7 +364,7 @@ class StyleContractArgs:
         return written
 
 
-class StyleTemplate(StyleContractArgs, Resource):
+class StyleTemplate(StyleWrite, Resource):
     gentype = "template"
 
     def get(self):
@@ -421,7 +411,7 @@ class StyleTemplate(StyleContractArgs, Resource):
             params=self.params,
             sharedkey_id=self.sharedkey.id if self.sharedkey else None,
         )
-        self.apply_type_specific_args(new_style)
+        self.apply_declarations(new_style)
         new_style.create()
         new_style.set_models(self.models)
         new_style.set_tags(self.tags)
@@ -508,7 +498,7 @@ class SingleStyleTemplateGet(Resource):
         return self.get_existing_style(style)
 
 
-class SingleStyleTemplate(StyleContractArgs, SingleStyleTemplateGet):
+class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
     def patch(self, style_id):
         # The patch parser rather than the creation one: its arguments have no defaults, so a field
         # the request left out arrives as None and is left alone instead of being reset to the value
@@ -546,7 +536,7 @@ class SingleStyleTemplate(StyleContractArgs, SingleStyleTemplateGet):
         if self.args.params is not None:
             self.existing_style.params = self.params
             style_modified = True
-        if self.apply_type_specific_args(self.existing_style):
+        if self.apply_declarations(self.existing_style):
             style_modified = True
         if len(self.models) > 0:
             style_modified = True

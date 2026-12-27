@@ -13,15 +13,14 @@ from horde.apis.v2.styles import (
     STYLE_MODIFY_METHODS,
     SingleStyleTemplate,
     SingleStyleTemplateGet,
-    StyleContractArgs,
     StyleTemplate,
+    StyleWrite,
     api,
     clear_cached_responses,
     request_carries_a_user_key,
     style_read_cache_keys,
 )
 from horde.classes.base.style import StyleExample
-from horde.classes.base.style_contract import StyleContractVocabulary
 from horde.database import functions as database
 from horde.flask import cache, db
 from horde.limiter import limiter
@@ -29,9 +28,10 @@ from horde.logger import logger
 from horde.validation import ParamValidator
 
 
-class ImageStyleContractArgs(StyleContractArgs):
-    """Supplies the image params vocabulary to the shared contract argument handling."""
+class ImageStyleWrite(StyleWrite):
+    """Supply the image generation rules for style creation and modification."""
 
+    style_contract_vocabulary = staticmethod(image_style_contract_vocabulary)
     generation_parameters = image_parameters
 
     def validate_parameters(self, validator: ParamValidator) -> None:
@@ -44,17 +44,9 @@ class ImageStyleContractArgs(StyleContractArgs):
         validator.check_for_special()
         validator.validate_image_prompt(validator.prompt)
 
-    def style_contract_vocabulary(self) -> StyleContractVocabulary:
-        """Return what an image style's parameter policy may talk about.
-
-        Returns:
-            The image vocabulary.
-        """
-        return image_style_contract_vocabulary()
-
 
 ## Styles
-class ImageStyle(ImageStyleContractArgs, StyleTemplate):
+class ImageStyle(ImageStyleWrite, StyleTemplate):
     gentype = "image"
 
     get_parser = reqparse.RequestParser()
@@ -142,7 +134,7 @@ class ImageStyle(ImageStyleContractArgs, StyleTemplate):
         return super().post()
 
 
-class SingleImageStyle(ImageStyleContractArgs, SingleStyleTemplate):
+class SingleImageStyle(ImageStyleWrite, SingleStyleTemplate):
     gentype = "image"
 
     @cache.cached(timeout=30, unless=request_carries_a_user_key)

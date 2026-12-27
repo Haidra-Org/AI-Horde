@@ -732,9 +732,6 @@ class TextAsyncGenerate(GenerateTemplate):
         Args:
             fitted_context_length: The context length the request runs under.
         """
-        # Copied before writing, since self.params may still be the parsed request body; the quote,
-        # the hash and the waiting prompt all read the params back off self.
-        self.params = dict(self.params)
         self.params[MAX_CONTEXT_LENGTH_PARAMETER] = fitted_context_length
 
     def count_context_fit(self, outcome: ContextFitOutcome) -> None:
@@ -1259,7 +1256,7 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         chat_request = self.chat_request
         text_params = build_text_params(chat_request)
         # Checked against the text params model, so a chat request accepts exactly the ranges a text request does.
-        self.generation_parameters.model.validate(text_params, self.api.refresolver, self.api.format_checker)
+        self.generation_parameters.validate(text_params, self.api)
         self.messages = serialize_messages(chat_request)
         self.chat_extras = build_stored_chat_extras(chat_request)
         horde_options = chat_request.horde
@@ -1494,8 +1491,6 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         requested_max_length = self.params.get(MAX_LENGTH_PARAMETER, DEFAULT_MAX_LENGTH)
         if largest_declared_max_length is None or requested_max_length <= largest_declared_max_length:
             return
-        # Copied before writing, since self.params may still be the parsed request body.
-        self.params = dict(self.params)
         self.params[MAX_LENGTH_PARAMETER] = largest_declared_max_length
         metrics.chat_max_length_lowered.add(
             1,

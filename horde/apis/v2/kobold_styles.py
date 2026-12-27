@@ -13,21 +13,21 @@ from horde.apis.v2.styles import (
     STYLE_MODIFY_METHODS,
     SingleStyleTemplate,
     SingleStyleTemplateGet,
-    StyleContractArgs,
     StyleTemplate,
+    StyleWrite,
     api,
     request_carries_a_user_key,
 )
-from horde.classes.base.style_contract import StyleContractVocabulary
 from horde.flask import cache
 from horde.limiter import limiter
 from horde.logger import logger
 from horde.validation import ParamValidator
 
 
-class TextStyleContractArgs(StyleContractArgs):
-    """Supplies the text params vocabulary to the shared contract argument handling."""
+class TextStyleWrite(StyleWrite):
+    """Supply the text generation rules for style creation and modification."""
 
+    style_contract_vocabulary = staticmethod(text_style_contract_vocabulary)
     generation_parameters = text_parameters
 
     def validate_parameters(self, validator: ParamValidator) -> None:
@@ -36,21 +36,14 @@ class TextStyleContractArgs(StyleContractArgs):
         Args:
             validator: The validator for the proposed style.
         """
-        self.warnings = validator.validate_text_params()
+        # Text style responses historically omit the warnings field when there are none.
+        self.warnings = validator.validate_text_params() or None
         validator.check_for_special()
         validator.validate_text_prompt(validator.prompt)
 
-    def style_contract_vocabulary(self) -> StyleContractVocabulary:
-        """Return what a text style's parameter policy may talk about.
-
-        Returns:
-            The text vocabulary.
-        """
-        return text_style_contract_vocabulary()
-
 
 ## Styles
-class TextStyle(TextStyleContractArgs, StyleTemplate):
+class TextStyle(TextStyleWrite, StyleTemplate):
     gentype = "text"
 
     get_parser = reqparse.RequestParser()
@@ -139,7 +132,7 @@ class TextStyle(TextStyleContractArgs, StyleTemplate):
         return super().post()
 
 
-class SingleTextStyle(TextStyleContractArgs, SingleStyleTemplate):
+class SingleTextStyle(TextStyleWrite, SingleStyleTemplate):
     gentype = "text"
 
     @cache.cached(timeout=30, unless=request_carries_a_user_key)

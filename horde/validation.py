@@ -99,7 +99,7 @@ class ParamValidator:
     user: User
     key_grants_special: bool
     """Whether the key permits the special role. The account role is checked only for special models."""
-    warnings = set()
+    warnings: set[WarningMessage]
 
     def __init__(self, prompt: str, models: list[str], params: dict[str, Any], user: User, key_grants_special: bool = True) -> None:
         self.prompt = prompt
@@ -109,11 +109,15 @@ class ParamValidator:
         self.key_grants_special = key_grants_special
         self.warnings = set()
 
-    def validate_base_params(self):
-        pass
+    def validate_text_params(self) -> set[WarningMessage]:
+        """Check text generation limits, sampler order and stop sequences.
 
-    def validate_text_params(self):
-        self.validate_base_params()
+        Returns:
+            Warnings collected for this request.
+
+        Raises:
+            horde.exceptions.BadRequest: If a parameter combination cannot be served.
+        """
         if self.params.get("max_context_length", 2048) < self.params.get("max_length", 80):
             raise e.BadRequest("You cannot request more tokens than your context length.", rc="TokenOverflow")
         if "sampler_order" in self.params and len(set(self.params["sampler_order"])) < 7:
@@ -130,6 +134,8 @@ class ParamValidator:
                 total_stop_seq_len += len(seq)
             if total_stop_seq_len > 2000:
                 raise e.BadRequest("Your total stop sequence length exceeds the allowed limit (2000 chars).", rc="ExcessiveStopSequence")
+
+        return self.warnings
 
     def get_set_solver_knobs(self):
         """Returns the solver knobs this request set, keyed as the shared constraints table names them.
@@ -212,8 +218,15 @@ class ParamValidator:
                 rc="ControlStrengthOutOfRange",
             )
 
-    def validate_image_params(self):
-        self.validate_base_params()
+    def validate_image_params(self) -> set[WarningMessage]:
+        """Check image settings against model requirements and sampler constraints.
+
+        Returns:
+            Warnings for supported settings outside the model recommendations.
+
+        Raises:
+            horde.exceptions.BadRequest: If the requested settings cannot be served.
+        """
         for model_req_dict in [model_reference.get_model_requirements(m) for m in self.models]:
             if "clip_skip" in model_req_dict and model_req_dict["clip_skip"] != self.params.get("clip_skip", 1):
                 self.warnings.add(WarningMessage.ClipSkipMismatch)

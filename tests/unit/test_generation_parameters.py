@@ -17,8 +17,14 @@ from horde.apis.v2.stable import image_parameters
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
 from horde.sampler_work_policy import sampler_work_request_from_payload
 from horde.utils import parse_image_seed
+from horde.validation import ParamValidator
 
 pytestmark = pytest.mark.unit
+
+
+def test_text_validator_returns_request_local_warnings() -> None:
+    validator = ParamValidator(prompt="test", models=[], params={}, user=Mock())
+    assert validator.validate_text_params() == set()
 
 
 def test_image_integers_reach_sampler_accounting_as_integers() -> None:

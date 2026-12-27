@@ -34,7 +34,22 @@ class GenerationParameters:
 
     model: Model | OrderedModel
 
-    def prepare_style(self, parameters: Mapping[str, Any], api: Api, *, stored_style_name: str | None = None) -> dict[str, Any]:
+    def validate(self, parameters: Mapping[str, Any], api: Api | None) -> None:
+        """Check params arriving outside a native generation request, such as chat or a style.
+
+        Args:
+            parameters: The parameters the service will interpret.
+            api: RESTX API supplying the nested model registry and format checks.
+
+        Raises:
+            RuntimeError: If the resource has no API to resolve its models.
+            BadRequest: If the generation schema rejects a field.
+        """
+        if api is None:
+            raise RuntimeError("Generation parameter validation requires a registered RESTX API.")
+        self.model.validate(parameters, api.refresolver, api.format_checker)
+
+    def prepare_style(self, parameters: Mapping[str, Any], api: Api | None, *, stored_style_name: str | None = None) -> dict[str, Any]:
         """Validate a style against the generation model before merging or interpreting it.
 
         Style schemas omit some generation fields and permit extensions. The generation model
@@ -55,7 +70,7 @@ class GenerationParameters:
         candidate = deepcopy(dict(parameters))
         candidate.pop(CLIENT_OWNED_PARAMETER, None)
         try:
-            self.model.validate(candidate, api.refresolver, api.format_checker)
+            self.validate(candidate, api)
             return self.normalize(candidate)
         except BadRequest as error:
             payload = getattr(error, "data", {})

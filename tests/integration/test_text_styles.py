@@ -98,6 +98,7 @@ def created_style(
     """
     response = client.post("/api/v2/styles/text", json=body, headers=request_headers)
     assert response.status_code == 200, response.get_data(as_text=True)
+    assert "warnings" not in response.get_json()
     style_id = response.get_json()["id"]
     try:
         yield style_id
