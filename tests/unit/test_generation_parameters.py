@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+import sys
+from unittest.mock import Mock
+
 import pytest
 
 from horde import exceptions as e
 from horde.apis.v2.kobold import text_parameters
 from horde.apis.v2.stable import image_parameters
+from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
 from horde.sampler_work_policy import sampler_work_request_from_payload
+from horde.utils import parse_image_seed
 
 pytestmark = pytest.mark.unit
 
@@ -44,3 +49,35 @@ def test_invalid_stored_steps_are_never_truncated_or_coerced(steps: object) -> N
     with pytest.raises(e.BadRequest) as refusal:
         image_parameters.normalize({"steps": steps})
     assert "params.steps" in refusal.value.specific
+
+
+@pytest.mark.parametrize(
+    "seed", ["0", "00042", "\uff11\uff12", "abc", "text with \U0001f3b2", "4294967295", "4294967296", str(2**96), "x" * 501]
+)
+def test_seed_conversion_preserves_the_legacy_high_word(seed: str) -> None:
+    expected = int(seed) if seed.isdigit() else int.from_bytes(seed.encode(), "little")
+    while expected >= 2**32:
+        expected >>= 32
+    assert parse_image_seed(seed) == expected
+    assert image_parameters.normalize({"seed": seed})["seed"] == seed
+
+
+def test_seed_digit_limit_is_respected_without_changing_it() -> None:
+    limit = sys.get_int_max_str_digits()
+    if not limit:
+        pytest.skip("This interpreter has no digit limit")
+    with pytest.raises(e.BadRequest) as refusal:
+        image_parameters.normalize({"seed": "9" * (limit + 1)})
+    assert refusal.value.rc == "BadSeed"
+
+
+def test_chat_seed_is_independent_of_image_seed_parsing() -> None:
+    assert text_parameters.normalize({"seed": 0})["seed"] == 0
+
+
+def test_random_seeds_are_drawn_only_for_unspecified_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("horde.classes.stable.waiting_prompt.get_random_seed", lambda count: count + 100)
+    prompt = Mock(spec=ImageWaitingPrompt, n=2)
+    assert ImageWaitingPrompt.seed_to_int(prompt, None) == 102
+    assert ImageWaitingPrompt.seed_to_int(prompt, "") == 102
+    assert ImageWaitingPrompt.seed_to_int(prompt, 0) == 0

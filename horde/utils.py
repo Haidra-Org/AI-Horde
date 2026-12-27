@@ -133,6 +133,25 @@ def get_interrogation_form_expiry_date():
     return datetime.utcnow() + dateutil.relativedelta.relativedelta(minutes=+3)
 
 
+def parse_image_seed(seed: str) -> int:
+    """Convert a nonempty seed to the most significant 32-bit word of its legacy representation.
+
+    Args:
+        seed: A digit string or arbitrary text encoded as little-endian UTF-8 bytes.
+
+    Returns:
+        The same seed as repeatedly discarding low 32-bit words, in a single shift.
+
+    Raises:
+        ValueError: If the interpreter cannot convert the supplied digits or encode the text.
+    """
+    number = int(seed) if seed.isdigit() else int.from_bytes(seed.encode(), "little")
+    if not number:
+        return 0
+    high_word_index = (number.bit_length() - 1) // 32
+    return number >> (32 * high_word_index)
+
+
 def get_random_seed(start_point=0):
     """Generated a random seed, using a random number unique per node"""
     return random.randint(start_point, 2**32 - 1)

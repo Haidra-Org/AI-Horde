@@ -52,7 +52,7 @@ from horde.sampler_work_policy import (
     maximum_request_trajectory_steps_for_work_budget,
     sampler_work_request_from_payload,
 )
-from horde.utils import get_random_seed
+from horde.utils import get_random_seed, parse_image_seed
 
 if TYPE_CHECKING:
     from horde.classes.stable.processing_generation import ImageProcessingGeneration
@@ -387,16 +387,20 @@ class ImageWaitingPrompt(WaitingPrompt):
         finally:
             wp_activate_post_super_duration.record(time.monotonic() - _t_post, {})
 
-    def seed_to_int(self, s=None):
-        if isinstance(s, int):
-            return s
-        if s is None or s == "":
+    def seed_to_int(self, seed: str | int | None = None) -> int:
+        """Resolve an image seed, drawing a random value only for an absent or empty seed.
+
+        Args:
+            seed: The submitted string or a previously resolved integer.
+
+        Returns:
+            The seed to use for generation.
+        """
+        if isinstance(seed, int):
+            return seed
+        if seed is None or seed == "":
             return get_random_seed(self.n)
-        n = abs(int(s) if s.isdigit() else int.from_bytes(s.encode(), "little"))
-        while n >= 2**32:
-            n = n >> 32
-        # logger.debug([s,n])
-        return n
+        return parse_image_seed(seed)
 
     def calculate_extra_kudos_burn(self, kudos):
         """I have to extend this function for the stable cost, to add an extra cost when it's an img2img

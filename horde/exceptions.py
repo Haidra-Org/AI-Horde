@@ -149,6 +149,7 @@ KNOWN_RC = [
     "BetaComparisonFault",
     "BadCFGDecimals",
     "BadCFGNumber",
+    "BadSeed",
     "BadClientAgent",
     "SpecialMissingPayload",
     "SpecialForbidden",

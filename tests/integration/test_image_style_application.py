@@ -853,6 +853,11 @@ class TestImageStyleTemplateFields:
 class TestImageDryRunResolvedRequest:
     """What a dry run returns alongside the quote."""
 
+    def test_unconvertible_seed_is_a_client_error(self, client: FlaskClient, request_headers: dict[str, str]) -> None:
+        response = post_dry_run(client, request_headers, params={"seed": "\u00b2"})
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert response.get_json()["rc"] == "BadSeed"
+
     def test_whole_numbers_in_float_form_resolve_to_integers(self, client, request_headers: dict[str, str]) -> None:
         params = {"steps": 17.0, "width": 512.0, "height": 512.0, "n": 2.0}
         response = post_dry_run(client, request_headers, params=params)
