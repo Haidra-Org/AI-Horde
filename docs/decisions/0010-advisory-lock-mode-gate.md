@@ -11,6 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Gate mode pins and transitions on an advisory lock
 
+> **Historical decision.** The cutover is complete. Shadow mode and its advisory lock have been retired.
+> See [deployment checks](../how-to/kudos_ledger_operations.md#deployment-checks) for upgrades.
+
 ## Context and Problem Statement
 
 The shadow cutover ([ADR 5](0005-shadow-mode-cutover.md)) requires every mutation transaction to pin the

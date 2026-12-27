@@ -11,6 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Cut over through a temporary shadow mode
 
+> **Historical decision.** The cutover is complete. Shadow mode and its advisory lock have been retired.
+> See [deployment checks](../how-to/kudos_ledger_operations.md#deployment-checks) for upgrades.
+
 ## Context and Problem Statement
 
 Moving balance ownership from inline mutation to the serialized projector changes who writes `users.kudos` for
@@ -38,7 +41,7 @@ New and migrated installations start in `shadow` mode, recorded on the single `k
 Business methods emit the same typed events in both modes. What differs is ownership of the materialized
 change and the applied flag chosen by the two emission primitives:
 
-- In `shadow`, `horde/database/kudos_legacy_projection.py` performs the historical inline mutation and the
+- In `shadow`, the temporary compatibility projector performs the historical inline mutation and the
   rows are written `applied = true`, giving audit evidence without replaying a movement that already reached
   its target. That projector also owns trust promotion and the escrow drain
   ([ADR 8](0008-trust-promotion-in-the-projector.md)), so shadow changes no balance the old code would not.

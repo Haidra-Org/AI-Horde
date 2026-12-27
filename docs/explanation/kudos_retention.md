@@ -67,7 +67,7 @@ commits late still lands in the partition of its write time. A unit is eligible 
 is older than its dataset's window. A weekly partition is one unit. The legacy partition is processed sub-range by
 sub-range, and it is dropped only once its last sub-range is ready. A transaction that is still open cannot write
 into a range whose upper bound is a whole window in the past. Eligibility by age therefore does not need a writer
-barrier, sequence sealing or a drain under the mode gate. The drop still recounts the rows, because a clock fault, or
+barrier, sequence sealing or a drain. The drop still recounts the rows, because a clock fault, or
 a reference time moved forward on a live database, can put a row into a range that the age argument treats as closed.
 
 Two policy numbers shape retention. The online window, per dataset, is how long exact rows stay queryable. It can be
@@ -160,7 +160,7 @@ and their partitions stay online.
 
 The design has these properties:
 
-- Removal without a writer barrier. Removal by age leaves producers, the projector and the mode gate as they are.
+- Removal without a writer barrier. Removal by age leaves producers and the projector as they are.
 - Resumable from the catalog. Every transition is recorded, so a crash or restart continues from the last committed
   state.
 - Proven drops. A partition is dropped only after its replacement is committed and checked, and a recount before

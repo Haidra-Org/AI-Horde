@@ -18,21 +18,16 @@ Topics: [accounting](../topics.md#accounting), [kudos](../topics.md#kudos)
 <!-- END GENERATED: topics -->
 
 Kudos changes are recorded as events and applied to stored balances and statistics. This reference specifies how
-to write those events, authorize spending and read balances under each accounting mode. For design rationale, read
+to write those events, authorize spending and read balances. For design rationale, read
 [Kudos accounting, projection, and concurrency](../explanation/kudos_accounting.md). For deployment and incident
 procedures, follow [Kudos ledger operations](../how-to/kudos_ledger_operations.md).
 
-## Source of truth by mode
+## Source of truth
 
-| Concern | `shadow` mode | `ledger` mode |
-| --- | --- | --- |
-| Accepted currency movement | Append `kudos_ledger` row with `applied = true` | Append `kudos_ledger` row with `applied = false` |
-| Accepted display/counter movement | Append `kudos_stat_events` row with `applied = true` | Append `kudos_stat_events` row with `applied = false` |
-| Materialized mutation owner | `kudos_legacy_projection` applies the historical inline change | `apply_pending_kudos` folds events asynchronously |
-| Spend authorization | Payer lock plus `available_kudos` and reservations | Payer lock plus `available_kudos` and reservations |
-| Ordinary balance reads | Materialized column, current after the transaction | Materialized column, eventually consistent |
-| Audit/replay role | Forward audit. The opening balance predates it | Authoritative post-cutover movement history |
-| Default | Yes, for new/migrated installations | No. An operator must cut over explicitly |
+Request transactions append currency movements to `kudos_ledger` and counter movements to `kudos_stat_events`.
+Both start with `applied = false`. The projector (`apply_pending_kudos`) updates balances and counters and marks
+the claimed rows applied in one transaction. Ordinary reads are eventually consistent. Spend authorization
+uses the payer lock, `available_kudos` and reservations.
 
 The existing balance at first deployment is the opening position. The ledger contains deltas from deployment onward.
 Changes before deployment are not reconstructed in the ledger.
@@ -49,7 +44,7 @@ Changes before deployment are not reconstructed in the ledger.
 | Projection | A denormalized current value maintained from postings for inexpensive reads. |
 | Hold/reservation | A temporary claim against one payer's available kudos. It is neither a debit nor a credit. |
 | Fold | Apply a batch of event rows to stored balances and statistics in a projection transaction. |
-| Applied | The posting was included in a committed projection transaction, or was projected inline in shadow mode. |
+| Applied | The stored balance or counter already reflects the event. The projector skips these rows. |
 | Available balance | Conservative spend capacity after floor, active reservations, and unreserved queued debits. |
 | Effective balance | Materialized balance plus all committed unapplied currency deltas, clamped to the account floor. |
 
@@ -64,7 +59,6 @@ Changes before deployment are not reconstructed in the ledger.
 | `KudosReservation` / `kudos_reservations` | Payer holds for upfront work and transfers | User ownership foreign key with `ON DELETE CASCADE` | Unique `business_id`; positive original amount; non-negative remaining amount; active-user partial index |
 | `KudosBalanceSnapshot` / `kudos_balance_snapshots` | User-currency reconciliation baseline | User ownership foreign key with `ON DELETE CASCADE` | One row per snapshot/user; records balance, escrow, and visible applied totals |
 | `KudosSnapshotInvalidation` / `kudos_snapshot_invalidations` | Interval of snapshot creation times whose baselines a checkpoint rebuild made unusable | Operational state | One row per recheckpoint that deleted checkpoints. Reconciliation refuses a snapshot created inside any interval |
-| `KudosLedgerControl` / `kudos_ledger_control` | Single-row mutation-mode control | Installation state | ID 1; `shadow` or `ledger`; non-null change time |
 | `KudosLedgerApplierState` / `kudos_ledger_applier_state` | Projector heartbeat | Operational state only | ID 1; not a watermark and not used for exactly-once folding |
 | `KudosStatRollup` / `kudos_stat_rollups` | Statistic events of retired partitions, summed per UTC day and attribution key | Authoritative history. User, worker and team IDs are audit references without foreign keys | Unique over day, attribution columns and `source_range`, with NULLs not distinct |
 | `KudosStatQuarantine` / `kudos_stat_quarantine` | Quarantined statistic events moved unchanged out of retired partitions | Audit references without foreign keys. Rows do not expire | `id` is the original event ID, not a sequence |
@@ -75,7 +69,7 @@ Changes before deployment are not reconstructed in the ledger.
 
 The mapped accounting models use SQLAlchemy 2 `Mapped`/`mapped_column` attributes. Runtime dialect operations are
 confined to typed helpers: advisory locks and isolation in `horde/database/kudos_db.py`, counter upserts in
-`horde/database/kudos_counters.py`, and legacy mode behavior in `horde/database/kudos_legacy_projection.py`. Raw DDL
+`horde/database/kudos_counters.py`. Raw DDL
 belongs in the versioned migration file, not request code. The SQLAlchemy mypy plugin checks the accounting model
 surface in CI.
 
@@ -114,7 +108,6 @@ meaning as their currency counterparts. The remaining fields define a counter pr
 
 | Enum | Values/role |
 | --- | --- |
-| `KudosLedgerMode` | `shadow`, `ledger` |
 | `KudosUnit` | `kudos`, `things`, `count` |
 | `KudosStatRecord` | `user_kudos`, `worker_kudos`, `last_active` |
 | `KudosStatEventQuarantineReason` | Closed reason codes for deterministic statistic-event isolation |
@@ -169,8 +162,7 @@ All new or modified kudos code must obey these rules.
    spend.
 7. **Do not fund from pending credits.** `available_kudos` deliberately ignores them. Changing that rule requires a
    proof covering credit rollback, event ordering, and projector failure.
-8. **Preserve mode ownership.** Business code emits events in both modes and delegates temporary inline behavior to
-   `kudos_legacy_projection`. Do not add mode branches to endpoints or settlement methods.
+8. **Keep one projection writer.** Business code emits events. Only the projector updates balances and counters.
 9. **Record non-linear compatibility behavior.** If a rule floors, caps, forgives, or otherwise changes the requested
    signed delta, emit the difference as its own typed posting so replay matches the projection.
 10. **Capture historical dimensions at emission.** Team membership and similar attribution must be stamped on the
@@ -184,7 +176,7 @@ All new or modified kudos code must obey these rules.
     spend path also needs concurrent overspend coverage. A new retryable path needs replay/conflict coverage.
 
 Direct materialized assignments are allowed only for initial data/bootstrap before an accounting movement exists,
-or inside the shadow/projector/reconciliation implementation described here. A test fixture that needs an opening
+or inside the projector/reconciliation implementation described here. A test fixture that needs an opening
 balance should assign it directly and commit rather than creating misleading ledger history.
 
 ## Producer inventory
@@ -197,14 +189,14 @@ This is the inventory of paths that create user currency or kudos-derived projec
 | Image/text generation settlement or cancellation settlement | Requester `GENERATION` debit; owner spendable/escrow credit; worker kudos/contribution/fulfilment; user records; team aggregates | `ProcessingGeneration.record`, `WorkerTemplate.record_contribution`, `User.record_usage`, `User.record_contributions` |
 | Interrogation form settlement/cancellation | Same currency pattern for requester/worker owner plus interrogation worker counters | `InterrogationForms.record`, `InterrogationWorker.record_contribution` |
 | Worker uptime interval | Owner `UPTIME_REWARD` spendable/escrow credit and worker display/stat credit | `WorkerTemplate.record_uptime`, `User.record_uptime` |
-| Trust threshold crossing | `EVALUATION_PROMOTION` escrow debit and spendable credit, plus the user `accumulated` statistic event | Projector promotion/drain helpers; shadow compatibility projector |
+| Trust threshold crossing | `EVALUATION_PROMOTION` escrow debit and spendable credit, plus the user `accumulated` statistic event | Projector promotion/drain helpers |
 | User transfer | Paired `TRANSFER` source debit/destination credit, transfer log, payer reservation | `transfer_kudos` and username/API-key wrappers |
 | Monthly/recurring grant | `AWARD` user credit | `User.modify_monthly_kudos`, `User.receive_monthly_kudos` |
 | Rating/aesthetic reward | `AWARD` user credit | Stable API rating/aesthetic endpoints |
 | KoboldAI or other application award | `AWARD` user credit | Kobold and base API award endpoints |
-| Style-owner reward | `STYLE_REWARD` user credit and user style record, for the part of the surcharge the activation debit collected | `User.record_style`, called by `_credit_style_authors` in ledger mode and `project_style_reward` in shadow mode |
+| Style-owner reward | `STYLE_REWARD` user credit and user style record, for the part of the surcharge the activation debit collected | `User.record_style`, called by `_credit_style_authors` |
 | Administrator adjustment | `ADMIN_ADJUSTMENT` signed user delta | User administration API through `User.modify_kudos` |
-| Minimum-balance forgiveness | Already-applied `FLOOR_ADJUSTMENT` user credit | User projection helper in shadow mode; `_apply_user_deltas` in ledger mode |
+| Minimum-balance forgiveness | Already-applied `FLOOR_ADJUSTMENT` user credit | `_apply_user_deltas` |
 | Reconciliation repair | Deterministic `RECONCILIATION` user spendable/escrow delta and its idempotency key. Refused with `ValueError` when the snapshot is older than the key lifetime, and with `StaleCheckpointsError` while a currency retention unit is blocked with `late rows` or `online drift since export` or when the snapshot was created inside a `kudos_snapshot_invalidations` interval | `reconcile_balances(..., apply_repairs=True)` |
 
 `User.modify_kudos` also emits the matching per-action user-kudos statistics event. `WorkerTemplate.modify_kudos`
@@ -243,9 +235,7 @@ Two interrogation contracts in that table correct the behaviour of the inline im
 
 A surcharge forgiven by the floor is not credited to the style's author, because the requester did not pay any of it
 and crediting it would create currency. The floor difference is computed per user per batch, so a requester's credits
-in the same batch reduce what the floor forgives. In shadow mode the same attribution runs inline during activation,
-from the floor adjustment returned by `User.modify_kudos`. In ledger mode that return value is zero and only the
-applier credits the author, so an author is not credited twice for one request.
+in the same batch reduce what the floor forgives. Only the projector credits the author.
 
 Currency rows and statistic rows are each claimed in a bounded batch. A single event may cross a batch boundary.
 Any event-wide side effect must query for remaining unapplied rows instead of assuming that a batch contains the
@@ -267,7 +257,7 @@ because account currency, queue priority, worker attribution, job price, and sha
 | Queue priority for image/text | `user.kudos` copied to `waiting_prompt.extra_priority` at activation | Snapshot of a projection that may lag. Queue ordering then uses `extra_priority` |
 | Queue priority for interrogation | `user.kudos` copied to `interrogations.extra_priority` at construction | Snapshot of a projection that may lag |
 | Stable worker's secondary upfront eligibility check | materialized `waiting_prompt.user.kudos` minus floor | Eventually consistent legacy recheck. The initial admission hold prevents overspend, but lag may briefly change scheduling eligibility |
-| User details, login/welcome, status and ordinary API display | materialized `user.kudos`/`evaluating_kudos` | Eventually consistent in ledger mode |
+| User details, login/welcome, status and ordinary API display | materialized `user.kudos`/`evaluating_kudos` | Eventually consistent |
 | Award endpoints returning `new_kudos` | generally materialized `user.kudos` | May return the pre-projection value unless the endpoint explicitly uses `effective_kudos` |
 | User listing/sorting and inactive-account heuristics | materialized `User.kudos` | Eventually consistent. Intended for administrative and read-model behavior, not spend admission |
 | Trust promotion | materialized `evaluating_kudos` inside the serialized projector | Evaluated after the fold. The final qualifying event promotes without another request |
@@ -288,9 +278,9 @@ interchangeable.
 | `user_stats` | User per-action kudos breakdown returned by user detail paths |
 | `user_records` | User usage/contribution/request/fulfilment records, contributor queries, statistics endpoints |
 | `users.last_active` | Account activity and stale-account lifecycle logic |
-| Applier heartbeat and queue/reservation ages | Quorum-node metrics, operator status command, cutover gates. Node-local `/api/v2/status/heartbeat` excludes these shared-database signals |
+| Applier heartbeat and queue/reservation ages | Quorum-node metrics, operator status command. Node-local `/api/v2/status/heartbeat` excludes these shared-database signals |
 
-All of these can lag in ledger mode. Consumers that need transaction-local proof of an accepted event should inspect
+All of these can lag. Consumers that need transaction-local proof of an accepted event should inspect
 the event or result that they created. They should not force the projector or assume a refreshed aggregate.
 
 ### Excluded kudos-like state
@@ -328,18 +318,16 @@ every term.
 
 | Primitive | Scope | Acquired by | Purpose |
 | --- | --- | --- | --- |
-| Applier advisory transaction lock | Installation | Projector and mode transition | At most one database projector. Serializes the final drain with projection |
+| Applier advisory transaction lock | Installation | Projector | At most one database projector |
 | Payer advisory transaction lock | User ID | Reservations/transfers/admission | Prevent concurrent promises from overspending one payer without locking recipients |
 | Reconciliation advisory transaction lock | Installation | Repair mode | Prevent concurrent compensation emitters |
-| Mode-gate advisory transaction lock (shared) | Mutation transaction | `get_kudos_ledger_mode` | Pin mode until the writer commits |
-| Mode-gate advisory transaction lock (exclusive) | Installation | `set_kudos_ledger_mode` | Delays the ownership change until every writer that read the old mode has committed. Fair queueing keeps new pins from starving a waiting transition |
 | Event-row `FOR UPDATE SKIP LOCKED` | Bounded batch | Projector; worker deletion for that worker | Claim exact unapplied work without a watermark. Serialize worker deletion before child-counter writes |
 | Projection-target `FOR KEY SHARE` | Claimed users/workers | Projector | Prevent target deletion between validation and foreign-key child insertion without blocking ordinary non-key updates |
 | Reservation-row `FOR UPDATE` | Business ID | Consume/release | Serialize hold depletion/release |
 | Repeatable-read transaction | Snapshot/reconciliation command | Reconciliation helpers | Observe balances and applied totals from one consistent database snapshot |
 | Retention advisory session lock | Installation | `run_retention_tick`, `reconcile_archive_catalog` and the retention operator commands | At most one retention tick at a time. It is held on a dedicated autocommit connection, so a long export does not keep a transaction open. The archive reconciliation takes it only for its catalog updates, after its listing, and waits up to `RECONCILIATION_LOCK_WAIT` for it |
 
-The required accounting lock order is the applier lock before the exclusive mode-gate lock. Projection targets are
+Projection targets are
 visited in stable ID order. Code that needs another accounting lock must document where it fits before it is merged.
 The legacy `USE_SQLITE` runtime mode short-circuits PostgreSQL advisory locks and therefore cannot validate these
 concurrency properties.
@@ -350,7 +338,7 @@ concurrency properties.
 - Deterministically malformed statistic events are quarantined by business-event ID. Unrelated events in the batch
   are still folded. An infrastructure failure rolls back the whole cycle.
 - A row is selected by `applied = false`. It is not selected by `id > watermark`.
-- A stopped projector delays work and does not lose it. Restore the projector and drain in ledger mode.
+- A stopped projector delays work and does not lose it. Restore the projector and drain.
 - A transfer hold remains active until both sides of the event are materialized, even when a batch splits the event.
 - When a trusted user has positive escrow and a promotion pair is not in flight, a later projector cycle drains the
   escrow by emitting the escrow-debit/spendable-credit pair.
@@ -358,8 +346,6 @@ concurrency properties.
 - A snapshot records both opening columns and the applied totals visible at that instant.
 - Reconciliation excludes prior `RECONCILIATION` entries from its movement baseline and emits one deterministic repair
   event per snapshot/user.
-- The ledger-to-shadow transition holds the applier lock, waits for ledger-mode writers, drains the final tail, and
-  changes mode in one transaction.
 - Applied currency and statistic history stays online for the retention window. After the window, the retention job
   removes a partition only once its replacement is committed. See [event retention](#event-retention).
 
@@ -860,13 +846,12 @@ row count. A steady queue can be healthy under load, while one old row or hold c
 
 | Responsibility | File | Symbols |
 | --- | --- | --- |
-| Models, event context, mode control and event emission | `horde/classes/base/kudos.py` | `KudosLedger`, `KudosStatEvent`, `kudos_event`, `set_kudos_ledger_mode`, `emit_kudos_ledger_entry`, `emit_kudos_stat_event` |
+| Models, event context and event emission | `horde/classes/base/kudos.py` | `KudosLedger`, `KudosStatEvent`, `kudos_event`, `emit_kudos_ledger_entry`, `emit_kudos_stat_event` |
 | Bounded projection, trust promotion, floor recording and health | `horde/database/kudos_ledger.py` | `apply_pending_kudos`, `kudos_applier_health` |
 | Available/effective balances and hold lifecycle | `horde/database/kudos_reservations.py` | `available_kudos`, `effective_kudos`, `reserve_kudos`, `consume_reservation`, `release_reservation` |
 | Repeatable-read snapshots, drift and compensating repairs | `horde/database/kudos_reconciliation.py` | `create_balance_snapshot`, `reconcile_balances` |
-| Advisory locks and transaction isolation | `horde/database/kudos_db.py` | `acquire_applier_lock`, `acquire_payer_lock`, `acquire_mode_pin`, `acquire_mode_gate_exclusive`, `begin_repeatable_read` |
-| Atomic counter upserts by database dialect | `horde/database/kudos_counters.py` | `increment_counter`, `increment_counters` |
-| Temporary shadow-mode inline projection and cutover deletion boundary | `horde/database/kudos_legacy_projection.py` | `project_user_balance`, `project_user_escrow`, `project_trust_promotion`, `project_style_reward` |
+| Advisory locks and transaction isolation | `horde/database/kudos_db.py` | `try_acquire_applier_lock`, `acquire_payer_lock`, `begin_repeatable_read` |
+| Atomic counter upserts by database dialect | `horde/database/kudos_counters.py` | `increment_counters` |
 | User currency and statistic producers | `horde/classes/base/user.py` | `User.modify_kudos`, `User.record_usage`, `User.record_contributions`, `User.record_uptime`, `User.record_style` |
 | Worker display/stat producers and contribution orchestration | `horde/classes/base/worker.py` | `WorkerTemplate.modify_kudos`, `WorkerTemplate.record_contribution`, `WorkerTemplate.record_uptime` |
 | Generation settlement event boundary and reservation cleanup | `horde/classes/base/processing_generation.py` | `ProcessingGeneration.record` |
@@ -874,7 +859,7 @@ row count. A steady queue can be healthy under load, while one old row or hold c
 | Interrogation reservation, settlement and cleanup | `horde/classes/stable/interrogation.py` | `InterrogationForms.record` |
 | Transfer admission, paired postings and idempotency | `horde/database/functions.py` | `transfer_kudos` |
 | Periodic projection and health metrics | `horde/database/threads.py` | `apply_kudos_ledger` |
-| Accounting discriminators and metadata keys | `horde/enums.py` | `KudosEntryType`, `KudosLedgerMode`, `KudosAuditDetail` |
+| Accounting discriminators and metadata keys | `horde/enums.py` | `KudosEntryType`, `KudosAuditDetail` |
 | Initial schema and counter uniqueness | `sql_statements/5.1.0.txt` | SQL migration |
 | Quarantine columns and concurrent drainable-queue index replacement | `sql_statements/5.1.9.txt` | SQL migration. Run with psql autocommit |
 | Retention policy, tick, steps, catalog, health, statements, restore, archive reconciliation, stale upload cleanup, archive audit and disclosure | `horde/database/kudos_retention.py` | `KudosRetentionPolicy`, `KUDOS_RETENTION_POLICY`, `run_retention_tick`, `select_next_unit`, `STEP_TABLE`, `RetentionBlockReason`, `retention_health`, `unblock_unit`, `reattach_partition`, `daily_statement`, `restore_archive_unit`, `audit_archive_metadata`, `audit_archive_contents`, `units_without_archive_objects`, `reconcile_archive_catalog`, `abort_stale_archive_uploads`, `AccountingRetentionDisclosure` |
@@ -884,9 +869,9 @@ row count. A steady queue can be healthy under load, while one old row or hold c
 | Checkpoint plus online tail and repair key lifetime | `horde/database/kudos_reconciliation.py` | `_applied_totals_subquery`, `_refuse_snapshot_older_than_key_lifetime` |
 | Periodic retention tick, archive reconciliation, stale upload cleanup, metrics and log contract lines | `horde/database/threads.py` | `kudos_retention_tick`, `reconcile_kudos_archive_catalog`, `abort_stale_kudos_archive_uploads` |
 | Retention tables, key backfill and partition conversion | `sql_statements/5.1.16.txt` | SQL migration. Run with psql and `ON_ERROR_STOP=1` |
-| Status, drain, snapshot, reconciliation, repair, promotion-statistic backfill, mode, retention, statement and archive restore, evict and audit commands | `tools/kudos_ledger_admin.py` | `main` |
+| Status, drain, snapshot, reconciliation, repair, promotion-statistic backfill, retention, statement and archive restore, evict and audit commands | `tools/kudos_ledger_admin.py` | `main` |
 
-See [Kudos ledger operations](../how-to/kudos_ledger_operations.md) for cutover, rollback and recovery rehearsals.
+See [Kudos ledger operations](../how-to/kudos_ledger_operations.md) for deployment and recovery rehearsals.
 
 ## Regression-test map
 
@@ -898,9 +883,9 @@ See [Kudos ledger operations](../how-to/kudos_ledger_operations.md) for cutover,
 | Concurrent projector exclusion and spend reservation | `test_kudos_safety.py` on PostgreSQL-capable paths |
 | Transfer replay and parameter conflict | `test_kudos_safety.py`, integration kudos endpoint tests |
 | Trust promotion on final qualifying posting | `test_kudos_safety.py`, `test_kudos_ledger.py` |
-| Atomic ledger-to-shadow final drain | `test_kudos_safety.py` |
+| Previously applied history skipped and projection timing checked | `test_kudos_safety.py`, `test_kudos_projection_workload.py` |
 | Snapshot drift, idempotent compensation, floor replay | `test_kudos_safety.py` |
-| Style author credited only the collected surcharge | `test_kudos_ledger.py` (`TestStyleRewardAttribution`), integration `test_text_style_application.py` (`TestTextStyleAuthorCredit`, `TestTextStyleAuthorCreditInShadowMode`) |
+| Style author credited only the collected surcharge | `test_kudos_ledger.py` (`TestStyleRewardAttribution`), integration `test_text_style_application.py` (`TestTextStyleAuthorCredit`) |
 | Remaining activation deadlock retry/failed-session telemetry | `test_wp_activate_deadlock.py` |
 | Image/text/interrogation upfront admission behavior | Integration request-activation tests and `test_kudos_interrogation.py` |
 | Migration idempotency against mapped schema | `test_kudos_safety.py` |
@@ -912,7 +897,7 @@ See [Kudos ledger operations](../how-to/kudos_ledger_operations.md) for cutover,
 
 The unit suite provisions PostgreSQL through testcontainers, so the advisory-lock and concurrent-projector tests
 exercise the real primitives. The legacy `USE_SQLITE` runtime mode short-circuits those locks and is not covered by
-the suite. Before cutover or a recovery rehearsal, run the safety and integration suites as required by the
+the suite. Before deployment or a recovery rehearsal, run the safety and integration suites as required by the
 operations guide.
 
 ## Review checklist for a new kudos change
@@ -927,6 +912,6 @@ operations guide.
 - Does the change introduce another lock? Where does it fit in the documented order?
 - Can a batch split the event, and does any event-wide side effect handle that case?
 - Is every non-linear adjustment represented by a posting?
-- Can the change be rolled back through the supported mode transition without running old code against new holds?
+- Can the previous release process all outstanding reservations and pending events safely?
 - Do tests cover emission, fold, concurrency/retry behavior, and recovery, not merely the final number?
 - Have this reference, the explanation, and the operations guide been updated when the contract changed?

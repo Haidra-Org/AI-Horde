@@ -18,13 +18,13 @@ Topics: [accounting](../topics.md#accounting), [kudos](../topics.md#kudos)
 <!-- END GENERATED: topics -->
 
 When a request spends kudos or a worker earns them, the Horde records the amount and reason in an event table.
-In `ledger` mode, a background task called the projector applies these events to the stored balances and statistics.
+A background task called the projector applies these events to the stored balances and statistics.
 The displayed balance can therefore lag behind recent transactions. Reservations prevent that delay from allowing
 a user to spend the same kudos twice.
 
 This page explains how events and reservations work together, and where their guarantees end. The exact mutation
 rules, field definitions and consumer inventory are in the [kudos accounting reference](../reference/kudos_accounting.md). The
-operator sequence for cutover, rollback, and repair is in
+operator sequence for deployment and repair is in
 [kudos ledger operations](../how-to/kudos_ledger_operations.md). For the user-facing purpose of kudos, see
 [What are kudos?](../haidra-assets/docs/kudos.md).
 
@@ -38,14 +38,12 @@ record.
 Busy user rows are then locked by many otherwise unrelated transactions. Operations on several accounts become
 sensitive to lock order, and a detailed audit trail does not exist. Recording each movement as an event preserves
 the transaction history while allowing balances and statistics to be updated later
-([ADR 0001](../decisions/0001-event-sourced-kudos-accounting.md)). The temporary `shadow` mode records the same events
-while keeping the inline updates. This allows a comparison and an online, reversible cutover
-([ADR 0005](../decisions/0005-shadow-mode-cutover.md)).
+([ADR 0001](../decisions/0001-event-sourced-kudos-accounting.md)).
 
 ## Accounting overview
 
 - API responses and other ordinary reads use the balance and aggregate columns (`users.kudos`, `workers.kudos`, team totals, stats).
-  These columns are projections: current values computed from the event history. In `ledger` mode they can lag behind
+  These columns are projections: current values computed from the event history. They can lag behind
   the events by one projector interval.
 - Currency movements are rows in `kudos_ledger`. Display totals and counters are rows in `kudos_stat_events`. Rows
   from one business event share one `event_id`. Both tables keep exact rows for an online window. After that,
@@ -56,8 +54,6 @@ while keeping the inline updates. This allows a comparison and an online, revers
 - The projector adds each unapplied event into the stored columns. This step is called folding. Rows with
   `applied = false` are the work queue. The projector selects rows by that flag and does not keep a watermark (a saved
   "highest ID processed" position), so a row that commits late is not skipped.
-- `shadow` mode is a temporary mode that keeps the inline balance updates. `ledger` mode is an explicit operator
-  cutover that can be reversed online.
 
 The models and shared event-writing functions are in `horde/classes/base/kudos.py`. The projector is in
 `horde/database/kudos_ledger.py`. The
@@ -105,7 +101,7 @@ The design therefore addresses four related problems:
 1. shrink and standardize the lock graph for kudos mutations;
 2. make currency movement durable, typed, correlated, and replayable;
 3. preserve spend safety while projection is asynchronous;
-4. make cutover, rollback, diagnosis, and repair explicit operations instead of improvised database edits.
+4. make diagnosis, and repair explicit operations instead of improvised database edits.
 
 ### Facts, holds and projections {#the-mental-model-facts-holds-and-projections}
 
@@ -144,7 +140,7 @@ Rows from the same business event share an `event_id`, but each row can still be
 recipient.
 
 **Projections** let API responses and other reads retrieve totals without summing the event history. These stored
-totals include `users.kudos`, `workers.kudos`, team totals and the existing statistics tables. In ledger mode they
+totals include `users.kudos`, `workers.kudos`, team totals and the existing statistics tables. They
 can lag behind accepted events by one projector interval. This delay allows request transactions to record events
 without updating the shared totals, while keeping reads inexpensive.
 
@@ -156,8 +152,8 @@ reconciliation, and future reporting ambiguous
 
 ### One business event, several postings
 
-The `kudos_event` context assigns a shared event UUID and optional job metadata to related postings. For example, in
-ledger mode a normal generation settlement can produce all of the following without directly editing the
+The `kudos_event` context assigns a shared event UUID and optional job metadata to related postings. For example,
+a normal generation settlement can produce all of the following without directly editing the
 corresponding read-model rows:
 
 ```mermaid
@@ -188,7 +184,7 @@ generation, so a non-streamed generation settles on submit
 
 ### Projection: durable work queue
 
-In ledger mode, rows start with `applied = false`. The periodic projector:
+New business events start with `applied = false`. The periodic projector:
 
 1. tries to acquire a PostgreSQL transaction advisory lock, independent of the process-level quorum;
 2. claims bounded, ID-ordered currency and statistics batches with `FOR UPDATE SKIP LOCKED`;
@@ -241,7 +237,7 @@ flowchart LR
         A1 --> J1
     end
 
-    subgraph Ledger[Ledger mode]
+    subgraph Ledger[Asynchronous projection]
         A2[Activation] --> N1[(new event rows)]
         S2[Settlement] --> N2[(new event rows)]
         T2[Transfer] --> PL[payer advisory lock]
@@ -257,26 +253,10 @@ Deadlocks remain possible outside ledger projection. Activation and settlement s
 non-ledger rows, including shared-key budgets. Database maintenance or unrelated code can also
 lock a projection target. The bounded PostgreSQL deadlock retry on waiting-prompt activation is kept for those cases.
 The projector itself can be blocked. Its single-writer design gives up write parallelism for a much simpler lock
-graph. Queue age, heartbeat age, and database deadlock metrics must therefore be monitored after cutover.
+graph. Queue age, heartbeat age, and database deadlock metrics must therefore be monitored.
 
 The [concurrency reference](../reference/kudos_accounting.md#concurrency-and-lock-reference) owns the exact
-lock order and participating locks. The following mode-transition explanation describes why that order matters.
-
-#### Mode transitions
-
-Every mutation transaction holds the shared mode gate, a transaction-scoped advisory lock, until it commits. This
-pins the mode that the transaction read. A mode change takes the gate in exclusive mode, so it cannot proceed until
-the writers that read the old mode have committed. Only then does the changed ownership rule take effect. The gate is
-an advisory lock instead of a lock on the control row, because heavyweight locks queue fairly. A pin requested while a
-transition is waiting queues behind the transition, so the transition's delay is bounded by the longest mutation in
-progress.
-
-A row-level `FOR KEY SHARE` lock requested while a `FOR UPDATE` lock is queued takes the no-conflict fast path
-instead. Under sustained writer traffic with overlapping pins, the transition is then delayed indefinitely
-([ADR 0010](../decisions/0010-advisory-lock-mode-gate.md)).
-
-The transition back to shadow takes the applier lock first and waits for transactions that read ledger mode.
-It applies their remaining unapplied events in the same transaction as the mode change. A ledger-mode posting therefore cannot appear after inline projection resumes.
+lock order and participating locks.
 
 ### Reservations make eventual balances spend-safe
 
@@ -358,39 +338,7 @@ second spend, but they can briefly show an old value or make a conservative or o
 change can then deliberately choose `available_kudos`, `effective_kudos`, or the projection instead of blindly
 replacing every `.kudos` read.
 
-### Shadow mode
-
-Shadow mode allows operators to compare event history with inline accounting before switching modes. Business
-methods emit the same typed events in both modes. In shadow mode, a compatibility projector updates balances inline
-and marks the events as applied, preventing the background projector from applying the same changes again.
-These events remain available as audit history for the retention window, and [retention](#event-retention) then
-replaces them with summaries and, for currency, an archive object. The asynchronous projector handles trust
-promotion and the escrow drain only in ledger mode. In shadow mode the compatibility projector handles them, which
-keeps the inline balance behavior.
-
-Both modes retain the same event schemas and reservations, so the mode transition changes who applies the
-events. The [mutation contract](../reference/kudos_accounting.md#mutation-contract) describes the shared producers;
-[operator procedures](../how-to/kudos_ledger_operations.md#online-rollback) describe the reversible cutover.
-
-Shadow history records movements from deployment onward. It does not reconstruct earlier kudos movements.
-The existing materialized balances are the opening position. A transaction-consistent snapshot records that opening
-position together with the applied-ledger totals visible at the same time.
-
 ### Recovery
-
-Recovery uses balance snapshots and the event history to calculate expected balances before making corrections:
-
-```mermaid
-stateDiagram-v2
-    [*] --> Shadow: deploy schema and writers
-    Shadow --> Prove: observe, snapshot, reconcile
-    Prove --> Ledger: explicit mode change
-    Ledger --> Ledger: projector restart and drain
-    Ledger --> Repair: snapshot shows drift
-    Repair --> Ledger: compensating postings, drain, reconcile
-    Ledger --> Shadow: lock writers and drain final tail atomically
-    Shadow --> Ledger: prove again before recutover
-```
 
 A snapshot uses repeatable-read isolation. It records each user's materialized spendable and escrow values plus the
 applied ledger totals at that point. Reconciliation computes the expected current values from that baseline and the
@@ -400,9 +348,7 @@ cannot duplicate it.
 
 If the projector stops, accepted rows stay durable and unapplied. Restore the projector and drain. If projection is
 wrong, preserve evidence, reconcile from a known snapshot, review all drift, emit compensation, drain, and reconcile
-again. If the move to ledger mode itself must be rolled back, switch to shadow through the control helper so the
-final tail is folded atomically. Rolling back directly to code that does not handle reservations and shadow audit
-events is unsafe.
+again.
 
 Because of this recovery model, only the retention job removes events, and only after their replacement is committed.
 For the same reason, an operator must not "fix" an incident by toggling `applied`, deleting events, or assigning
@@ -413,7 +359,7 @@ balances directly. The operational commands and rehearsal checklist are in
 
 The architecture deliberately accepts several costs:
 
-- Normal balance and aggregate reads are only eventually consistent in ledger mode.
+- Normal balance and aggregate reads are only eventually consistent.
 - One projector limits write throughput. Bounded batches, a small interval, and a bounded catch-up loop per tick are
   the scaling controls. Sharding the projector would require a new design for ordering and reservations. More threads
   would not be enough.
@@ -429,7 +375,3 @@ The architecture deliberately accepts several costs:
 - Mint and burn events post one side only. A global arithmetic check therefore cannot detect kudos created or
   destroyed by an emission bug. Balancing them against system accounts is proposed in
   [ADR 0009](../decisions/0009-balanced-events-via-system-accounts.md).
-
-Before switching to ledger mode, verify that the event-based balances agree with the inline balances. A safe
-cutover requires shadow-mode comparisons, PostgreSQL concurrency tests, a current snapshot, a clean reconciliation, healthy
-queue lag, and a rehearsed return to shadow before ledger mode becomes authoritative.

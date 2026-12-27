@@ -640,9 +640,8 @@ owner directly. `GenerateTemplate.style_reward` builds a `StyleReward` (the auth
 and the style type), which `WaitingPrompt.activate` attaches to the requester's activation debit.
 `StyleReward.collected` computes the credited amount after the floor.
 
-In ledger mode the floor is applied when the kudos applier folds the debit, so the applier credits the
-owner from the debit's detail (`_credit_style_authors`). In shadow mode the floor is applied inline,
-and `project_style_reward` credits the owner during activation.
+The kudos applier applies the floor when it folds the debit. It credits the owner from the debit's detail
+through `_credit_style_authors`.
 
 ### Declaration vocabulary
 
@@ -772,7 +771,7 @@ The span that validates a styled generate request includes `horde.style.id`, `ho
 | The endpoint that serves it | `horde/apis/v2/styles.py` | `StyleContract.get` |
 | The contract's response shape | `horde/apis/models/v2.py` | `response_model_style_contract`, `model_style_contract_type` |
 | The style surcharge and the owner comparison | `horde/apis/v2/base.py` | `GenerateTemplate.decide_style_surcharge`, `GenerateTemplate.style_reward` |
-| Crediting the owner the amount collected by the surcharge | `horde/database/kudos_ledger.py`, `horde/database/kudos_legacy_projection.py`, `horde/classes/base/kudos.py` | `_credit_style_authors`, `project_style_reward`, `StyleReward.collected` |
+| Crediting the owner the amount collected by the surcharge | `horde/database/kudos_ledger.py`, `horde/classes/base/kudos.py` | `_credit_style_authors`, `StyleReward.collected` |
 | Token estimate and fit rule | `horde/classes/kobold/request_fit.py` | `estimate_prompt_tokens`, `prompt_fits_context` |
 | Context sizing and its bound | `horde/classes/kobold/request_fit.py` | `fit_context_length`, `context_growth_upper_bound` |
 | Generation parameter preparation | `horde/apis/generation_parameters.py` | `GenerationParameters.validate`, `GenerationParameters.prepare_style`, `GenerationParameters.normalize` |
@@ -829,7 +828,7 @@ The span that validates a styled generate request includes `horde.style.id`, `ho
 | Only a queued request credits the style's author, and a dry run or a refused request does not credit the author | `tests/integration/test_text_style_application.py`, `TestTextStyleAuthorCredit`; `tests/integration/test_image_style_application.py`, `TestImageStyleAuthorCredit` |
 | A request under a collection runs under one of its styles and counts a use of the collection | `tests/integration/test_text_style_application.py`, `TestTextStyleCollection`; `tests/integration/test_image_style_application.py`, `TestImageStyleCollection` |
 | A collection draw picks only a style whose declared fields fit the request, and a request whose fields do not fit any style is refused | `tests/unit/test_style_application.py`, `TestTemplateFieldsFit`; `tests/integration/test_text_style_application.py`, `TestTextStyleCollectionTemplateFields` |
-| A surcharge forgiven by the floor is not credited, in either mode, and the owner keeps the collected amount after a cancel | `tests/integration/test_text_style_application.py`, `TestTextStyleAuthorCredit`, `TestTextStyleAuthorCreditInShadowMode`; `tests/unit/test_kudos_ledger.py`, `TestStyleRewardAttribution` |
+| A surcharge forgiven by the floor is not credited, and the owner keeps the collected amount after a cancel | `tests/integration/test_text_style_application.py`, `TestTextStyleAuthorCredit`; `tests/unit/test_kudos_ledger.py`, `TestStyleRewardAttribution` |
 | The published contract matches the vocabulary used for endpoint validation and the write limits on the style routes | `tests/integration/test_style_contract_endpoint.py` |
 | A policy applied to a live image request, including the size fallback | `tests/integration/test_image_style_application.py`, `TestImageStyleParameterPolicy` |
 | Placeholders applied to a live image request | `tests/integration/test_image_style_application.py`, `TestImageStyleTemplateFields` |

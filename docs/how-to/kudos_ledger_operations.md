@@ -1,6 +1,6 @@
 ---
 title: "Kudos ledger operations"
-summary: "Operator procedures for the kudos ledger: mode cutover, health checks, rollback, recovery, partition conversion, and event retention."
+summary: "Operator procedures for the kudos ledger: deployment checks, monitoring, recovery, partition conversion, and event retention."
 topics: [kudos, accounting, operations]
 order: 20
 audience: operators
@@ -24,18 +24,11 @@ accounting consistent. Exact schemas and health fields are in the
 [kudos accounting reference](../reference/kudos_accounting.md).
 
 Before running these commands, confirm that the whole fleet runs kudos-ledger code and that you can run
-`tools/kudos_ledger_admin.py` against the PostgreSQL primary. After switching modes, check both the reported mode
-and the pending event count. A successful command alone does not confirm that projection is keeping up.
+`tools/kudos_ledger_admin.py` against the PostgreSQL primary. Request transactions append events. Run the
+projector on a quorum node to apply them to balances and statistics. Check the heartbeat and queue age to
+confirm that projection is keeping up.
 
-The kudos ledger has two online modes:
-
-- `shadow`: inline balances and counters are authoritative. Matching ledger rows are retained as already-applied
-  audit history.
-- `ledger`: request transactions append postings. The projector, a background task that runs one instance at a
-  time, then applies them asynchronously to the balance and statistics columns.
-
-Fresh installations and the migration SQL default to `shadow`. Moving to `ledger` is always an explicit operator
-action. Currency postings and non-currency statistic events stay online for the retention window, and
+Currency postings and non-currency statistic events stay online for the retention window, and
 [retention](#enabling-retention) replaces older partitions with summaries and an archive. A PostgreSQL transaction
 advisory lock, independent of Redis quorum selection, makes sure that only one projector runs at a time. The projector
 claims bounded batches with `FOR UPDATE SKIP LOCKED`.
@@ -51,46 +44,27 @@ Accounting tables, their foreign-key lifetimes, and the typed enums are specifie
 - `kudos_stat_events` stores immutable audit IDs instead of ownership foreign keys, so hard-deleting a worker or team
   leaves its counter history intact.
 
-## Checks before switching to ledger mode {#pre-cutover-proof}
+## Deployment checks
 
-1. Deploy the ledger code and schema to the whole fleet in `shadow` mode. Do not mix it with code that does not write
-   the audit rows. Verify: `uv run python tools/kudos_ledger_admin.py status` reports `"mode": "shadow"` and a
-   non-null `heartbeat_seconds`, which shows the projector process is running.
-2. Run through a representative peak-load window. Exercise transfers, upfront image/text/interrogation admission,
-   cancellations, trust promotion, monthly awards, and admin adjustments. Verify: `kudos_ledger` and
-   `kudos_stat_events` both gain rows for each exercised path, and every row has `applied = true`, which is what
-   shadow mode writes.
-3. Inspect `uv run python tools/kudos_ledger_admin.py status`. Investigate any non-zero pending queue, applier
-   heartbeat gap, or `oldest_pending_seconds` above 30 seconds before continuing.
-4. Capture a transaction-consistent baseline with `uv run python tools/kudos_ledger_admin.py snapshot`. Verify: the
+New installations use asynchronous projection immediately. For an upgrade from a release with shadow mode,
+check the installation with the previous release's admin CLI first. If it still reports shadow mode, use that
+release's documented cutover procedure to switch the whole fleet to ledger mode before deploying this version.
+Never mix inline writers with asynchronous projection or switch back while upgrading. This version ignores the
+old control table. Leave historical applied flags intact so earlier movements stay accounted for exactly once.
+
+1. Run `uv run python tools/kudos_ledger_admin.py status`. Check that the heartbeat is current and the projector
+   drains pending events. Investigate an `oldest_pending_seconds` above 30 seconds.
+2. Exercise transfers, admission, cancellations, trust promotion and awards. Verify that the expected postings
+   appear and the queue drains.
+3. Capture a transaction-consistent baseline with `uv run python tools/kudos_ledger_admin.py snapshot`. Verify: the
    command prints `snapshot_id`. Use that value as `<snapshot-id>` below.
-5. Run `uv run python tools/kudos_ledger_admin.py reconcile <snapshot-id>`. Verify: the `drifts` array is empty.
-   Investigate every drift entry before continuing.
-6. Switch with `uv run python tools/kudos_ledger_admin.py mode ledger`. The command takes the mode-gate advisory lock
-   in exclusive mode. Ownership changes only after every transaction that read shadow mode has committed, so the
-   service does not need to be frozen.
-   Verify: `status` reports `"mode": "ledger"`, and `pending_rows` rises and then falls as the projector folds.
-   Reverse with [online rollback](#online-rollback).
+4. Run `uv run python tools/kudos_ledger_admin.py reconcile <snapshot-id>`. Verify: the `drifts` array is empty.
 
 Monitor pending row count, oldest pending age, heartbeat age, database deadlocks, reservation age and count,
 transfer rejection rate, and balance-floor adjustments throughout rollout, using the quorum node's applier
 telemetry (`horde.kudos.*` metrics) or `tools/kudos_ledger_admin.py status`. The per-node
 `/api/v2/status/heartbeat` response reports only node-local health. It does not include an applier-queue signal,
 because load balancer health checks use that response and a shared-database signal would fail every node at once.
-
-## Online rollback
-
-Keep ledger mode active and pre-drain with `uv run python tools/kudos_ledger_admin.py drain` until `pending_rows` is
-near zero. Reconcile against the latest baseline, then run `uv run python tools/kudos_ledger_admin.py mode shadow`.
-Verify: `status` reports `"mode": "shadow"` and `pending_rows` is zero, since the transition folds whatever tail the
-pre-drain left.
-
-The transition takes the applier advisory lock, then the exclusive mode-gate advisory lock. It waits until every
-mutation that read ledger mode has committed, and folds the final tail in the same transaction before it changes
-ownership. `set_kudos_ledger_mode` uses the same lock order as the projector, so an applier/mode-gate deadlock cannot
-form. Active upfront reservations can span the transition because shadow-mode debits consume the same holds inline.
-Rolling forward again means repeating the [pre-cutover proof](#pre-cutover-proof). Never roll directly back to code
-that does not handle reservations and shadow audit rows.
 
 ## Recovery and repair
 
@@ -108,7 +82,7 @@ units in `stale_checkpoint_units` and sets `drift_reliable` to `false`. Run
 
 ### Stopped projector
 
-If the projector stops, keep ledger mode active while restoring the projector, then run `drain`. Unapplied rows are durable
+If the projector stops, restart it and run `drain`. Unapplied rows are durable
 and the database advisory lock prevents two replicas from applying them. Verify: `pending_rows` returns to zero and
 `heartbeat_seconds` stays within the projector interval.
 
@@ -148,7 +122,7 @@ discard it.
 ### Database recovery
 
 For database disaster recovery, restore PostgreSQL to the selected PITR/WAL point. Keep the ledger and stat history,
-the retention tables and the balance snapshots. Start in shadow mode, reconcile, then repeat the cutover proof. The
+the retention tables and the balance snapshots. Drain pending work and reconcile against a known snapshot. The
 retention catalog, checkpoints and partitions are restored together, so the retention job continues from the
 restored catalog. Postings from partitions dropped before the restore point exist only in the archive. Read them
 with [restoring an archived partition](#restoring-an-archived-partition-into-a-scratch-table).
@@ -713,9 +687,9 @@ content check requires `--read-back`.
 ## Automated drill coverage
 
 `tests/unit/test_kudos_safety.py` covers concurrent-projector exclusion, reservation overspend prevention, transfer
-idempotency, final-event trust promotion, an atomic ledger-to-shadow tail drain, snapshot drift detection,
+idempotency, final-event trust promotion, replay protection for applied history, snapshot drift detection,
 idempotent compensating repair, and replay across floor adjustments. `tests/unit/test_wp_activate_deadlock.py`
-covers bounded PostgreSQL deadlock retry behavior. Run both against PostgreSQL before every cutover or recovery
+covers bounded PostgreSQL deadlock retry behavior. Run both against PostgreSQL before every deployment or recovery
 exercise. `tests/unit/test_kudos_retention.py`, `tests/unit/test_kudos_archive.py`,
 `tests/integration/test_kudos_retention_migration.py` and `tests/integration/test_kudos_retention_end_to_end.py`
 cover the retention steps, the archive and the partition conversion.
