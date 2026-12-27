@@ -794,7 +794,7 @@ class GenerateTemplate(Resource):
         n = self.params.get("n", 1)
         if n > 1 and self.args["disable_batching"] is True and not self.principal.is_trustworthy:
             raise e.BadRequest(message="Disabling batching requires trusted or supporter permissions.", rc="RequiresTrust")
-        user_limit = self.user.get_concurrency(self.args["models"], database.retrieve_available_models)
+        user_limit = self.user.concurrency
         # logger.warning(datetime.utcnow())
         if wp_count + n > user_limit:
             if self.user.is_anon():

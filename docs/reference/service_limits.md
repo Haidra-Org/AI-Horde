@@ -142,7 +142,7 @@ for holds, projection, forgiveness and compensation-only repair.
 
 | Property | Value and scope | Definition, consumers and rationale |
 | --- | --- | --- |
-| Account concurrency | Stored default 30; account-specific value is returned | `horde/classes/base/user.py`: `User.concurrency`, `User.get_concurrency`; `horde/apis/v2/base.py`: admission. Exact default rationale is unrecorded; the model-dependent alternative after the unconditional return is inactive |
+| Account concurrency | Stored default 30. Generation uses the account limit, counting anonymous work for the requested models. Interrogation allows ten forms per slot | `horde/classes/base/user.py`: `User.concurrency`; `horde/apis/v2/base.py` and `horde/apis/v2/stable.py`: admission. Exact default rationale is unrecorded |
 | Shared-key count | 3 ordinarily, 10 for trusted users, 1,000 for education accounts | `User.max_sharedkeys`: bounds keys per account; exact tiers unrecorded |
 | Same-address worker restriction | Threshold 3 ordinarily, 20 for trusted users; invited-worker count can raise it | `User.SAME_IP_WORKER_THRESHOLD`, `User.SAME_IP_TRUSTED_WORKER_THRESHOLD`, `User.exceeding_ipaddr_restrictions`; predicate uses strictly greater than both the threshold and invited count. Restricts scripted worker spam |
 | Uptime reward interval | More than 600 accumulated eligible uptime seconds since the prior reward | `horde/classes/base/worker.py`: `WorkerTemplate.uptime_reward_threshold`, `WorkerTemplate.check_in`. Stale, paused and maintenance periods do not accrue eligible uptime |

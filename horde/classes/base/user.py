@@ -1398,26 +1398,6 @@ class User(db.Model):
         """
         return cls.oauth_id.like("________-____-____-____-____________")
 
-    def get_concurrency(self, models_requested=None, models_dict=None):
-        if not models_requested:
-            models_requested = []
-        if not models_dict:
-            models_dict = {}
-        if not self.is_anon() or len(models_requested) == 0:
-            return self.concurrency
-        return self.concurrency  # FIXME: For this to work, each model_dict needs to contain a list of worker ids in the "workers" key
-        found_workers = []
-        for model_name in models_requested:
-            model_dict = models_dict.get(model_name)
-            if model_dict:
-                for worker in model_dict["workers"]:
-                    if worker not in found_workers:
-                        found_workers.append(worker)
-        # We allow 10 concurrency per worker serving the models requested
-        allowed_concurrency = len(found_workers) * 4
-        # logger.debug([allowed_concurrency,models_dict.get(model_name,{"count":0})["count"]])
-        return allowed_concurrency
-
     def report_suspicion(self, amount=1, reason=Suspicions.USERNAME_PROFANITY, formats=None, *, commit: bool = True):
         """Record a suspicion against this user. An anonymous user is never suspicious.
 

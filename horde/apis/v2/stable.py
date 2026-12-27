@@ -1232,7 +1232,7 @@ class Interrogate(Resource):
             self.username = self.user.get_unique_alias()
             i_count = database.count_waiting_interrogations(self.user)
             # More concurrency for interrogations
-            user_limit = self.user.get_concurrency() * 10
+            user_limit = self.user.concurrency * 10
             if i_count + len(self.forms) > user_limit:
                 raise e.TooManyPrompts(self.username, i_count + len(self.forms), user_limit)
         if settings.mode_raid() and not self.user.is_trustworthy():
