@@ -898,6 +898,26 @@ class TestImageDryRunResolvedRequest:
         assert resolved["prompt"] == "robots"
         assert resolved["negative_prompt"] is None
 
+    def test_an_existing_style_with_float_steps_resolves_to_integer_steps(
+        self, client: FlaskClient, request_headers: dict[str, str]
+    ) -> None:
+        from horde.classes.base.style import Style
+        from horde.database.functions import get_style_by_uuid
+        from horde.flask import db
+
+        with created_style(client, request_headers, style_body("legacy float steps")) as style_id:
+            with client.application.app_context():
+                style = get_style_by_uuid(style_id, is_collection=False)
+                assert isinstance(style, Style)
+                style.params["steps"] = 19.0
+                db.session.commit()
+
+            response = post_dry_run(client, request_headers, style=style_id)
+            assert response.status_code == 200, response.get_data(as_text=True)
+            steps = response.get_json()["resolved"]["params"]["steps"]
+            assert type(steps) is int
+            assert steps == 19
+
     def test_a_styled_request_reports_the_style_it_ran_under(self, client, request_headers: dict[str, str]) -> None:
         with created_style(client, request_headers, style_body("image resolved style")) as style_id:
             response = post_dry_run(

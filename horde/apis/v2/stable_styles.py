@@ -17,22 +17,32 @@ from horde.apis.v2.styles import (
     StyleTemplate,
     api,
     clear_cached_responses,
-    describe_style,
     request_carries_a_user_key,
     style_read_cache_keys,
 )
-from horde.classes.base.style import Style, StyleExample
+from horde.classes.base.style import StyleExample
 from horde.classes.base.style_contract import StyleContractVocabulary
 from horde.database import functions as database
 from horde.flask import cache, db
 from horde.limiter import limiter
 from horde.logger import logger
-from horde.utils import ensure_clean
 from horde.validation import ParamValidator
 
 
 class ImageStyleContractArgs(StyleContractArgs):
     """Supplies the image params vocabulary to the shared contract argument handling."""
+
+    parameter_fields = models.input_model_generation_payload.resolved
+
+    def validate_parameters(self, validator: ParamValidator) -> None:
+        """Check the image parameters and prompt and collect warnings.
+
+        Args:
+            validator: The validator for the proposed style.
+        """
+        self.warnings = validator.validate_image_params()
+        validator.check_for_special()
+        validator.validate_image_prompt(validator.prompt)
 
     def style_contract_vocabulary(self) -> StyleContractVocabulary:
         """Return what an image style's parameter policy may talk about.
@@ -129,73 +139,7 @@ class ImageStyle(ImageStyleContractArgs, StyleTemplate):
     @api.response(401, "Invalid API Key", models.response_model_error)
     def post(self):
         """Creates a new image style."""
-        self.params = {}
-        self.warnings = set()
-        self.args = parsers.style_parser.parse_args()
-        if self.args.params:
-            self.params = self.args.params
-        self.models = []
-        if self.args.models is not None:
-            self.models = self.args.models.copy()
-            if len(self.models) > 5:
-                raise e.BadRequest("A style can only use a maximum of 5 models.")
-            if len(self.models) < 1:
-                raise e.BadRequest("A style has to specify at least one model.")
-        else:
-            raise e.BadRequest("A style has to specify at least one model.")
-        self.tags = []
-        if self.args.tags is not None:
-            self.tags = self.args.tags.copy()
-            if len(self.tags) > 10:
-                raise e.BadRequest("A style can be tagged a maximum of 10 times.")
-        self.user = database.find_user_by_api_key(self.args["apikey"])
-        if not self.user:
-            raise e.InvalidAPIKey("ImageStyle POST")
-        # The anonymous user is never a customizer, so its refusal comes first to report the real reason.
-        if self.user.is_anon():
-            raise e.Forbidden("Anonymous users cannot create styles", rc="StylesAnonForbidden")
-        if not self.user.customizer and not self.user.trusted:
-            raise e.Forbidden(
-                "Only customizers and trusted users can create new styles. You can request the customizer role in our channels.",
-                rc="StylesRequiresCustomizer",
-            )
-        self.style_name = ensure_clean(self.args.name, "style name")
-        self.validate()
-        new_style = Style(
-            user_id=self.user.id,
-            style_type=self.gentype,
-            info=ensure_clean(self.args.info, "style info") if self.args.info is not None else "",
-            name=self.style_name,
-            public=self.args.public,
-            nsfw=self.args.nsfw,
-            prompt=self.args.prompt,
-            params=self.args.params if self.args.params is not None else {},
-            sharedkey_id=self.sharedkey.id if self.sharedkey else None,
-        )
-        self.apply_type_specific_args(new_style)
-        new_style.create()
-        new_style.set_models(self.models)
-        new_style.set_tags(self.tags)
-        logger.info(f"Style created: {describe_style(new_style)} by {self.user.get_unique_alias()}")
-        return {
-            "id": new_style.id,
-            "message": "OK",
-            "warnings": self.warnings,
-        }, 200
-
-    def validate(self):
-        super().validate()
-        if database.get_style_by_name(f"{self.user.get_unique_alias()}::style::{self.style_name}"):
-            raise e.BadRequest(
-                (
-                    f"Style with name '{self.style_name}' already exists for user '{self.user.get_unique_alias()}'."
-                    " Please use PATCH to modify an existing style."
-                ),
-            )
-        param_validator = ParamValidator(prompt=self.args.prompt, models=self.models, params=self.params, user=self.user)
-        self.warnings = param_validator.validate_image_params()
-        param_validator.check_for_special()
-        param_validator.validate_image_prompt(self.args.prompt)
+        return super().post()
 
 
 class SingleImageStyle(ImageStyleContractArgs, SingleStyleTemplate):
@@ -239,27 +183,6 @@ class SingleImageStyle(ImageStyleContractArgs, SingleStyleTemplate):
         """Modifies an image style."""
         return super().patch(style_id)
 
-    def validate(self):
-        super().validate()
-        if (
-            self.style_name is not None
-            and database.get_style_by_name(f"{self.user.get_unique_alias()}::style::{self.style_name}")
-            and self.existing_style.name != self.style_name
-        ):
-            raise e.BadRequest(
-                (
-                    f"Style with name '{self.style_name}' already exists for user '{self.user.get_unique_alias()}'."
-                    " Please use a different name if you want to rename."
-                ),
-            )
-        prompt = self.args.prompt if self.args.prompt is not None else self.existing_style.prompt
-        models = self.models if len(self.models) > 0 else self.existing_style.get_model_names()
-        params = self.args.params if self.args.params is not None else self.existing_style.params
-        param_validator = ParamValidator(prompt=prompt, models=models, params=params, user=self.user)
-        self.warnings = param_validator.validate_image_params()
-        param_validator.check_for_special()
-        param_validator.validate_image_prompt(prompt)
-
     @api.expect(parsers.apikey_parser)
     @api.marshal_with(
         models.response_model_simple_response,
@@ -287,10 +210,7 @@ class SingleImageStyleByName(SingleStyleTemplateGet):
     )
     def get(self, style_name):
         """Seeks an image style by name and displays its information."""
-        self.existing_style = database.get_style_by_name(style_name, is_collection=False)
-        if not self.existing_style:
-            raise e.ThingNotFound("Style", style_name)
-        return super().get_existing_style()
+        return super().get_through_name(style_name)
 
 
 class ImageStyleExample(Resource):

@@ -122,6 +122,28 @@ def post_style(client: FlaskClient, request_headers: dict[str, str], body: dict[
     return client.post("/api/v2/styles/image", json=body, headers=request_headers)
 
 
+def test_style_writes_store_integer_steps(client: FlaskClient, request_headers: dict[str, str]) -> None:
+    from horde.classes.base.style import Style
+    from horde.database.functions import get_style_by_uuid
+
+    body = style_body("whole steps", params={"steps": 12.0})
+    with created_style(client, request_headers, body) as style_id:
+        # Read the row directly. The response model also converts steps to int when marshalling.
+        with client.application.app_context():
+            stored = get_style_by_uuid(style_id, is_collection=False)
+            assert isinstance(stored, Style)
+            assert type(stored.params["steps"]) is int
+            assert stored.params["steps"] == 12
+
+        response = client.patch(f"/api/v2/styles/image/{style_id}", json={"params": {"steps": 16.0}}, headers=request_headers)
+        assert response.status_code == 200, response.get_data(as_text=True)
+        with client.application.app_context():
+            stored = get_style_by_uuid(style_id, is_collection=False)
+            assert isinstance(stored, Style)
+            assert type(stored.params["steps"]) is int
+            assert stored.params["steps"] == 16
+
+
 def test_styled_image_gen(client, request_headers: dict[str, str]) -> None:
     print("test_styled_image_gen")
     style_dict = {

@@ -140,6 +140,19 @@ class TestTextStyleCreate:
             assert details["nsfw"] is False
             assert details["use_count"] == 0
 
+    def test_integer_lists_are_stored_in_order(self, client: FlaskClient, request_headers: dict[str, str]) -> None:
+        from horde.classes.base.style import Style
+        from horde.database.functions import get_style_by_uuid
+
+        order = [6.0, 0, 1, 2, 3, 4, 5]
+        body = style_body("whole tokens", params={"max_length": 80.0, "sampler_order": order})
+        with created_style(client, request_headers, body) as style_id, client.application.app_context():
+            stored = get_style_by_uuid(style_id, is_collection=False)
+            assert isinstance(stored, Style)
+            assert type(stored.params["max_length"]) is int
+            assert stored.params["sampler_order"] == order
+            assert all(type(element) is int for element in stored.params["sampler_order"])
+
     def test_the_params_carry_the_values_the_style_set(self, client, request_headers: dict[str, str]) -> None:
         with created_style(client, request_headers, style_body("create params")) as style_id:
             details = client.get(f"/api/v2/styles/text/{style_id}", headers=request_headers).get_json()
@@ -625,6 +638,13 @@ class TestTextStyleWriteReturnCodes:
 
             assert response.status_code == 400, response.get_data(as_text=True)
             assert response.get_json()["rc"] == "SharedKeyEmpty"
+
+    def test_a_text_style_cannot_be_patched_against_the_image_schema(self, client, request_headers: dict[str, str]) -> None:
+        with created_style(client, request_headers, style_body("wrong patch schema")) as style_id:
+            response = client.patch(f"/api/v2/styles/image/{style_id}", headers=request_headers, json={"params": {"max_length": 12.5}})
+
+            assert response.status_code == 400, response.get_data(as_text=True)
+            assert response.get_json()["rc"] == "StyleMismatch"
 
     def test_reading_a_text_style_through_the_image_route_is_refused(
         self,

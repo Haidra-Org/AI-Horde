@@ -2,13 +2,16 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 from flask import request
-from flask_restx import Resource, reqparse
+from flask_restx import Resource, fields, reqparse
+from flask_restx.reqparse import ParseResult
 
 import horde.apis.limiter_api as lim
 from horde import exceptions as e
+from horde.apis.generation_parameters import normalize_integer_parameters
 from horde.apis.v2.base import api, models, parsers
 from horde.classes.base.style import Style, StyleCollection
 from horde.classes.base.style_contract import (
@@ -21,13 +24,16 @@ from horde.classes.base.style_contract import (
     serialize_parameter_policy,
     serialize_template_fields,
 )
+from horde.classes.base.user import User
 from horde.consts import ANONYMOUS_API_KEY
 from horde.database import functions as database
+from horde.enums import WarningMessage
 from horde.flask import cache, db
 from horde.limiter import limiter
 from horde.logger import logger
 from horde.style_contract_document import published_style_contract
 from horde.utils import ensure_clean
+from horde.validation import ParamValidator
 
 STYLE_CREATE_WINDOW_RATE_LIMIT = "20/hour"
 """How many styles of one type an address may create in an hour. The per-second limit applies on top of it."""
@@ -177,19 +183,51 @@ def request_carries_a_user_key() -> bool:
     return request.headers.get("apikey", ANONYMOUS_API_KEY) != ANONYMOUS_API_KEY
 
 
+def _style_user(api_key: str, operation: str) -> User:
+    user = database.find_user_by_api_key(api_key)
+    if user is None:
+        raise e.InvalidAPIKey(operation)
+    return user
+
+
+def _style_for_write(style_id: str) -> Style:
+    style = database.get_style_by_uuid(style_id, is_collection=False)
+    if not isinstance(style, Style):
+        raise e.ThingNotFound("Style", style_id)
+    return style
+
+
+def _style_models(models: list[str] | None) -> list[str]:
+    if not models:
+        raise e.BadRequest("A style has to specify at least one model.")
+    if len(models) > 5:
+        raise e.BadRequest("A style can only use a maximum of 5 models.")
+    return models.copy()
+
+
+def _style_tags(tags: list[str] | None) -> list[str]:
+    if not tags:
+        return []
+    if len(tags) > 10:
+        raise e.BadRequest("A style can be tagged a maximum of 10 times.")
+    return tags.copy()
+
+
 class StyleContractArgs:
-    """Validates and stores the parameter policy and template fields a style endpoint accepts.
+    """Validate the effective style before creation or modification.
 
-    Both declarations are validated the same way for every style type; only the vocabulary a policy is
-    measured against differs. A style resource mixes this in alongside the shared style resource and
-    supplies that vocabulary.
-
-    Subclass Integration:
-        Implement [`style_contract_vocabulary`]
-        [horde.apis.v2.styles.StyleContractArgs.style_contract_vocabulary] with the params the
-        requests of that style type accept.
+    Each style type supplies its generation fields, policy vocabulary and parameter validation.
+    Both writes store the same normalized params they validate. An omitted patch field retains
+    its stored value.
     """
 
+    warnings: set[WarningMessage] | None
+    user: User
+    models: list[str]
+    style_name: str | None
+    args: ParseResult
+    parameter_fields: Mapping[str, fields.Raw]
+    params: dict[str, Any]
     existing_style: Style | None = None
     """The style being patched. None on a resource that creates styles."""
 
@@ -203,6 +241,17 @@ class StyleContractArgs:
             NotImplementedError: If the style type did not supply one.
         """
         raise NotImplementedError("A style type accepting a parameter policy has to supply its vocabulary.")
+
+    def validate_parameters(self, validator: ParamValidator) -> None:
+        """Validate the effective parameters and prompt for this style type.
+
+        Args:
+            validator: The validator for the proposed style.
+
+        Raises:
+            NotImplementedError: If the style type did not supply its validation rules.
+        """
+        raise NotImplementedError("A style type must validate its parameters and prompt.")
 
     def parse_type_specific_args(self) -> None:
         """Validate this request's policy and template field declarations onto the resource.
@@ -234,6 +283,45 @@ class StyleContractArgs:
 
         if self.args.template_fields is not None:
             self.template_fields = serialize_template_fields(parse_template_fields(self.args.template_fields))
+
+    def validate(self) -> None:
+        """Validate the style as it will be stored, including fields retained by a patch.
+
+        Raises:
+            horde.exceptions.BadRequest: If the shared key, name, declarations or generation settings are invalid.
+            horde.exceptions.Forbidden: If a deleted user tries to create a style.
+        """
+        self.sharedkey = None
+        if self.args.sharedkey:
+            self.sharedkey = database.find_sharedkey(self.args.sharedkey)
+            if self.sharedkey is None:
+                raise e.BadRequest("This shared key does not exist", rc="SharedKeyInvalid")
+            valid, reason, refusal_code = self.sharedkey.is_valid()
+            if not valid:
+                raise e.BadRequest(reason or "This shared key is invalid.", rc=refusal_code or "SharedKeyInvalid")
+        if self.existing_style is None and self.user.deleted:
+            raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
+        self.parse_type_specific_args()
+
+        if self.style_name is not None and (self.existing_style is None or self.style_name != self.existing_style.name):
+            owner = self.user.get_unique_alias()
+            if database.get_style_by_name(f"{owner}::style::{self.style_name}"):
+                advice = (
+                    "Please use PATCH to modify an existing style."
+                    if self.existing_style is None
+                    else "Please use a different name if you want to rename."
+                )
+                raise e.BadRequest(f"Style with name '{self.style_name}' already exists for user '{owner}'. {advice}")
+
+        parameters = self.args.params
+        prompt = self.args.prompt
+        if self.existing_style is not None:
+            if parameters is None:
+                parameters = self.existing_style.params
+            if prompt is None:
+                prompt = self.existing_style.prompt
+        self.params = normalize_integer_parameters(parameters or {}, self.parameter_fields)
+        self.validate_parameters(ParamValidator(prompt=prompt, models=self.models, params=self.params, user=self.user))
 
     def stored_parameter_policy(self, vocabulary: StyleContractVocabulary) -> StyleParameterPolicy | None:
         """Return the policy already stored on the style being patched.
@@ -282,26 +370,8 @@ class StyleContractArgs:
         return written
 
 
-class StyleTemplate(Resource):
+class StyleTemplate(StyleContractArgs, Resource):
     gentype = "template"
-    args = None
-
-    def parse_type_specific_args(self):
-        """Validate the request arguments only this kind of style accepts.
-
-        A style type with no arguments of its own has nothing to validate.
-        """
-
-    def apply_type_specific_args(self, style):
-        """Write the type-specific arguments this request carried onto a style.
-
-        Args:
-            style: The style being created or modified.
-
-        Returns:
-            bool: Whether anything was written.
-        """
-        return False
 
     def get(self):
         if self.args.sort not in ["popular", "age"]:
@@ -316,33 +386,47 @@ class StyleTemplate(Resource):
         styles_ret = [st.get_details() for st in styles_ret]
         return styles_ret, 200
 
-    def post(self):
-        # I have to extract and store them this way, because if I use the defaults
-        # It causes them to be a shared object from the parsers class
-        self.params = {}
-        self.warnings = set()
-        if self.args.params:
-            self.params = self.args.params
-        # For styles, we just store the models in the params
-        self.models = []
-        if self.args.models:
-            self.params["models"] = self.args.models.copy()
-        self.user = None
-        self.validate()
-        return
+    def post(self) -> tuple[dict[str, object], int]:
+        """Create a style with the parameters validated for this generation type.
 
-    def validate(self):
-        self.sharedkey = None
-        if self.args.sharedkey:
-            self.sharedkey = database.find_sharedkey(self.args.sharedkey)
-            if self.sharedkey is None:
-                raise e.BadRequest("This shared key does not exist", rc="SharedKeyInvalid")
-            shared_key_validity = self.sharedkey.is_valid()
-            if shared_key_validity[0] is False:
-                raise e.BadRequest(shared_key_validity[1], rc=shared_key_validity[2])
-        if self.user.deleted:
-            raise e.Forbidden(message="This account has been scheduled for deletion and is disabled.", rc="DeletedUser")
-        self.parse_type_specific_args()
+        Returns:
+            The created style identifier and validation warnings with the HTTP status.
+        """
+        self.args = parsers.style_parser.parse_args()
+        self.models = _style_models(self.args.models)
+        self.tags = _style_tags(self.args.tags)
+        self.user = _style_user(self.args["apikey"], f"{self.gentype.title()}Style POST")
+        # The anonymous user is never a customizer, so its refusal comes first to report the real reason.
+        if self.user.is_anon():
+            raise e.Forbidden("Anonymous users cannot create styles", rc="StylesAnonForbidden")
+        if not self.user.customizer and not self.user.trusted:
+            raise e.Forbidden(
+                "Only customizers and trusted users can create new styles. You can request the customizer role in our channels.",
+                rc="StylesRequiresCustomizer",
+            )
+        self.style_name = ensure_clean(self.args.name, "style name")
+        self.validate()
+        new_style = Style(
+            user_id=self.user.id,
+            style_type=self.gentype,
+            info=ensure_clean(self.args.info, "style info") if self.args.info is not None else "",
+            name=self.style_name,
+            public=self.args.public,
+            nsfw=self.args.nsfw,
+            prompt=self.args.prompt,
+            params=self.params,
+            sharedkey_id=self.sharedkey.id if self.sharedkey else None,
+        )
+        self.apply_type_specific_args(new_style)
+        new_style.create()
+        new_style.set_models(self.models)
+        new_style.set_tags(self.tags)
+        logger.info(f"Style created: {describe_style(new_style)} by {self.user.get_unique_alias()}")
+        return {
+            "id": new_style.id,
+            "message": "OK",
+            "warnings": self.warnings,
+        }, 200
 
 
 class SingleStyleTemplateGet(Resource):
@@ -365,11 +449,14 @@ class SingleStyleTemplateGet(Resource):
         location="headers",
     )
 
-    def get_existing_style(self):
+    def get_existing_style(self, style: Style) -> tuple[dict[str, Any], int, dict[str, str]]:
         """Return the resolved style, with its shared key only when the caller owns the style.
 
         A request carrying an ``apikey`` header is not served from the shared response cache, so the
         response is marked private to keep an owner's shared key out of any other cache as well.
+
+        Args:
+            style: The style resolved by name or id.
 
         Returns:
             tuple[dict, int, dict]: The style's details, the success status, and the response headers.
@@ -377,80 +464,61 @@ class SingleStyleTemplateGet(Resource):
         Raises:
             horde.exceptions.BadRequest: If the style is not of this endpoint's type.
         """
-        if self.existing_style.style_type != self.gentype:
+        if style.style_type != self.gentype:
             raise e.BadRequest(
-                f"Style was found but was of the wrong type: {self.existing_style.style_type} != {self.gentype}",
+                f"Style was found but was of the wrong type: {style.style_type} != {self.gentype}",
                 rc="StyleGetMistmatch",
             )
         self.args = self.get_parser.parse_args()
         caller = None
         if request_carries_a_user_key():
             caller = database.find_user_by_api_key(self.args.apikey)
-        caller_owns_style = caller is not None and caller.id == self.existing_style.user_id
-        details = self.existing_style.get_details(include_shared_key=caller_owns_style)
+        caller_owns_style = caller is not None and caller.id == style.user_id
+        details = style.get_details(include_shared_key=caller_owns_style)
         response_headers = {}
         if request_carries_a_user_key():
             response_headers = {"Cache-Control": "private, no-store"}
         return details, 200, response_headers
 
     def get_through_id(self, style_id):
-        self.existing_style = database.get_style_by_uuid(style_id, is_collection=False)
-        if not self.existing_style:
+        style = database.get_style_by_uuid(style_id, is_collection=False)
+        if not isinstance(style, Style):
             raise e.ThingNotFound(f"{self.gentype} Style", style_id)
-        return self.get_existing_style()
+        return self.get_existing_style(style)
 
-
-class SingleStyleTemplate(SingleStyleTemplateGet):
-    def parse_type_specific_args(self):
-        """Validate the request arguments only this kind of style accepts.
-
-        A style type with no arguments of its own has nothing to validate.
-        """
-
-    def apply_type_specific_args(self, style):
-        """Write the type-specific arguments this request carried onto a style.
+    def get_through_name(self, style_name: str) -> tuple[dict[str, Any], int, dict[str, str]]:
+        """Read a style by name with the same ownership checks as a lookup by id.
 
         Args:
-            style: The style being modified.
+            style_name: The name supplied in the route.
 
         Returns:
-            bool: Whether anything was written.
-        """
-        return False
+            The style details, HTTP status and cache headers.
 
+        Raises:
+            horde.exceptions.ThingNotFound: If the name does not identify a style.
+        """
+        style = database.get_style_by_name(style_name, is_collection=False)
+        if not isinstance(style, Style):
+            raise e.ThingNotFound("Style", style_name)
+        return self.get_existing_style(style)
+
+
+class SingleStyleTemplate(StyleContractArgs, SingleStyleTemplateGet):
     def patch(self, style_id):
-        self.params = {}
-        self.warnings = set()
         # The patch parser rather than the creation one: its arguments have no defaults, so a field
         # the request left out arrives as None and is left alone instead of being reset to the value
         # a newly created style gets.
         self.args = parsers.style_parser_patch.parse_args()
-        if self.args.params:
-            self.params = self.args.params
-        # For styles, we just store the models in the params
-        self.models = []
         style_modified = False
-        self.tags = []
-        if self.args.tags:
-            self.tags = self.args.tags.copy()
-            if len(self.tags) > 10:
-                raise e.BadRequest("A style can be tagged a maximum of 10 times.")
-        self.user = database.find_user_by_api_key(self.args["apikey"])
-        if not self.user:
-            raise e.InvalidAPIKey("Style PATCH")
-        self.existing_style = database.get_style_by_uuid(style_id, is_collection=False)
-        if not self.existing_style:
-            raise e.ThingNotFound("Style", style_id)
+        self.tags = _style_tags(self.args.tags)
+        self.user = _style_user(self.args["apikey"], "Style PATCH")
+        self.existing_style = _style_for_write(style_id)
         if self.existing_style.user_id != self.user.id:
             raise e.Forbidden(f"This Style is not owned by user {self.user.get_unique_alias()}")
-        if self.args.models:
-            self.models = self.args.models.copy()
-            if len(self.models) > 5:
-                raise e.BadRequest("A style can only use a maximum of 5 models.")
-            if len(self.models) < 1:
-                raise e.BadRequest("A style has to specify at least one model.")
-        else:
-            self.models = self.existing_style.get_model_names()
+        if self.existing_style.style_type != self.gentype:
+            raise e.BadRequest("Update a style through the endpoint for its generation type.", rc="StyleMismatch")
+        self.models = _style_models(self.args.models) if self.args.models else self.existing_style.get_model_names()
         previous_name = self.existing_style.name
         self.style_name = None
         if self.args.name:
@@ -472,7 +540,7 @@ class SingleStyleTemplate(SingleStyleTemplateGet):
             self.existing_style.prompt = self.args.prompt
             style_modified = True
         if self.args.params is not None:
-            self.existing_style.params = self.args.params
+            self.existing_style.params = self.params
             style_modified = True
         if self.apply_type_specific_args(self.existing_style):
             style_modified = True
@@ -500,27 +568,12 @@ class SingleStyleTemplate(SingleStyleTemplateGet):
             "warnings": self.warnings,
         }, 200
 
-    def validate(self):
-        self.sharedkey = None
-        if self.args.sharedkey:
-            self.sharedkey = database.find_sharedkey(self.args.sharedkey)
-            if self.sharedkey is None:
-                raise e.BadRequest("This shared key does not exist", rc="SharedKeyInvalid")
-            shared_key_validity = self.sharedkey.is_valid()
-            if shared_key_validity[0] is False:
-                raise e.BadRequest(shared_key_validity[1], rc=shared_key_validity[2])
-        self.parse_type_specific_args()
-
     def delete(self, style_id):
         self.args = parsers.apikey_parser.parse_args()
-        self.user = database.find_user_by_api_key(self.args["apikey"])
-        if not self.user:
-            raise e.InvalidAPIKey("Style DELETE")
+        self.user = _style_user(self.args["apikey"], "Style DELETE")
         if self.user.is_anon():
             raise e.Forbidden("Anonymous users cannot delete styles", rc="StylesAnonForbidden")
-        self.existing_style = database.get_style_by_uuid(style_id, is_collection=False)
-        if not self.existing_style:
-            raise e.ThingNotFound("Style", style_id)
+        self.existing_style = _style_for_write(style_id)
         if self.existing_style.user_id != self.user.id and not self.user.moderator:
             raise e.Forbidden(f"This Style is not owned by user {self.user.get_unique_alias()}")
         if self.existing_style.user_id != self.user.id and self.user.moderator:
