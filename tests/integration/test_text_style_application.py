@@ -305,6 +305,20 @@ def balance_pinned(app: Flask, settle_kudos: Callable[[], int], user_id: int, *,
 class TestTextStyleParams:
     """Which params reach the worker when a style is applied."""
 
+    def test_style_integer_lists_reach_the_worker_without_changing_continuous_values(self, client, request_headers) -> None:
+        order = [6.0, 0, 1, 2, 3, 4, 5]
+        params = {**STYLE_PARAMS, "sampler_order": order, "max_length": 83.0, "top_k": 40.0}
+        with created_style(client, request_headers, style_body("text integer list", params=params)) as style_id:
+            with queued_request(client, request_headers, style=style_id):
+                payload = pop_payload(client, request_headers)
+
+        assert payload["sampler_order"] == order
+        assert all(type(item) is int for item in payload["sampler_order"])
+        for name in ("max_length", "top_k"):
+            assert type(payload[name]) is int
+            assert payload[name] == params[name]
+        assert payload["temperature"] == params["temperature"]
+
     def test_the_styles_params_replace_the_requests(self, client, request_headers: dict[str, str]) -> None:
         with created_style(client, request_headers, style_body("text apply params")) as style_id:
             with queued_request(

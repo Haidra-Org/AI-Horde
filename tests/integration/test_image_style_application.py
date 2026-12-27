@@ -871,8 +871,8 @@ class TestImageStyleTemplateFields:
             assert response.get_json()["rc"] == "TemplateFieldMissing"
 
 
-class TestImageDryRunResolvedRequest:
-    """What a dry run returns alongside the quote."""
+class TestImageGenerationParameters:
+    """Parameter validation and representation from the quote to worker assignment."""
 
     def test_unconvertible_seed_is_a_client_error(self, client: FlaskClient, request_headers: dict[str, str]) -> None:
         response = post_dry_run(client, request_headers, params={"seed": "\u00b2"})
@@ -889,9 +889,50 @@ class TestImageDryRunResolvedRequest:
             assert type(resolved[name]) is int
             assert resolved[name] == value
 
+    def test_integer_params_reuse_the_quote_for_whole_floats(self, client, request_headers, monkeypatch) -> None:
+        from unittest.mock import Mock
+        from uuid import uuid4
+
+        from horde import metrics
+
+        lookups = Mock()
+        monkeypatch.setattr(metrics, "dry_run_cache_lookups", lookups)
+        params = {"steps": 17.0, "width": 512.0, "height": 512.0, "n": 2.0}
+        seed = uuid4().hex
+        first = post_dry_run(client, request_headers, params={**params, "seed": seed})
+        assert first.status_code == 200, first.get_data(as_text=True)
+        assert lookups.add.call_args.args[1]["horde.outcome"] == "miss"
+        canonical = {name: int(value) for name, value in params.items()}
+        second = post_dry_run(client, request_headers, params={**canonical, "seed": seed})
+        assert second.status_code == 200, second.get_data(as_text=True)
+        assert lookups.add.call_args.args[1]["horde.outcome"] == "hit"
+        assert first.get_json()["kudos"] == second.get_json()["kudos"]
+        assert first.get_json()["resolved"] == second.get_json()["resolved"]
+
+    def test_integer_params_survive_queueing_and_worker_assignment(self, client, request_headers) -> None:
+        from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
+        from horde.flask import db
+
+        params = {"steps": 17.0, "width": 512.0, "height": 512.0, "n": 2.0, "seed_variation": 3.0, "seed": "4294967303"}
+        with queued_request(client, request_headers, models=TEST_MODELS, params=params) as request_id:
+            with client.application.app_context():
+                request = db.session.get(ImageWaitingPrompt, request_id)
+                assert request is not None
+                assert request.jobs == 2
+                assert request.seed == 1
+                assert request.seed_variation == 3
+                assert type(request.params["steps"]) is int
+            for expected_seed in ("7", "4"):
+                payload = pop_payload(client, request_headers)
+                assert payload["seed"] == expected_seed
+                for key, value in (("ddim_steps", 17), ("width", 512), ("height", 512)):
+                    assert type(payload[key]) is int
+                    assert payload[key] == value
+
     @pytest.mark.parametrize("steps", [17.5, "17", True, 0.0, 501.0])
-    def test_invalid_steps_are_refused_by_the_request_schema(self, client, request_headers: dict[str, str], steps: object) -> None:
-        response = post_dry_run(client, request_headers, params={"steps": steps})
+    @pytest.mark.parametrize("dry_run", [True, False])
+    def test_invalid_steps_are_refused_by_the_request_schema(self, client, request_headers, steps: object, dry_run: bool) -> None:
+        response = post_request(client, request_headers, dry_run=dry_run, params={"steps": steps})
 
         assert response.status_code == 400, response.get_data(as_text=True)
         assert "params.steps" in response.get_json()["errors"]
