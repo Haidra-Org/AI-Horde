@@ -6,7 +6,7 @@ from flask_restx import Resource, reqparse
 
 import horde.apis.limiter_api as lim
 from horde import exceptions as e
-from horde.apis.v2.stable import image_style_contract_vocabulary, models, parsers
+from horde.apis.v2.stable import image_parameters, image_style_contract_vocabulary, models, parsers
 from horde.apis.v2.styles import (
     STYLE_CREATE_METHODS,
     STYLE_CREATE_WINDOW_RATE_LIMIT,
@@ -32,7 +32,7 @@ from horde.validation import ParamValidator
 class ImageStyleContractArgs(StyleContractArgs):
     """Supplies the image params vocabulary to the shared contract argument handling."""
 
-    parameter_fields = models.input_model_generation_payload.resolved
+    generation_parameters = image_parameters
 
     def validate_parameters(self, validator: ParamValidator) -> None:
         """Check the image parameters and prompt and collect warnings.

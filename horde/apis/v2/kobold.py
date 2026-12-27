@@ -26,6 +26,7 @@ import horde.apis.limiter_api as lim
 from horde import exceptions as e
 from horde import metrics
 from horde import vars as hv
+from horde.apis.generation_parameters import GenerationParameters
 from horde.apis.models.kobold_v2 import TextModels, TextParsers
 from horde.apis.v2.base import (
     GenerateTemplate,
@@ -142,6 +143,7 @@ from horde.vars import horde_title
 
 models = TextModels(api)
 parsers = TextParsers()
+text_parameters = GenerationParameters(models.input_model_generation_payload)
 
 
 TEXT_CEILING_PARAMETER_NAMES = ("max_length", "max_context_length", "n")
@@ -157,7 +159,7 @@ def text_style_contract_vocabulary() -> StyleContractVocabulary:
     Returns:
         The params that a request may set under a text style, and the ones the style may cap with their ranges.
     """
-    payload_fields = models.input_model_generation_payload.resolved
+    payload_fields = text_parameters.model.resolved
     return build_vocabulary(
         parameter_names=payload_fields,
         ceiling_bounds={
@@ -172,7 +174,7 @@ def text_style_contract_vocabulary() -> StyleContractVocabulary:
 
 class TextAsyncGenerate(GenerateTemplate):
     gentype = "text"
-    parameter_fields = models.input_model_generation_payload.resolved
+    generation_parameters = text_parameters
     requires_chat_workers = False
     """Whether only workers that accept chat jobs can serve the request, which bounds how far its context grows."""
     creation_availability: database.RequestWorkerAvailability | None = None
@@ -1257,7 +1259,7 @@ class ChatAsyncGenerate(TextAsyncGenerate):
         chat_request = self.chat_request
         text_params = build_text_params(chat_request)
         # Checked against the text params model, so a chat request accepts exactly the ranges a text request does.
-        models.input_model_generation_payload.validate(text_params, self.api.refresolver, self.api.format_checker)
+        self.generation_parameters.model.validate(text_params, self.api.refresolver, self.api.format_checker)
         self.messages = serialize_messages(chat_request)
         self.chat_extras = build_stored_chat_extras(chat_request)
         horde_options = chat_request.horde

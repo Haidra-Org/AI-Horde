@@ -6,7 +6,7 @@
 from flask_restx import reqparse
 
 import horde.apis.limiter_api as lim
-from horde.apis.v2.kobold import models, parsers, text_style_contract_vocabulary
+from horde.apis.v2.kobold import models, parsers, text_parameters, text_style_contract_vocabulary
 from horde.apis.v2.styles import (
     STYLE_CREATE_METHODS,
     STYLE_CREATE_WINDOW_RATE_LIMIT,
@@ -28,7 +28,7 @@ from horde.validation import ParamValidator
 class TextStyleContractArgs(StyleContractArgs):
     """Supplies the text params vocabulary to the shared contract argument handling."""
 
-    parameter_fields = models.input_model_generation_payload.resolved
+    generation_parameters = text_parameters
 
     def validate_parameters(self, validator: ParamValidator) -> None:
         """Check the text parameters and prompt and collect warnings.

@@ -19,7 +19,7 @@ import logfire
 import redis
 import regex as re
 from flask import Response, render_template, request
-from flask_restx import Namespace, Resource, fields, inputs, marshal_with, reqparse
+from flask_restx import Namespace, Resource, inputs, marshal_with, reqparse
 from flask_restx.reqparse import ParseResult
 from markdownify import markdownify
 from opentelemetry import trace
@@ -51,7 +51,7 @@ from horde.account_links import (
     record_account_link,
     report_linked_transfer,
 )
-from horde.apis.generation_parameters import normalize_integer_parameters
+from horde.apis.generation_parameters import GenerationParameters
 from horde.apis.models.v2 import Models, Parsers
 from horde.apis.request_utils import get_current_passkey_owner, get_remoteaddr
 from horde.argparser import args
@@ -389,7 +389,7 @@ def commit_request_cancellation(wp) -> bool:
 
 class GenerateTemplate(Resource):
     args: ParseResult
-    parameter_fields: Mapping[str, fields.Raw]
+    generation_parameters: GenerationParameters
     gentype = "template"
     is_chat_request: bool = False
     """Whether the request arrived through the chat endpoint, which metrics record apart from native requests of the
@@ -428,7 +428,7 @@ class GenerateTemplate(Resource):
         # Capture once, before subclass validate() applies styles or moderation.
         self.submitted_prompt = self.args.prompt
         # Cache keys and style ceilings must see the same integer values as the worker.
-        self.params = normalize_integer_parameters(self.args.params or {}, self.parameter_fields)
+        self.params = self.generation_parameters.normalize(self.args.params or {})
         self.warnings = set()
         self.style_kudos = False
         self.style_parameter_policy = None
@@ -792,9 +792,7 @@ class GenerateTemplate(Resource):
             if missing_workers:
                 raise e.WorkerNotFound(missing_workers.pop())
         # logger.warning(datetime.utcnow())
-        n = 1
-        if self.args.params:
-            n = self.args.params.get("n", 1)
+        n = self.params.get("n", 1)
         if n > 1 and self.args["disable_batching"] is True and not self.principal.is_trustworthy:
             raise e.BadRequest(message="Disabling batching requires trusted or supporter permissions.", rc="RequiresTrust")
         user_limit = self.user.get_concurrency(self.args["models"], database.retrieve_available_models)
@@ -1475,7 +1473,7 @@ class GenerateTemplate(Resource):
         )
         self.resolved_template_fields = resolved_template_fields
         self.params = merge_client_parameters(
-            style_parameters=normalize_integer_parameters(copy.deepcopy(style.params), self.parameter_fields),
+            style_parameters=self.generation_parameters.normalize(copy.deepcopy(style.params)),
             client_parameters=self.params,
             policy=self.style_parameter_policy,
         )

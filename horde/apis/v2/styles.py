@@ -2,16 +2,16 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from flask import request
-from flask_restx import Resource, fields, reqparse
+from flask_restx import Resource, reqparse
 from flask_restx.reqparse import ParseResult
 
 import horde.apis.limiter_api as lim
 from horde import exceptions as e
-from horde.apis.generation_parameters import normalize_integer_parameters
+from horde.apis.generation_parameters import GenerationParameters
 from horde.apis.v2.base import api, models, parsers
 from horde.classes.base.style import Style, StyleCollection
 from horde.classes.base.style_contract import (
@@ -226,7 +226,7 @@ class StyleContractArgs:
     models: list[str]
     style_name: str | None
     args: ParseResult
-    parameter_fields: Mapping[str, fields.Raw]
+    generation_parameters: GenerationParameters
     params: dict[str, Any]
     existing_style: Style | None = None
     """The style being patched. None on a resource that creates styles."""
@@ -320,7 +320,7 @@ class StyleContractArgs:
                 parameters = self.existing_style.params
             if prompt is None:
                 prompt = self.existing_style.prompt
-        self.params = normalize_integer_parameters(parameters or {}, self.parameter_fields)
+        self.params = self.generation_parameters.normalize(parameters or {})
         self.validate_parameters(ParamValidator(prompt=prompt, models=self.models, params=self.params, user=self.user))
 
     def stored_parameter_policy(self, vocabulary: StyleContractVocabulary) -> StyleParameterPolicy | None:

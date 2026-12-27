@@ -357,6 +357,17 @@ class TestTextStyleParams:
 class TestTextStyleQuote:
     """What a quote for a styled request comes to."""
 
+    def test_a_dry_run_resolves_whole_token_counts_as_integers(self, client: FlaskClient, request_headers: dict[str, str]) -> None:
+        params = {"max_length": 83.0, "max_context_length": 2048.0, "n": 2.0, "temperature": 0.7}
+        response = post_dry_run(client, request_headers, params=params)
+
+        assert response.status_code == 200, response.get_data(as_text=True)
+        resolved = response.get_json()["resolved"]["params"]
+        for name in ("max_length", "max_context_length", "n"):
+            assert type(resolved[name]) is int
+            assert resolved[name] == params[name]
+        assert resolved["temperature"] == params["temperature"]
+
     def test_a_dry_run_returns_a_quote(self, client, request_headers: dict[str, str]) -> None:
         quote = dry_run_kudos(client, request_headers, params={"max_length": 80, "max_context_length": 1024})
 

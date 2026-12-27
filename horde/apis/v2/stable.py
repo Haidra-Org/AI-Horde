@@ -18,6 +18,7 @@ from loguru import logger
 import horde.apis.limiter_api as lim
 import horde.classes.base.stats as stats
 from horde import exceptions as e
+from horde.apis.generation_parameters import GenerationParameters
 from horde.apis.models.stable_v2 import ImageModels, ImageParsers
 from horde.apis.v2.base import (
     STYLE_OWNER_REWARD,
@@ -76,6 +77,7 @@ from horde.vars import horde_title
 
 models = ImageModels(api)
 parsers = ImageParsers()
+image_parameters = GenerationParameters(models.input_model_generation_payload)
 
 STYLE_SIZE_FALLBACK_PARAMETERS = ("width", "height")
 """Image dimensions inherited from the request when a style omits them and does not declare a parameter policy.
@@ -121,7 +123,7 @@ def image_style_contract_vocabulary() -> StyleContractVocabulary:
         The params that a request may set under an image style, the ones the style may cap with their ranges, and the
         baselines accepted in its ``models`` block.
     """
-    payload_fields = models.input_model_generation_payload.resolved
+    payload_fields = image_parameters.model.resolved
     return build_vocabulary(
         parameter_names=payload_fields,
         ceiling_bounds={
@@ -138,7 +140,7 @@ def image_style_contract_vocabulary() -> StyleContractVocabulary:
 
 class ImageAsyncGenerate(GenerateTemplate):
     gentype = "image"
-    parameter_fields = models.input_model_generation_payload.resolved
+    generation_parameters = image_parameters
 
     decorators = [
         limiter.limit(
