@@ -505,7 +505,7 @@ class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
         # a newly created style gets.
         self.args = parsers.style_parser_patch.parse_args()
         style_modified = False
-        self.tags = _style_tags(self.args.tags)
+        tags = _style_tags(self.args.tags) if self.args.tags is not None else None
         self.user = _style_user(self.args["apikey"], "Style PATCH")
         self.existing_style = _style_for_write(style_id)
         if self.existing_style.user_id != self.user.id:
@@ -538,29 +538,23 @@ class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
             style_modified = True
         if self.apply_declarations(self.existing_style):
             style_modified = True
-        if len(self.models) > 0:
-            style_modified = True
-        if len(self.tags) > 0:
+        if self.args.models or tags is not None:
             style_modified = True
         if self.sharedkey is not None:
             self.existing_style.sharedkey_id = self.sharedkey.id
             style_modified = True
+        result = {"id": self.existing_style.id, "message": "OK", "warnings": self.warnings}
         if not style_modified:
-            return {
-                "id": self.existing_style.id,
-                "message": "OK",
-            }, 200
+            return result, 200
         db.session.commit()
-        self.existing_style.set_models(self.models)
-        self.existing_style.set_tags(self.tags)
+        if self.args.models:
+            self.existing_style.set_models(self.models)
+        if tags is not None:
+            self.existing_style.set_tags(tags)
         clear_cached_responses(style_read_cache_keys(self.existing_style, names=(previous_name, self.existing_style.name)))
         patched_fields = ",".join(field for field in STYLE_PATCH_FIELDS if self.args.get(field) is not None)
         logger.info(f"Style patched: {describe_style(self.existing_style)} by {self.user.get_unique_alias()} fields={patched_fields}")
-        return {
-            "id": self.existing_style.id,
-            "message": "OK",
-            "warnings": self.warnings,
-        }, 200
+        return result, 200
 
     def delete(self, style_id):
         self.args = parsers.apikey_parser.parse_args()

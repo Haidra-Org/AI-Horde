@@ -146,6 +146,21 @@ def test_style_writes_validate_generation_fields(
         assert f"params.{field}" in response.get_json()["errors"]
 
 
+def test_rejected_parameter_change_leaves_the_whole_style_intact(client: FlaskClient, request_headers: dict[str, str]) -> None:
+    """Changing other fields alongside an invalid parameter must not partially update the style."""
+    body = style_body("atomic image patch", tags=["painting"])
+    with created_style(client, request_headers, body) as style_id:
+        path = f"/api/v2/styles/image/{style_id}"
+        patch = {"name": "rejected rename", "tags": ["portrait"], "public": True, "params": {"steps": 12.5}}
+        rejected = client.patch(path, json=patch, headers=request_headers)
+        assert rejected.status_code == 400, rejected.get_json()
+        assert "params.steps" in rejected.get_json()["errors"]
+
+        details = client.get(path, headers=request_headers).get_json()
+        for key in patch:
+            assert details[key] == body[key]
+
+
 def test_style_writes_store_integer_steps(client: FlaskClient, request_headers: dict[str, str]) -> None:
     from horde.classes.base.style import Style
     from horde.database.functions import get_style_by_uuid
@@ -293,6 +308,7 @@ def test_image_style_patch_only_changes_the_fields_it_carries(client, request_he
     """A patch that carries one field leaves every other field of the style as it was."""
     style_dict = {
         "name": "partial patch image",
+        "tags": ["painting", "landscape"],
         "info": "A style used to check that a patch leaves the rest alone.",
         "public": False,
         "nsfw": True,
@@ -320,6 +336,7 @@ def test_image_style_patch_only_changes_the_fields_it_carries(client, request_he
         assert details["public"] is False
         assert details["nsfw"] is True
         assert details["params"] == style_dict["params"]
+        assert sorted(details["tags"]) == sorted(style_dict["tags"])
         assert sorted(details["models"]) == sorted(TEST_MODELS)
     finally:
         client.delete(f"/api/v2/styles/image/{style_id}", headers=request_headers)

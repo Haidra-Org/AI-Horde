@@ -334,6 +334,15 @@ class TestTextStylePartialPatch:
             assert details["params"]["temperature"] == 0.7
             assert details["models"] == TEXT_MODELS
 
+    def test_replacing_parameters_preserves_tags_until_explicitly_cleared(self, client, request_headers: dict[str, str]) -> None:
+        body = style_body("tagged text", tags=["fiction"])
+        with created_style(client, request_headers, body) as style_id:
+            path = f"/api/v2/styles/text/{style_id}"
+            for update, expected in [({"params": {"max_length": 80.0}}, ["fiction"]), ({"tags": []}, [])]:
+                response = client.patch(path, json=update, headers=request_headers)
+                assert response.status_code == 200, response.get_json()
+                assert client.get(path, headers=request_headers).get_json()["tags"] == expected
+
     def test_a_patch_can_assign_a_shared_key(self, client, request_headers: dict[str, str]) -> None:
         key_response = client.put(
             "/api/v2/sharedkeys",
