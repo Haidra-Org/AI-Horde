@@ -6,13 +6,16 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # AI Horde Errors
 
-Every time an exception is raised by the AI Horde, it will return both the http code, a human-readable "message" and an `rc` field which will contain a unique string code for each type of error the horde might raise. You can use these to better adjust your client logic or for informing your users using your own words or in other languages.
+The Horde returns an HTTP status and a human-readable `message`. When the response includes an `rc`,
+clients can use it to identify the error or provide a translated explanation. Request schema validation
+can return HTTP 400 with field errors in `errors` and no `rc`.
 
-This page will list all existing Horde RCs
+Codes marked **deprecated** remain in the API schema for compatibility with older clients and responses.
+Current endpoints do not emit them. The dates below mark when the corresponding checks stopped running.
 
 ## Format
 
-The errors returned by the AI horde are always in this json format
+An error with a return code looks like this
 
 ```json
 {
@@ -31,7 +34,7 @@ The errors returned by the AI horde are always in this json format
 | CorruptPrompt | The prompts was rejected as unethical |
 | KudosValidationError | Something went wrong when transferring kudos. This is a base rc, so you should never typically see it. |
 | NoValidActions | Something went wrong when modifying an entity on the horde. This is a base rc, so you should never typically see it. |
-| InvalidSize | Requested image size is not a multiple of 64 |
+| InvalidSize | **Deprecated since 2022-11-01.** The image schema now validates width and height, including multiples of 64. |
 | InvalidPromptSize | Prompt is too large |
 | SharedKeyConcurrencyExceeded | The request would exceed the shared key's limit on waiting generations |
 | SharedKeyModelDenied | The shared key is not allowed to request one of the given models |
@@ -42,7 +45,7 @@ The errors returned by the AI horde are always in this json format
 | SharedKeyStatusForbidden | Only a moderator can set this shared key status |
 | SharedKeySuspended | The shared key was suspended by its owner or by a moderator |
 | SharedKeyWorkerDenied | The worker list exceeds the key's allowlist, the request uses a denylist, or all allowed workers have been deleted |
-| TooManySteps | Too many steps requested for image generation |
+| TooManySteps | **Deprecated since 2022-11-01.** The explicit 100-step limit was removed. The image schema now accepts 1 to 500 steps. |
 | Profanity | Profanity Detected. This is a base rc, so you should never typically see it.
 | ProfaneWorkerName | Profanity detected in worker name |
 | ProfaneBridgeAgent | Profanity detected in bridge agent |
@@ -69,7 +72,7 @@ The errors returned by the AI horde are always in this json format
 | SourceImageUnreadable | Source image could not be parsed |
 | InpaintingMissingMask | Missing mask or alpha channel for inpainting |
 | SourceMaskUnnecessary | Source mask sent without a source image |
-| UnsupportedSampler | Selected sampler unsupported with selected model |
+| UnsupportedSampler | **Deprecated since 2024-01-08.** The img2img and pix2pix sampler restrictions that raised this error were removed. |
 | UnsupportedModel | The required model name is unsupported with this payload. This is a base rc, so you should never typically see it. |
 | ControlNetUnsupported | ControlNet is unsupported in combination with this model |
 | ControlNetSourceMissing | Missing source image for ControlNet workflow |
@@ -123,10 +126,10 @@ The errors returned by the AI horde are always in this json format
 | UserNotFound | User not found |
 | DuplicateGen | Job has already been submitted |
 | AbortedGen | Request aborted because too many jobs have failed |
-| RequestExpired | Request expired |
+| RequestExpired | **Deprecated since 2022-12-05.** Synchronous generation was decommissioned, ending the wait loop that reported expiry. |
 | TooManyPrompts | User has requested too many generations concurrently |
 | TooManyProxiedPrompts | The user in proxied_account has reached the service's limit on waiting generations per user |
-| NoValidWorkers | No workers online which can pick up this request |
+| NoValidWorkers | **Deprecated since 2022-12-05.** Synchronous generation was decommissioned. Its worker availability check no longer runs. |
 | MaintenanceMode | Request aborted because horde is in maintenance mode |
 | TargetAccountFlagged | Action rejected because target user has been flagged for violating Horde ToS |
 | SourceAccountFlagged | Action rejected because source user has been flagged for violating Horde ToS |

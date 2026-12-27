@@ -22,6 +22,8 @@ UNLISTED_RETURN_CODE = "Unlisted"
 UNMATCHED_ROUTE = "unmatched"
 """The route label a refusal is counted under when it was raised outside a matched route."""
 
+# The public schema and refusal metrics retain deprecated codes. See the dated exception
+# docstrings and README_return_codes.md for why current endpoints no longer emit them.
 KNOWN_RC = [
     "MissingPrompt",
     "CorruptPrompt",
@@ -379,6 +381,11 @@ class NoValidActions(wze.BadRequest):
 
 
 class InvalidSize(wze.BadRequest):
+    """Deprecated since 2022-11-01 (d3a60e51). Retained for compatibility.
+
+    The image schema now validates width and height, including multiples of 64.
+    """
+
     def __init__(self, username, rc="InvalidSize"):
         self.specific = "Invalid size. The image dimensions have to be multiples of 64."
         self.log = f"User '{username}' sent an invalid size. Aborting!"
@@ -393,6 +400,11 @@ class InvalidPromptSize(wze.BadRequest):
 
 
 class TooManySteps(wze.BadRequest):
+    """Deprecated since 2022-11-01 (d3a60e51). Retained for compatibility.
+
+    The explicit 100-step limit was removed. The image schema now accepts 1 to 500 steps.
+    """
+
     def __init__(self, username, steps, rc="TooManySteps"):
         self.specific = "Too many sampling steps. To allow resources for everyone, we allow only up to 500 steps."
         self.log = f"User '{username}' sent too many steps ({steps}). Aborting!"
@@ -448,6 +460,11 @@ class SourceMaskUnnecessary(wze.BadRequest):
 
 
 class UnsupportedSampler(wze.BadRequest):
+    """Deprecated since 2024-01-08 (cdf4b9dc). Retained for compatibility.
+
+    The img2img and pix2pix sampler restrictions that raised this error were removed.
+    """
+
     def __init__(self, rc="UnsupportedSampler"):
         self.specific = "This sampler is not supported in this mode the moment"
         self.log = None
@@ -793,6 +810,11 @@ class AbortedGen(wze.BadRequest):
 
 
 class RequestExpired(wze.Gone):
+    """Deprecated since 2022-12-05 (3ff8d324). Retained for compatibility.
+
+    Synchronous generation was decommissioned, ending the wait loop that reported expiry.
+    """
+
     def __init__(self, username, rc="RequestExpired"):
         self.specific = "Prompt Request Expired"
         self.log = f"Request from '{username}' took too long to complete and has been cancelled."
@@ -813,6 +835,11 @@ class TooManyPrompts(wze.TooManyRequests):
 
 
 class NoValidWorkers(wze.BadRequest):
+    """Deprecated since 2022-12-05 (3ff8d324). Retained for compatibility.
+
+    Synchronous generation was decommissioned. Its worker availability check no longer runs.
+    """
+
     retry_after = 600
 
     def __init__(self, username, rc="NoValidWorkers"):
