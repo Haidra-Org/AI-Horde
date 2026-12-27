@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import sqlparse
-from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy import Engine, create_engine, insert, inspect, text
 
 from horde.classes.base.kudos import (
     KudosBalanceSnapshot,
@@ -71,7 +71,7 @@ def test_accounting_schema_separates_currency_from_stats_and_declares_ownership(
 def test_only_new_movements_are_folded_over_existing_balances(db_session, make_user):
     """Previously applied currency and statistics must never be projected again."""
     user = make_user(kudos=100)
-    db_session.add(UserStats(user_id=user.id, action="awarded", value=10))
+    db_session.execute(insert(UserStats).values(user_id=user.id, action="awarded", value=10))
     user.modify_kudos(10, "awarded", entry_type=KudosEntryType.AWARD)
     for event_type in (KudosLedger, KudosStatEvent):
         event = db_session.query(event_type).one()

@@ -133,25 +133,25 @@ def _fold_to_quiescence() -> None:
     raise AssertionError("Kudos applier did not reach quiescence")
 
 
-def _snapshot(participants: _Participants) -> dict[str, dict[object, object]]:
-    """Read the balance and counter rows the workload touches, keyed by label."""
-    user_balance: dict[object, object] = {}
-    user_stats: dict[object, object] = {}
-    user_records: dict[object, object] = {}
-    worker_balance: dict[object, object] = {}
-    worker_stats: dict[object, object] = {}
+_Snapshot = dict[tuple[str, ...], float]
+
+
+def _snapshot(participants: _Participants) -> _Snapshot:
+    """Read balances and counters by business key so participants can differ between runs."""
+    balances: _Snapshot = {}
 
     for label, user in participants.users_by_label().items():
         kudos, evaluating = db.session.query(User.kudos, User.evaluating_kudos).filter(User.id == user.id).one()
-        user_balance[label] = (int(kudos), int(evaluating))
+        balances["user_kudos", label] = float(kudos)
+        balances["user_evaluating", label] = float(evaluating)
         for action, value in db.session.query(UserStats.action, UserStats.value).filter(UserStats.user_id == user.id):
-            user_stats[(label, action)] = int(value)
+            balances["user_stats", label, action] = float(value)
         for record_type, record, value in db.session.query(
             UserRecords.record_type,
             UserRecords.record,
             UserRecords.value,
         ).filter(UserRecords.user_id == user.id):
-            user_records[(label, record_type.name, record)] = float(value)
+            balances["user_records", label, record_type.name, record] = float(value)
 
     for label, worker in participants.workers_by_label().items():
         kudos, contributions, fulfilments = (
@@ -159,37 +159,18 @@ def _snapshot(participants: _Participants) -> dict[str, dict[object, object]]:
             .filter(WorkerTemplate.id == worker.id)
             .one()
         )
-        worker_balance[label] = (int(kudos), int(contributions), int(fulfilments))
+        balances["worker_kudos", label] = float(kudos)
+        balances["worker_contributions", label] = float(contributions)
+        balances["worker_fulfilments", label] = float(fulfilments)
         for action, value in db.session.query(WorkerStats.action, WorkerStats.value).filter(WorkerStats.worker_id == worker.id):
-            worker_stats[(label, action)] = int(value)
+            balances["worker_stats", label, action] = float(value)
 
-    return {
-        "user_balance": user_balance,
-        "user_stats": user_stats,
-        "user_records": user_records,
-        "worker_balance": worker_balance,
-        "worker_stats": worker_stats,
-    }
+    return balances
 
 
-def _deltas(initial: dict[str, dict[object, object]], final: dict[str, dict[object, object]]) -> dict[object, object]:
-    """Reduce a before/after pair to per-key movements comparable across runs."""
-    deltas: dict[object, object] = {}
-    for label in final["user_balance"]:
-        initial_kudos, initial_evaluating = initial["user_balance"][label]  # type: ignore[misc]
-        final_kudos, final_evaluating = final["user_balance"][label]  # type: ignore[misc]
-        deltas[("user_kudos", label)] = final_kudos - initial_kudos
-        deltas[("user_evaluating", label)] = final_evaluating - initial_evaluating
-    for label in final["worker_balance"]:
-        initial_worker = initial["worker_balance"][label]  # type: ignore[misc]
-        final_worker = final["worker_balance"][label]  # type: ignore[misc]
-        deltas[("worker_kudos", label)] = final_worker[0] - initial_worker[0]
-        deltas[("worker_contributions", label)] = final_worker[1] - initial_worker[1]
-        deltas[("worker_fulfilments", label)] = final_worker[2] - initial_worker[2]
-    for section in ("user_stats", "user_records", "worker_stats"):
-        for key in set(final[section]) | set(initial[section]):
-            deltas[(section, key)] = final[section].get(key, 0) - initial[section].get(key, 0)
-    return deltas
+def _deltas(initial: _Snapshot, final: _Snapshot) -> _Snapshot:
+    """Include counters created or removed during the workload."""
+    return {key: final.get(key, 0) - initial.get(key, 0) for key in initial.keys() | final.keys()}
 
 
 def test_projection_is_independent_of_fold_timing(db_session, make_user, fake_redis) -> None:
@@ -211,14 +192,24 @@ def test_projection_is_independent_of_fold_timing(db_session, make_user, fake_re
 
     assert ledger_deltas == deferred_deltas
 
-    # The workload must have actually moved money and counters, or an all-zero
-    # equality above would prove nothing.
-    assert deferred_deltas[("user_kudos", "owner")] == _SETTLEMENT_KUDOS // 2
-    assert deferred_deltas[("user_evaluating", "owner")] == _SETTLEMENT_KUDOS // 2 + _UPTIME_KUDOS
-    assert deferred_deltas[("worker_kudos", "worker")] == _SETTLEMENT_KUDOS
-    assert deferred_deltas[("user_kudos", "receiver")] == _TRANSFER_AMOUNT
+    # Both schedules could omit the same posting. Check the business amounts independently.
+    assert deferred_deltas["user_kudos", "requester"] == -_ADMISSION_DEBIT
+    assert deferred_deltas["user_kudos", "giver"] == -_TRANSFER_AMOUNT
+    assert deferred_deltas["user_stats", "requester", "accumulated"] == -_ADMISSION_DEBIT
+    assert deferred_deltas["user_stats", "receiver", "received"] == _TRANSFER_AMOUNT
+    assert deferred_deltas["user_records", "requester", "REQUEST", "image"] == 1
+    assert deferred_deltas["user_records", "requester", "USAGE", "image"] == 2
+    assert deferred_deltas["user_records", "owner", "FULFILLMENT", "image"] == 1
+    assert deferred_deltas["user_records", "owner", "CONTRIBUTION", "image"] == 2
+    assert deferred_deltas["worker_fulfilments", "worker"] == 1
+    assert deferred_deltas["worker_contributions", "worker"] == 2
+    assert deferred_deltas["worker_stats", "worker", "generated"] == _SETTLEMENT_KUDOS
+    assert deferred_deltas["user_kudos", "owner"] == _SETTLEMENT_KUDOS // 2
+    assert deferred_deltas["user_evaluating", "owner"] == _SETTLEMENT_KUDOS // 2 + _UPTIME_KUDOS
+    assert deferred_deltas["worker_kudos", "worker"] == _SETTLEMENT_KUDOS
+    assert deferred_deltas["user_kudos", "receiver"] == _TRANSFER_AMOUNT
     # 30 balance minus a 100 debit is floored back up to the 25 minimum.
-    assert deferred_deltas[("user_kudos", "floor_user")] == 25 - _FLOOR_USER_START
+    assert deferred_deltas["user_kudos", "floor_user"] == 25 - _FLOOR_USER_START
 
     assert db.session.query(KudosLedger).filter(KudosLedger.applied.is_(False)).count() == 0
     assert db.session.query(KudosStatEvent).filter(KudosStatEvent.applied.is_(False)).count() == 0
