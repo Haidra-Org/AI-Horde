@@ -18,7 +18,7 @@ from loguru import logger
 import horde.apis.limiter_api as lim
 import horde.classes.base.stats as stats
 from horde import exceptions as e
-from horde.apis.generation_parameters import GenerationParameters
+from horde.apis.generation_parameters import ImageGenerationParameters
 from horde.apis.models.stable_v2 import ImageModels, ImageParsers
 from horde.apis.v2.base import (
     STYLE_OWNER_REWARD,
@@ -77,7 +77,7 @@ from horde.vars import horde_title
 
 models = ImageModels(api)
 parsers = ImageParsers()
-image_parameters = GenerationParameters(models.input_model_generation_payload)
+image_parameters = ImageGenerationParameters(models.input_model_generation_payload)
 
 STYLE_SIZE_FALLBACK_PARAMETERS = ("width", "height")
 """Image dimensions inherited from the request when a style omits them and does not declare a parameter policy.

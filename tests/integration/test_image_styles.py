@@ -128,7 +128,9 @@ def post_style(client: FlaskClient, request_headers: dict[str, str], body: dict[
         ({"seed": 12.5}, "seed"),
         ({"control_type": "canny", "control_strength": "abc"}, "control_strength"),
         ({"extra_texts": [42]}, "extra_texts.0"),
-        ({"seed_variation": 0}, "seed_variation"),
+        ({"seed_variation": 0.5}, "seed_variation"),
+        ({"seed": True}, "seed"),
+        ({"seed": 2**63}, "seed"),
     ],
 )
 def test_style_writes_validate_generation_fields(

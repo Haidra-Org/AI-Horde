@@ -219,6 +219,27 @@ def pop_payload(client: FlaskClient, request_headers: dict[str, str]) -> dict[st
 class TestImageStyleParams:
     """Which params reach the worker when a style is applied."""
 
+    @pytest.mark.parametrize(("seed", "expected"), [(0, 0), (42, 42), (2**32 + 7, 2**32 + 7), ("4294967303", 1)])
+    def test_style_seeds_reach_the_worker_unchanged(
+        self, client: FlaskClient, request_headers: dict[str, str], seed: int | str, expected: int
+    ) -> None:
+        body = style_body("legacy seed", params={**STYLE_PARAMS, "seed": seed, "control_strength": None})
+        with created_style(client, request_headers, body) as style_id:
+            with queued_request(client, request_headers, style=style_id):
+                assert int(pop_payload(client, request_headers)["seed"]) == expected
+
+    @pytest.mark.parametrize("variation", [None, 0])
+    def test_explicit_disabled_variation_preserves_one_random_seed_per_batch(
+        self, client: FlaskClient, request_headers: dict[str, str], variation: int | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seeds = iter([101, 102, 103])
+        monkeypatch.setattr("horde.classes.stable.waiting_prompt.get_random_seed", lambda count: next(seeds))
+        body = style_body("legacy variation", params={**STYLE_PARAMS, "seed": None, "seed_variation": variation})
+        with created_style(client, request_headers, body) as style_id:
+            with queued_request(client, request_headers, style=style_id, params={"n": 2}):
+                assert int(pop_payload(client, request_headers)["seed"]) == 101
+                assert int(pop_payload(client, request_headers)["seed"]) == 101
+
     def test_the_styles_params_replace_the_requests(self, client, request_headers: dict[str, str]) -> None:
         with created_style(client, request_headers, style_body("image apply params")) as style_id:
             with queued_request(
