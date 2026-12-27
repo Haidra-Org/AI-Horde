@@ -304,7 +304,6 @@ class TestSubmittedPromptProvenance:
             assert "submitted_prompt" in inspect(waiting).unloaded
             assert waiting.prompt == "synthetic replacement"
             assert waiting.gen_payload["prompt"] == "synthetic replacement"
-            assert waiting.get_share_metadata()["prompt"] == "synthetic replacement"
             # Simulate a pre-migration row. Neither the serializer nor REST marshalling
             # may substitute the effective prompt for unavailable provenance.
             waiting.submitted_prompt = None

@@ -26,7 +26,6 @@ postgres_port="${AI_HORDE_TEST_POSTGRES_PORT:-5432}"
 redis_port="${AI_HORDE_TEST_REDIS_PORT:-6379}"
 
 transient_bucket="${AI_HORDE_TEST_R2_TRANSIENT_BUCKET:-stable-horde}"
-permanent_bucket="${AI_HORDE_TEST_R2_PERMANENT_BUCKET:-stable-horde}"
 source_image_bucket="${AI_HORDE_TEST_R2_SOURCE_IMAGE_BUCKET:-stable-horde-source-images}"
 prompts_bucket="${AI_HORDE_TEST_R2_PROMPTS_BUCKET:-prompts}"
 evidence_bucket="${AI_HORDE_TEST_R2_EVIDENCE_BUCKET:-moderation-evidence}"
@@ -227,7 +226,7 @@ ensure_buckets() {
   local bucket
   local output
   local -A seen=()
-  local buckets=("$transient_bucket" "$permanent_bucket" "$source_image_bucket" "$prompts_bucket" "$evidence_bucket" "$kudos_archive_bucket")
+  local buckets=("$transient_bucket" "$source_image_bucket" "$prompts_bucket" "$evidence_bucket" "$kudos_archive_bucket")
 
   for bucket in "${buckets[@]}"; do
     if [[ -n "${seen[$bucket]:-}" ]]; then
@@ -253,12 +252,8 @@ emit_exports() {
 export AWS_ACCESS_KEY_ID="$garage_access_key_id"
 export AWS_SECRET_ACCESS_KEY="$garage_secret_key"
 export AWS_DEFAULT_REGION="garage"
-export SHARED_AWS_ACCESS_ID="$garage_access_key_id"
-export SHARED_AWS_ACCESS_KEY="$garage_secret_key"
 export R2_TRANSIENT_ACCOUNT="http://127.0.0.1:${garage_s3_port}"
-export R2_PERMANENT_ACCOUNT="http://127.0.0.1:${garage_s3_port}"
 export R2_TRANSIENT_BUCKET="$transient_bucket"
-export R2_PERMANENT_BUCKET="$permanent_bucket"
 export R2_SOURCE_IMAGE_BUCKET="$source_image_bucket"
 export R2_EVIDENCE_ACCOUNT="http://127.0.0.1:${garage_s3_port}"
 export R2_EVIDENCE_BUCKET="$evidence_bucket"
@@ -292,12 +287,8 @@ emit_powershell_exports() {
   emit_powershell_assignment AWS_ACCESS_KEY_ID "$garage_access_key_id"
   emit_powershell_assignment AWS_SECRET_ACCESS_KEY "$garage_secret_key"
   emit_powershell_assignment AWS_DEFAULT_REGION "garage"
-  emit_powershell_assignment SHARED_AWS_ACCESS_ID "$garage_access_key_id"
-  emit_powershell_assignment SHARED_AWS_ACCESS_KEY "$garage_secret_key"
   emit_powershell_assignment R2_TRANSIENT_ACCOUNT "http://127.0.0.1:${garage_s3_port}"
-  emit_powershell_assignment R2_PERMANENT_ACCOUNT "http://127.0.0.1:${garage_s3_port}"
   emit_powershell_assignment R2_TRANSIENT_BUCKET "$transient_bucket"
-  emit_powershell_assignment R2_PERMANENT_BUCKET "$permanent_bucket"
   emit_powershell_assignment R2_SOURCE_IMAGE_BUCKET "$source_image_bucket"
   emit_powershell_assignment R2_EVIDENCE_ACCOUNT "http://127.0.0.1:${garage_s3_port}"
   emit_powershell_assignment R2_EVIDENCE_BUCKET "$evidence_bucket"

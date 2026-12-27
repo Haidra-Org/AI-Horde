@@ -247,7 +247,7 @@ def _isolated_hot_path(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from horde.classes.stable import processing_generation, waiting_prompt
     from horde.limiter import limiter
 
-    def presigned_url(procgen_id: str, shared: bool = False) -> str:
+    def presigned_url(procgen_id: str) -> str:
         return f"https://example.invalid/{procgen_id}"
 
     monkeypatch.setattr(waiting_prompt, "generate_procgen_upload_url", presigned_url)

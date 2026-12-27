@@ -953,7 +953,7 @@ submit_webhook_call_duration = _seconds_histogram(
 )
 submit_server_upload_duration = _seconds_histogram(
     "horde.submit.server_upload.duration",
-    "Duration of server-side object-storage uploads during submit (b64 fallback image, shared metadata)",
+    "Duration of server-side image uploads for base64 submissions",
 )
 submit_commit_duration = _seconds_histogram(
     "horde.submit.commit.duration",

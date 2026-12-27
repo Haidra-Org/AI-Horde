@@ -299,7 +299,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=normalize_deps_mode(os.environ.get(DEPS_MODE_ENV, AUTO_DEPS_MODE)),
         help=(
             "How tests obtain Postgres/object-storage dependencies: "
-            "'auto' prefers reachable external services and otherwise provisions testcontainers; "
+            "'auto' prefers reachable Postgres and loopback object storage, otherwise provisions testcontainers; "
             "'external' never provisions containers and only uses caller-provided services. "
         ),
     )

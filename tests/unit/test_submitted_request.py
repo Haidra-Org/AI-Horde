@@ -345,7 +345,6 @@ def test_original_absent_from_existing_generation_exports(fake_redis, make_user,
     exports = [waiting.get_job_payload(1), generation.get_details()]
     if is_image:
         monkeypatch.setattr("horde.classes.stable.waiting_prompt.generate_procgen_upload_url", lambda *_: "https://example.invalid")
-        exports.append(waiting.get_share_metadata())
     else:
         waiting.webhook = "https://example.invalid"
         generation.send_webhook(1)

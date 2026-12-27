@@ -48,7 +48,6 @@ TEST_GARAGE_ADMIN_PORT = 3903
 TEST_GARAGE_ACCESS_KEY_NAME = "ai-horde-tests"
 TEST_GARAGE_CAPACITY = "1G"
 TEST_GARAGE_TRANSIENT_BUCKET = "stable-horde"
-TEST_GARAGE_PERMANENT_BUCKET = "stable-horde"
 TEST_GARAGE_SOURCE_IMAGE_BUCKET = "stable-horde-source-images"
 TEST_GARAGE_PROMPTS_BUCKET = "prompts"
 TEST_GARAGE_EVIDENCE_BUCKET = "moderation-evidence"
@@ -56,13 +55,9 @@ TEST_GARAGE_KUDOS_ARCHIVE_BUCKET = "kudos-archive"
 TEST_KUDOS_ARCHIVE_BUDGET_BYTES = "1073741824"
 REQUIRED_OBJECT_STORE_ENV = (
     "R2_TRANSIENT_ACCOUNT",
-    "R2_PERMANENT_ACCOUNT",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
-    "SHARED_AWS_ACCESS_ID",
-    "SHARED_AWS_ACCESS_KEY",
 )
-OBJECT_STORE_ENDPOINT_ENV = ("R2_TRANSIENT_ACCOUNT", "R2_PERMANENT_ACCOUNT")
 DOCKER_CONFIG_BASENAME = "config.json"
 
 
@@ -364,10 +359,6 @@ def object_store_endpoint_reachable(endpoint_url: str) -> bool:
         return False
 
 
-def unreachable_object_store_env() -> list[str]:
-    return [env_var for env_var in OBJECT_STORE_ENDPOINT_ENV if not object_store_endpoint_reachable(os.environ[env_var])]
-
-
 def container_exec(container, command: list[str]) -> str:
     result = container.exec(command)
     exit_code = getattr(result, "exit_code", None)
@@ -475,7 +466,6 @@ def start_managed_object_store(runtime: HordeTestRuntime) -> None:
     for bucket in sorted(
         {
             TEST_GARAGE_TRANSIENT_BUCKET,
-            TEST_GARAGE_PERMANENT_BUCKET,
             TEST_GARAGE_SOURCE_IMAGE_BUCKET,
             TEST_GARAGE_PROMPTS_BUCKET,
             TEST_GARAGE_EVIDENCE_BUCKET,
@@ -509,12 +499,8 @@ def start_managed_object_store(runtime: HordeTestRuntime) -> None:
     runtime.set_env("AWS_ACCESS_KEY_ID", access_key_id)
     runtime.set_env("AWS_SECRET_ACCESS_KEY", secret_key)
     runtime.set_env("AWS_DEFAULT_REGION", "garage")
-    runtime.set_env("SHARED_AWS_ACCESS_ID", access_key_id)
-    runtime.set_env("SHARED_AWS_ACCESS_KEY", secret_key)
     runtime.set_env("R2_TRANSIENT_ACCOUNT", f"http://{host}:{s3_port}")
-    runtime.set_env("R2_PERMANENT_ACCOUNT", f"http://{host}:{s3_port}")
     runtime.set_env("R2_TRANSIENT_BUCKET", TEST_GARAGE_TRANSIENT_BUCKET)
-    runtime.set_env("R2_PERMANENT_BUCKET", TEST_GARAGE_PERMANENT_BUCKET)
     runtime.set_env("R2_SOURCE_IMAGE_BUCKET", TEST_GARAGE_SOURCE_IMAGE_BUCKET)
     runtime.set_env("R2_EVIDENCE_ACCOUNT", f"http://{host}:{s3_port}")
     runtime.set_env("R2_EVIDENCE_BUCKET", TEST_GARAGE_EVIDENCE_BUCKET)
@@ -534,25 +520,24 @@ def configure_object_store(runtime: HordeTestRuntime) -> None:
     if not runtime.needs_object_store:
         return
 
+    external = runtime.deps_mode == EXTERNAL_DEPS_MODE
     missing_env = missing_object_store_env()
-    if not missing_env:
-        unreachable_env = unreachable_object_store_env()
-        if unreachable_env and runtime.deps_mode == EXTERNAL_DEPS_MODE:
-            runtime.object_store_skip_reason = (
-                "Object-storage integration tests require reachable S3-compatible endpoints. "
-                f"Unreachable env vars: {', '.join(unreachable_env)}"
-            )
-            return
-        if not unreachable_env:
-            runtime.object_store_available = True
-            return
-
-    elif runtime.deps_mode == EXTERNAL_DEPS_MODE:
+    if external and missing_env:
         runtime.object_store_skip_reason = (
-            "Object-storage integration tests require caller-provided S3-compatible endpoints and credentials. "
+            "Object-storage integration tests require an S3-compatible endpoint and credentials. "
             f"Missing env vars: {', '.join(missing_env)}"
         )
         return
+
+    # Tests write objects. Only use a remote store when the caller requested external services.
+    endpoint = os.getenv("R2_TRANSIENT_ACCOUNT", "")
+    if not missing_env and (external or urlparse(endpoint).hostname in {"localhost", "127.0.0.1", "::1"}):
+        if object_store_endpoint_reachable(endpoint):
+            runtime.object_store_available = True
+            return
+        if external:
+            runtime.object_store_skip_reason = "Object-storage integration tests cannot reach R2_TRANSIENT_ACCOUNT."
+            return
 
     try:
         start_managed_object_store(runtime)

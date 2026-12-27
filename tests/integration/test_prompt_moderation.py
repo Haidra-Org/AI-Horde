@@ -646,7 +646,7 @@ def test_worker_csam_submission_records_event(client, app, make_api_user, settle
     from horde.flask import db
 
     # Nothing is transferred here, so presigned URLs need no object storage.
-    def presigned_url(procgen_id: str, shared: bool = False) -> str:
+    def presigned_url(procgen_id: str) -> str:
         return f"https://example.invalid/{procgen_id}"
 
     monkeypatch.setattr(waiting_prompt, "generate_procgen_upload_url", presigned_url)

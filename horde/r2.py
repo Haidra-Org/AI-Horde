@@ -21,12 +21,7 @@ r2_transient_account = os.getenv(
     "R2_TRANSIENT_ACCOUNT",
     "https://a223539ccf6caa2d76459c9727d276e6.r2.cloudflarestorage.com",
 )
-r2_permanent_account = os.getenv(
-    "R2_PERMANENT_ACCOUNT",
-    "https://a223539ccf6caa2d76459c9727d276e6.r2.cloudflarestorage.com",
-)
 r2_transient_bucket = os.getenv("R2_TRANSIENT_BUCKET", "stable-horde")
-r2_permanent_bucket = os.getenv("R2_PERMANENT_BUCKET", "stable-horde")
 r2_source_image_bucket = os.getenv("R2_SOURCE_IMAGE_BUCKET", "stable-horde-source-images")
 r2_chat_messages_bucket = os.getenv("R2_CHAT_MESSAGES_BUCKET", r2_source_image_bucket)
 """The bucket of chat requests' offloaded messages objects. It defaults to the source image bucket, beside the
@@ -34,22 +29,6 @@ requests' images, so an existing layout is unchanged unless a deployment keeps t
 own."""
 
 s3_client = boto3.client("s3", endpoint_url=r2_transient_account)
-s3_client_shared = boto3.client(
-    "s3",
-    endpoint_url=r2_permanent_account,
-    aws_access_key_id=os.getenv("SHARED_AWS_ACCESS_ID"),
-    aws_secret_access_key=os.getenv("SHARED_AWS_ACCESS_KEY"),
-)
-old_r2 = boto3.client(
-    "s3",
-    endpoint_url="https://eu2.contabostorage.com",
-    aws_access_key_id=os.getenv("OLD_AWS_ACCESS_KEY_ID"),
-    aws_secret_access_key=os.getenv("OLD_AWS_SECRET_ACCESS_KEY"),
-)
-
-# Lists shared bucket contents
-# for key in s3_client_shared.list_objects(Bucket=r2_transient_bucket)['Contents']:
-#     logger.debug(key['Key'])
 
 
 @logger.catch(reraise=True)
@@ -74,30 +53,12 @@ def generate_presigned_url(client, client_method, method_parameters, expires_in=
     return url
 
 
-def generate_procgen_upload_url(procgen_id, shared=False):
-    client = s3_client
-    if shared:
-        client = s3_client_shared
-    return generate_presigned_url(
-        client=client,
-        client_method="put_object",
-        method_parameters={"Bucket": r2_transient_bucket, "Key": f"{procgen_id}.webp"},
-        expires_in=1800,
-    )
+def generate_procgen_upload_url(procgen_id):
+    return generate_img_upload_url(f"{procgen_id}.webp")
 
 
-def generate_procgen_download_url(procgen_id, shared=False):
-    client = s3_client
-    if shared:
-        client = s3_client_shared
-    # if not file_exists(client,  f"{procgen_id}.webp"):
-    #     client = old_r2
-    return generate_presigned_url(
-        client=client,
-        client_method="get_object",
-        method_parameters={"Bucket": r2_transient_bucket, "Key": f"{procgen_id}.webp"},
-        expires_in=1800,
-    )
+def generate_procgen_download_url(procgen_id):
+    return generate_img_download_url(f"{procgen_id}.webp")
 
 
 def delete_procgen_image(procgen_id):
@@ -140,17 +101,15 @@ def _download_image(client, bucket, key):
         return None
 
 
-def download_procgen_image(procgen_id, shared=False):
-    if shared:
-        return download_image(s3_client_shared, r2_permanent_bucket, f"{procgen_id}.webp")
+def download_procgen_image(procgen_id):
     return download_image(s3_client, r2_transient_bucket, f"{procgen_id}.webp")
 
 
-def download_source_image(wp_id, shared=False):
+def download_source_image(wp_id):
     return download_image(s3_client, r2_source_image_bucket, f"{wp_id}_src.webp")
 
 
-def download_source_mask(wp_id, shared=False):
+def download_source_mask(wp_id):
     return download_image(s3_client, r2_source_image_bucket, f"{wp_id}_msk.webp")
 
 
@@ -333,24 +292,6 @@ def upload_generated_image(image, filename):
     )
 
 
-def upload_shared_generated_image(image, filename):
-    return upload_image(
-        s3_client_shared,
-        r2_permanent_bucket,
-        image,
-        filename,
-        quality=95,
-    )
-
-
-def upload_shared_metadata(filename):
-    try:
-        s3_client_shared.upload_file(filename, r2_permanent_bucket, filename)
-    except ClientError as e:
-        logger.error(f"Error encountered while uploading metadata {filename}: {e}")
-        return False
-
-
 def upload_prompt(prompt_dict):
     with logfire.span("horde.r2.upload_prompt"):
         return _upload_prompt(prompt_dict)
@@ -385,22 +326,6 @@ def generate_uuid_img_upload_url(img_uuid, imgtype):
 
 def generate_uuid_img_download_url(img_uuid, imgtype):
     return generate_img_download_url(f"{img_uuid}.{imgtype}")
-
-
-def check_file(client, bucket, filename):
-    try:
-        return client.head_object(Bucket=bucket, Key=filename)
-    except ClientError as e:
-        return int(e.response["Error"]["Code"]) != 404
-
-
-def check_shared_image(filename):
-    return isinstance(check_file(s3_client_shared, r2_transient_bucket, filename), dict)
-
-
-def file_exists(client, bucket, filename):
-    # If the return of check_file is an int, it means it encountered an error
-    return not isinstance(check_file(client, bucket, filename), int)
 
 
 # Moderation evidence text. These objects live in their own bucket under EVIDENCE_OBJECT_PREFIX and share no client,

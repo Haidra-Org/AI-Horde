@@ -91,8 +91,7 @@ clock and survives account wipes.
   instances can all reach the original prompt text. Public payloads must be built from explicit field lists.
 - **The read needs a live session.** A detached instance raises. The retrieval endpoints materialize the response
   dictionary before removing the session.
-- **Worker payloads and shared-image metadata keep the effective `prompt`.** Shared metadata already exposes the
-  effective prompt. This contract leaves that open and must never add the original.
+- **Worker payloads use the effective `prompt`.** Sharing permission does not expose the original submission.
 - **Raw-submission logging is unchanged.** `CorruptPrompt` log lines and the object-storage rejection upload still
   include the rejected prompt, and database backups still contain originals.
 - **New copy or retry paths must capture their own submission.** Directly constructed waiting prompts without

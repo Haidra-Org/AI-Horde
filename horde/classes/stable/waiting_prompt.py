@@ -212,26 +212,6 @@ class ImageWaitingPrompt(WaitingPrompt):
         )
         return ret_dict
 
-    def get_share_metadata(self):
-        """Build generation metadata using the effective prompt."""
-        ret_dict = {
-            "prompt": self.prompt,
-            "width": self.params["width"],
-            "height": self.params["height"],
-            "steps": self.params["steps"],
-            "sampler": self.params["sampler_name"],
-            "cfg": self.params["cfg_scale"],
-            "karras": self.params.get("karras", True),
-            "pp": self.params.get("post_processing", []),
-            "set": str(self.id),
-            "user_type": "oauth",
-        }
-        if self.user.is_anon():
-            ret_dict["user_type"] = "anon"
-        elif self.user.is_pseudonymous():
-            ret_dict["user_type"] = "pseudonymous"
-        return ret_dict
-
     def get_pop_payload(self, procgen_list, payload):
         if payload:
             # They're all the same, so we pick up the first to extract some var

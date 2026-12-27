@@ -95,7 +95,7 @@ class InterrogationForms(db.Model):
             "source_image": self.interrogation.source_image,
         }
         if self.name in IMAGE_RESULT_ALCHEMY_FORMS:
-            ret_dict["r2_upload"] = generate_procgen_upload_url(str(self.id), False)
+            ret_dict["r2_upload"] = generate_procgen_upload_url(str(self.id))
         logger.debug([self.name in IMAGE_RESULT_ALCHEMY_FORMS, self.name, IMAGE_RESULT_ALCHEMY_FORMS])
         logger.debug(ret_dict)
         return ret_dict
@@ -110,7 +110,7 @@ class InterrogationForms(db.Model):
         self.result = result
         for form_name in self.result:
             if self.result[form_name] == "R2":
-                self.result[form_name] = generate_procgen_download_url(str(self.id), False)
+                self.result[form_name] = generate_procgen_download_url(str(self.id))
         if not self.interrogation.r2stored:
             if self.name in IMAGE_RESULT_ALCHEMY_FORMS:
                 # Post-processed images live in R2 only for 120 minutes
