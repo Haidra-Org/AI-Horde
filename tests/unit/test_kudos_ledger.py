@@ -27,6 +27,7 @@ import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import text
@@ -45,6 +46,7 @@ from horde.database.kudos_ledger import (
     apply_pending_kudos,
     kudos_applier_lag,
 )
+from horde.database.kudos_reservations import available_kudos, reserve_kudos
 from horde.enums import KudosEntryType, KudosStatRecord, KudosUnit, UserRecordTypes, UserRoleTypes
 from horde.flask import db
 
@@ -260,6 +262,58 @@ class TestStyleRewardAttribution:
     def _style_rewards(self, db_session: Any, author: User) -> list[KudosLedger]:
         return _ledger_rows(db_session, user_id=author.id, entry_type=KudosEntryType.STYLE_REWARD)
 
+    def test_failed_commit_preserves_the_hold_and_retries_the_reward_once(self, db_session, make_user, monkeypatch):
+        """Fail after all SQL has run, including the follow-on credit and reservation consumption."""
+        from horde import metrics
+
+        credits = Mock()
+        monkeypatch.setattr(metrics, "style_author_credits", credits)
+        requester = make_user(kudos=1000)
+        author = make_user(kudos=100)
+        before = available_kudos(requester)
+        hold = reserve_kudos(requester, ACTIVATION_DEBIT, business_id="style-activation")
+        assert hold is not None
+        with kudos_event():
+            requester.record_usage(
+                raw_things=0,
+                kudos=ACTIVATION_DEBIT,
+                usage_type="image",
+                reservation_id=hold.business_id,
+                style_reward=StyleReward(author_id=author.id, amount=STYLE_SURCHARGE, style_type="image"),
+            )
+        assert available_kudos(requester) == before - ACTIVATION_DEBIT
+
+        def fail_after_flush() -> None:
+            db_session.flush()
+            db_session.refresh(hold)
+            assert hold.remaining_amount == 0
+            assert len(self._style_rewards(db_session, author)) == 1
+            raise RuntimeError("commit failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(db_session, "commit", fail_after_flush)
+            with pytest.raises(RuntimeError, match="commit failed"):
+                apply_pending_kudos()
+        db_session.rollback()
+
+        assert (requester.kudos, author.kudos) == (1000, 100)
+        assert hold.remaining_amount == ACTIVATION_DEBIT
+        assert available_kudos(requester) == before - ACTIVATION_DEBIT
+        assert not self._style_rewards(db_session, author)
+        assert _applied_count(db_session, applied=True) == 0
+        assert db_session.query(KudosStatEvent).filter_by(applied=True).count() == 0
+        assert db_session.query(UserStats).count() == 0
+        credits.add.assert_not_called()
+
+        _settle_all(db_session)
+        db_session.expire_all()
+        assert (requester.kudos, author.kudos) == (1000 - ACTIVATION_DEBIT, 100 + STYLE_SURCHARGE)
+        assert hold.remaining_amount == 0
+        assert available_kudos(requester) == before - ACTIVATION_DEBIT
+        assert [row.amount for row in self._style_rewards(db_session, author)] == [STYLE_SURCHARGE]
+        assert apply_pending_kudos() == 0
+        credits.add.assert_called_once_with(float(STYLE_SURCHARGE), {"horde.style.type": "image"})
+
     def test_a_funded_debit_credits_the_whole_surcharge(self, db_session, make_user):
         requester = make_user(kudos=1000)
         author = make_user(kudos=100)
@@ -272,7 +326,11 @@ class TestStyleRewardAttribution:
         assert author.kudos == 100 + STYLE_SURCHARGE
         assert [row.amount for row in self._style_rewards(db_session, author)] == [STYLE_SURCHARGE]
 
-    def test_a_debit_the_floor_forgives_credits_nothing(self, db_session, make_user):
+    def test_a_debit_the_floor_forgives_credits_nothing(self, db_session, make_user, monkeypatch):
+        from horde import metrics
+
+        forgiven = Mock()
+        monkeypatch.setattr(metrics, "style_forgiven_surcharges", forgiven)
         requester = make_user()
         requester.kudos = requester.get_min_kudos()
         author = make_user(kudos=100)
@@ -284,6 +342,7 @@ class TestStyleRewardAttribution:
         db_session.refresh(author)
         assert author.kudos == 100
         assert self._style_rewards(db_session, author) == []
+        forgiven.add.assert_called_once_with(float(STYLE_SURCHARGE), {"horde.style.type": "text"})
 
     def test_the_forgiven_part_is_taken_from_the_surcharge_first(self, db_session, make_user):
         """Headroom of the horde tax plus one kudo leaves one kudo of the surcharge forgiven."""

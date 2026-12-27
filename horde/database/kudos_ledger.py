@@ -295,7 +295,7 @@ def apply_pending_kudos(
     team_kudos_deltas: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
     team_contribution_deltas: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
     team_fulfilment_deltas: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
-    style_credits = 0
+    style_outcomes: list[tuple[StyleReward, Decimal]] = []
 
     if rows or stat_rows:
         user_balance_deltas: dict[int, Decimal] = defaultdict(Decimal)
@@ -363,7 +363,7 @@ def apply_pending_kudos(
         # cycle instead.
         phase_t = time.monotonic()
         floor_forgiven = _apply_user_deltas(user_balance_deltas, user_escrow_deltas, user_last_active)
-        style_credits = _credit_style_authors(style_debits, floor_forgiven)
+        style_outcomes = _credit_style_authors(style_debits, floor_forgiven)
         kudos_applier_phase_duration.record(time.monotonic() - phase_t, {"horde.kudos.phase": "user_fold"})
         phase_t = time.monotonic()
         _apply_user_stats_deltas(user_stats_deltas)
@@ -468,6 +468,12 @@ def apply_pending_kudos(
             len(quarantined_rows),
             ", ".join(f"{reason}={count}" for reason, count in sorted(quarantine_counts.items())),
         )
+    # A failed fold retries the debit. Count each reward only after its transaction commits.
+    style_credits = 0
+    for reward, credit in style_outcomes:
+        reward.count_outcome(credit)
+        if credit > 0:
+            style_credits += 1
     # Count quarantined events so a drain continues past a batch of poison events.
     return len(rows) + len(stat_rows) + len(quarantined_rows) + drained + style_credits
 
@@ -736,7 +742,7 @@ def _apply_user_deltas(
 def _credit_style_authors(
     style_debits: list[tuple[KudosLedger, StyleReward]],
     floor_forgiven: Mapping[int, Decimal],
-) -> int:
+) -> list[tuple[StyleReward, Decimal]]:
     """Credit each style author the part of their surcharge the requester's debit collected.
 
     The floor is applied to a requester's whole batch, so the amount it forgave is attributed across that
@@ -751,32 +757,31 @@ def _credit_style_authors(
         floor_forgiven: The amount the floor forgave this batch, per requester.
 
     Returns:
-        The number of currency postings emitted, one per credited author.
+        Each reward and its credited amount for post-commit accounting. Zero means the floor
+        absorbed the entire surcharge. A skipped posting contributes no outcome.
     """
     if not style_debits:
-        return 0
+        return []
     involved_user_ids = {row.user_id for row, _ in style_debits} | {reward.author_id for _, reward in style_debits}
     users_by_id = {user.id: user for user in db.session.query(User).filter(User.id.in_(involved_user_ids)).all()}
     unattributed = dict(floor_forgiven)
-    emitted = 0
+    outcomes: list[tuple[StyleReward, Decimal]] = []
     skipped = 0
     for row, reward in style_debits:
         remaining = unattributed.get(row.user_id, Decimal(0))
         credit = reward.collected(remaining)
         unattributed[row.user_id] = remaining - (reward.amount - credit)
-        reward.count_outcome(credit)
-        if credit <= 0:
-            continue
-        author = users_by_id.get(reward.author_id)
-        if row.user_id not in users_by_id or author is None:
-            skipped += 1
-            continue
-        with kudos_event(job_id=row.job_id, wp_type=row.wp_type):
-            author.record_style(credit, reward.style_type, commit=False)
-        emitted += 1
+        if credit > 0:
+            author = users_by_id.get(reward.author_id)
+            if row.user_id not in users_by_id or author is None:
+                skipped += 1
+                continue
+            with kudos_event(job_id=row.job_id, wp_type=row.wp_type):
+                author.record_style(credit, reward.style_type, commit=False)
+        outcomes.append((reward, credit))
     if skipped:
         logger.warning(f"Kudos applier skipped {skipped} style author credits whose requester or author no longer exists")
-    return emitted
+    return outcomes
 
 
 def _apply_worker_deltas(worker_deltas: dict[uuid.UUID, Decimal]) -> None:

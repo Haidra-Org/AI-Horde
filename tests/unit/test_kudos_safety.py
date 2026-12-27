@@ -25,7 +25,7 @@ from horde.classes.base.kudos import (
     KudosStatEvent,
     emit_kudos_ledger_entry,
 )
-from horde.classes.base.user import KudosTransferLog
+from horde.classes.base.user import KudosTransferLog, UserStats
 from horde.classes.base.worker import WorkerTemplate
 from horde.database.functions import transfer_kudos
 from horde.database.kudos_ledger import apply_pending_kudos
@@ -71,6 +71,7 @@ def test_accounting_schema_separates_currency_from_stats_and_declares_ownership(
 def test_only_new_movements_are_folded_over_existing_balances(db_session, make_user):
     """Previously applied currency and statistics must never be projected again."""
     user = make_user(kudos=100)
+    db_session.add(UserStats(user_id=user.id, action="awarded", value=10))
     user.modify_kudos(10, "awarded", entry_type=KudosEntryType.AWARD)
     for event_type in (KudosLedger, KudosStatEvent):
         event = db_session.query(event_type).one()
@@ -82,15 +83,27 @@ def test_only_new_movements_are_folded_over_existing_balances(db_session, make_u
     assert user.kudos == 100
     assert apply_pending_kudos() == 2
     assert user.kudos == 105
+    assert db_session.query(UserStats).filter_by(user_id=user.id, action="awarded").one().value == 15
     assert apply_pending_kudos() == 0
 
 
-def test_kudos_schema_migration_is_idempotent_on_the_mapped_schema(db_session) -> None:
+def test_kudos_schema_migration_is_idempotent_on_the_mapped_schema(db_session, make_user) -> None:
     """Exercise the deploy SQL against the exact PostgreSQL schema under test."""
     repository_root = Path(__file__).parents[2]
     migration = (repository_root / "sql_statements/5.1.0.txt").read_text(encoding="utf-8")
     db_session.execute(text(migration))
     db_session.commit()
+
+    # The shipped migration creates a shadow control row. Upgrades leave it in place.
+    assert db_session.scalar(text("SELECT mode FROM kudos_ledger_control WHERE id = 1")) == "shadow"
+    user = make_user(kudos=100)
+    user.modify_kudos(5, "awarded", entry_type=KudosEntryType.AWARD)
+    db_session.refresh(user)
+    assert user.kudos == 100
+    assert apply_pending_kudos() == 2
+    db_session.refresh(user)
+    assert user.kudos == 105
+    assert apply_pending_kudos() == 0
 
 
 KUDOS_STAT_EVENTS_5_1_8_STUB = """
