@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from flask import request
-from flask_restx import Resource, reqparse
+from flask_restx import Api, Resource, reqparse
 from flask_restx.reqparse import ParseResult
 
 import horde.apis.limiter_api as lim
@@ -221,6 +221,7 @@ class StyleContractArgs:
     its stored value.
     """
 
+    api: Api
     warnings: set[WarningMessage] | None
     user: User
     models: list[str]
@@ -313,14 +314,17 @@ class StyleContractArgs:
                 )
                 raise e.BadRequest(f"Style with name '{self.style_name}' already exists for user '{owner}'. {advice}")
 
-        parameters = self.args.params
         prompt = self.args.prompt
-        if self.existing_style is not None:
-            if parameters is None:
-                parameters = self.existing_style.params
-            if prompt is None:
-                prompt = self.existing_style.prompt
-        self.params = self.generation_parameters.normalize(parameters or {})
+        if self.existing_style is not None and prompt is None:
+            prompt = self.existing_style.prompt
+        if self.existing_style is not None and self.args.params is None:
+            self.params = self.generation_parameters.prepare_style(
+                self.existing_style.params,
+                self.api,
+                stored_style_name=self.existing_style.name,
+            )
+        else:
+            self.params = self.generation_parameters.prepare_style(self.args.params or {}, self.api)
         self.validate_parameters(ParamValidator(prompt=prompt, models=self.models, params=self.params, user=self.user))
 
     def stored_parameter_policy(self, vocabulary: StyleContractVocabulary) -> StyleParameterPolicy | None:

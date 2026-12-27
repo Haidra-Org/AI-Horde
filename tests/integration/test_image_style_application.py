@@ -910,6 +910,7 @@ class TestImageDryRunResolvedRequest:
                 style = get_style_by_uuid(style_id, is_collection=False)
                 assert isinstance(style, Style)
                 style.params["steps"] = 19.0
+                style.params["n"] = None
                 db.session.commit()
 
             response = post_dry_run(client, request_headers, style=style_id)
@@ -917,6 +918,7 @@ class TestImageDryRunResolvedRequest:
             steps = response.get_json()["resolved"]["params"]["steps"]
             assert type(steps) is int
             assert steps == 19
+            assert response.get_json()["resolved"]["params"]["n"] == 1
 
     def test_a_styled_request_reports_the_style_it_ran_under(self, client, request_headers: dict[str, str]) -> None:
         with created_style(client, request_headers, style_body("image resolved style")) as style_id:

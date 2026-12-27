@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
-from flask_restx import fields
-from flask_restx.model import RawModel
+from flask_restx import Api, fields
+from flask_restx.model import Model, OrderedModel
+from werkzeug.exceptions import BadRequest
 
 from horde import exceptions as e
+from horde.classes.base.style_application import CLIENT_OWNED_PARAMETER
 
 
 def _integer(name: str, value: object) -> int:
@@ -28,7 +31,44 @@ def _integer(name: str, value: object) -> int:
 class GenerationParameters:
     """Prepare generation parameters using the same RESTX model that validates the request."""
 
-    model: RawModel
+    model: Model | OrderedModel
+
+    def prepare_style(self, parameters: Mapping[str, Any], api: Api, *, stored_style_name: str | None = None) -> dict[str, Any]:
+        """Validate a style against the generation model before merging or interpreting it.
+
+        Style schemas omit some generation fields and permit extensions. The generation model
+        checks the fields declared for generation while allowing extensions to pass through.
+
+        Args:
+            parameters: The submitted or stored style params.
+            api: RESTX API that resolves references to nested parameter models.
+            stored_style_name: Set only when reading saved parameters, including an omitted PATCH field.
+
+        Returns:
+            Independent generation parameters without the request-owned batch count.
+
+        Raises:
+            BadRequest: For invalid submitted parameters or an unusable saved style.
+        """
+        # Generation can mutate nested values. Never share them with a persistent style.
+        candidate = deepcopy(dict(parameters))
+        candidate.pop(CLIENT_OWNED_PARAMETER, None)
+        try:
+            self.model.validate(candidate, api.refresolver, api.format_checker)
+        except BadRequest as error:
+            payload = getattr(error, "data", {})
+            errors = payload.get("errors", {})
+            if stored_style_name is None:
+                if errors:
+                    payload["errors"] = {f"params.{path}": reason for path, reason in errors.items()}
+                raise
+            # A saved style can contain private values. Identify the fields without echoing them.
+            paths = ", ".join(f"params.{path}" for path in errors) or "params"
+            raise e.BadRequest(
+                f"Style '{stored_style_name}' has invalid stored {paths}. The owner can PATCH the style with corrected params.",
+                rc="StyleDeclarationInvalid",
+            ) from error
+        return self.normalize(candidate)
 
     def normalize(self, parameters: Mapping[str, Any]) -> dict[str, Any]:
         """Return a copy with integer parameters in the form expected by generation code.
@@ -46,7 +86,7 @@ class GenerationParameters:
         Raises:
             horde.exceptions.BadRequest: If an integer field cannot be represented without coercion or truncation.
         """
-        parameter_fields = self.model.resolved
+        parameter_fields = cast(Mapping[str, fields.Raw], self.model.resolved)
         normalized = dict(parameters)
         for name, value in parameters.items():
             field = parameter_fields.get(name)

@@ -852,6 +852,37 @@ class TestTextStyleParameterPolicy:
             assert response.status_code == 400, response.get_data(as_text=True)
             assert response.get_json()["rc"] == "StyleParameterAboveCeiling"
 
+    def test_invalid_saved_parameters_can_be_replaced(self, app: Flask, client: FlaskClient, request_headers: dict[str, str]) -> None:
+        import uuid
+
+        from horde.classes.base.style import Style
+        from horde.flask import db
+
+        name = "legacy invalid length"
+        with created_style(client, request_headers, style_body(name)) as style_id:
+            with app.app_context():
+                style = db.session.query(Style).filter_by(id=uuid.UUID(style_id)).one()
+                style.params = {"max_length": "512"}
+                db.session.commit()
+
+            path = f"/api/v2/styles/text/{style_id}"
+            for response in (
+                post_dry_run(client, request_headers, style=style_id),
+                client.patch(path, headers=request_headers, json={"info": "metadata only"}),
+            ):
+                assert response.status_code == 400, response.get_data(as_text=True)
+                error = response.get_json()
+                assert error["rc"] == "StyleDeclarationInvalid"
+                assert name in error["message"]
+                assert "params.max_length" in error["message"]
+                assert "512" not in error["message"]
+
+            repaired = client.patch(path, headers=request_headers, json={"params": {"max_length": 80.0}})
+            assert repaired.status_code == 200, repaired.get_data(as_text=True)
+            response = post_dry_run(client, request_headers, style=style_id)
+            assert response.status_code == 200, response.get_data(as_text=True)
+            assert response.get_json()["resolved"]["params"]["max_length"] == 80
+
     def test_a_stored_policy_that_no_longer_validates_is_a_client_error(
         self,
         app,

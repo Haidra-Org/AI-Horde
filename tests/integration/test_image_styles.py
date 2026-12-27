@@ -122,18 +122,40 @@ def post_style(client: FlaskClient, request_headers: dict[str, str], body: dict[
     return client.post("/api/v2/styles/image", json=body, headers=request_headers)
 
 
+@pytest.mark.parametrize(
+    ("params", "field"),
+    [
+        ({"seed": 12.5}, "seed"),
+        ({"control_type": "canny", "control_strength": "abc"}, "control_strength"),
+        ({"extra_texts": [42]}, "extra_texts.0"),
+        ({"seed_variation": 0}, "seed_variation"),
+    ],
+)
+def test_style_writes_validate_generation_fields(
+    client: FlaskClient, request_headers: dict[str, str], params: dict[str, Any], field: str
+) -> None:
+    response = post_style(client, request_headers, style_body("invalid params", params=params))
+    assert response.status_code == 400, response.get_data(as_text=True)
+    assert f"params.{field}" in response.get_json()["errors"]
+
+    with created_style(client, request_headers, style_body("invalid replacement")) as style_id:
+        response = client.patch(f"/api/v2/styles/image/{style_id}", json={"params": params}, headers=request_headers)
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert f"params.{field}" in response.get_json()["errors"]
+
+
 def test_style_writes_store_integer_steps(client: FlaskClient, request_headers: dict[str, str]) -> None:
     from horde.classes.base.style import Style
     from horde.database.functions import get_style_by_uuid
 
-    body = style_body("whole steps", params={"steps": 12.0})
+    body = style_body("whole steps", params={"steps": 12.0, "n": None, "extension": {"value": 1.5}})
     with created_style(client, request_headers, body) as style_id:
         # Read the row directly. The response model also converts steps to int when marshalling.
         with client.application.app_context():
             stored = get_style_by_uuid(style_id, is_collection=False)
             assert isinstance(stored, Style)
             assert type(stored.params["steps"]) is int
-            assert stored.params["steps"] == 12
+            assert stored.params == {"steps": 12, "extension": {"value": 1.5}}
 
         response = client.patch(f"/api/v2/styles/image/{style_id}", json={"params": {"steps": 16.0}}, headers=request_headers)
         assert response.status_code == 200, response.get_data(as_text=True)

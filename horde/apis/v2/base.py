@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-import copy
 import json
 import os
 import random
@@ -19,7 +18,7 @@ import logfire
 import redis
 import regex as re
 from flask import Response, render_template, request
-from flask_restx import Namespace, Resource, inputs, marshal_with, reqparse
+from flask_restx import Api, Namespace, Resource, inputs, marshal_with, reqparse
 from flask_restx.reqparse import ParseResult
 from markdownify import markdownify
 from opentelemetry import trace
@@ -388,6 +387,7 @@ def commit_request_cancellation(wp) -> bool:
 
 
 class GenerateTemplate(Resource):
+    api: Api
     args: ParseResult
     generation_parameters: GenerationParameters
     gentype = "template"
@@ -1473,7 +1473,7 @@ class GenerateTemplate(Resource):
         )
         self.resolved_template_fields = resolved_template_fields
         self.params = merge_client_parameters(
-            style_parameters=self.generation_parameters.normalize(copy.deepcopy(style.params)),
+            style_parameters=self.generation_parameters.prepare_style(style.params, self.api, stored_style_name=style.name),
             client_parameters=self.params,
             policy=self.style_parameter_policy,
         )
