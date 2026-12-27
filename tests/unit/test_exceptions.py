@@ -112,6 +112,11 @@ class TestKnownRC:
             assert code in KNOWN_RC
             assert e.rejection_attributes(error)["horde.rc"] == code
 
+    def test_unknown_codes_cannot_create_new_metric_labels(self):
+        error = e.NotFound("missing", rc="UnexpectedResourceName")
+        assert e.rejection_attributes(error)["horde.rc"] == e.UNLISTED_RETURN_CODE
+        assert error.rc == "UnexpectedResourceName"
+
     def test_new_return_codes_are_bare_identifiers(self):
         legacy = {"Image styleNotFound", "Text styleNotFound", "Style exampleNotFound"}
         for rc in set(KNOWN_RC) - legacy:

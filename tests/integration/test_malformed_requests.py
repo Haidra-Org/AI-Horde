@@ -276,12 +276,13 @@ def rejection_counter(monkeypatch: pytest.MonkeyPatch) -> _RecordingCounter:
 def test_a_refusal_is_counted_by_return_code_and_route(client, auth, rejection_counter) -> None:
     response = client.get("/api/v2/styles/image/00000000-0000-0000-0000-000000000000", headers=auth)
     assert response.status_code == 404, response.get_data(as_text=True)
+    assert response.get_json()["rc"] == "Image styleNotFound"
 
     assert rejection_counter.additions == [
         (
             1,
             {
-                "horde.rc": "Unlisted",
+                "horde.rc": response.get_json()["rc"],
                 "http.response.status_code": 404,
                 "http.route": "/api/v2/styles/image/<string:style_id>",
                 "http.request.method": "GET",
