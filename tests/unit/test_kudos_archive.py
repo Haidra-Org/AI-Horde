@@ -569,27 +569,6 @@ VALUES_SQL = (
 
 
 @pytest.fixture
-def archive(object_store_ready: None) -> Iterator[KudosArchive]:
-    """Return a client for the archive bucket, emptied before and after the test."""
-    import os
-
-    configured = KudosArchive.from_environment(os.environ)
-    if configured is None:
-        pytest.fail(f"The object-storage runtime did not set all of {', '.join(ARCHIVE_REQUIRED_ENV)}")
-    _empty_bucket(configured)
-    yield configured
-    _empty_bucket(configured)
-
-
-def _empty_bucket(archive: KudosArchive) -> None:
-    client = archive._client
-    paginator = client.get_paginator("list_objects_v2")
-    keys = [entry["Key"] for page in paginator.paginate(Bucket=archive.bucket) for entry in page.get("Contents", [])]
-    for start in range(0, len(keys), 1000):
-        client.delete_objects(Bucket=archive.bucket, Delete={"Objects": [{"Key": key} for key in keys[start : start + 1000]]})
-
-
-@pytest.fixture
 def raw_connection(app: Flask) -> Iterator[object]:
     """Return a psycopg2 connection from the app engine, rolled back afterwards."""
     from horde.flask import db
@@ -721,8 +700,8 @@ def test_unreachable_store_raises_archive_error(raw_connection: object, object_s
 
 @pytest.mark.object_storage
 def test_prefixed_archives_in_one_bucket_do_not_see_each_other(archive: KudosArchive, raw_connection: object) -> None:
-    development = KudosArchive(client=archive._client, bucket=archive.bucket, prefix="dev")
-    production = KudosArchive(client=archive._client, bucket=archive.bucket, prefix="prod/")
+    development = KudosArchive(client=archive._client, bucket=archive.bucket, prefix=f"{archive.prefix}dev")
+    production = KudosArchive(client=archive._client, bucket=archive.bucket, prefix=f"{archive.prefix}prod/")
     development_key = _put(
         development, raw_connection, tier=ArchiveTier.STATISTICS, source_range="kudos_stat_events_p_legacy/min_20260803T000000"
     )
@@ -732,8 +711,8 @@ def test_prefixed_archives_in_one_bucket_do_not_see_each_other(archive: KudosArc
     production_currency = _put(
         production, raw_connection, tier=ArchiveTier.CURRENCY, source_range="kudos_ledger_p_legacy/min_20260803T000000"
     )
-    assert development_key.startswith("dev/statistics/")
-    assert production_key.startswith("prod/statistics/")
+    assert development_key.startswith(f"{archive.prefix}dev/statistics/")
+    assert production_key.startswith(f"{archive.prefix}prod/statistics/")
     development_size = development.get_manifest(development_key).compressed_bytes
     production_size = production.get_manifest(production_key).compressed_bytes
     assert development.tier_bytes(ArchiveTier.STATISTICS) == development_size
@@ -773,7 +752,7 @@ def test_object_size_and_stale_multipart_uploads_against_the_store(archive: Kudo
         assert archive.abort_stale_multipart_uploads(older_than=timedelta(hours=1)) == 0
         # A negative age puts the cutoff after now, so the upload just started counts as stale.
         assert archive.abort_stale_multipart_uploads(older_than=timedelta(minutes=-5)) == 1
-        remaining = archive._client.list_multipart_uploads(Bucket=archive.bucket).get("Uploads", [])
+        remaining = archive._client.list_multipart_uploads(Bucket=archive.bucket, Prefix=archive.prefix).get("Uploads", [])
         assert upload_id not in [upload["UploadId"] for upload in remaining]
     finally:
         with contextlib.suppress(ClientError):

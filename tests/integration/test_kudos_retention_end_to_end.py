@@ -12,7 +12,6 @@ partitions the only eligible ones.
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
@@ -21,6 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import select, text
+
+from horde.kudos_archive import KudosArchive
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -90,7 +91,7 @@ def test_legacy_partitions_retire_with_reconciliation_idempotency_and_projection
     app: Flask,
     make_api_user: Callable[..., Any],
     settle_kudos: Callable[[], int],
-    object_store_ready: None,
+    archive: KudosArchive,
 ) -> None:
     from horde.classes.base.kudos import KudosIdempotencyKey, KudosLedger, KudosStatEvent, kudos_event_id
     from horde.classes.base.user import User
@@ -117,10 +118,8 @@ def test_legacy_partitions_retire_with_reconciliation_idempotency_and_projection
         KudosUnit,
     )
     from horde.flask import db
-    from horde.kudos_archive import ArchiveManifest, ArchiveTier, KudosArchive, manifest_key
+    from horde.kudos_archive import ArchiveManifest, ArchiveTier, manifest_key
 
-    archive = KudosArchive.from_environment(os.environ)
-    assert archive is not None, "the object-storage runtime did not configure KUDOS_ARCHIVE_*"
     owner_ref = make_api_user(kudos=STARTING_KUDOS)
     requester_ref = make_api_user(kudos=STARTING_KUDOS)
 
@@ -242,14 +241,6 @@ def test_legacy_partitions_retire_with_reconciliation_idempotency_and_projection
         assert reconcile_balances(snapshot_id) == []
 
         # c. Retention retires both legacy partitions.
-        for prefix in ("currency/kudos_ledger_p_legacy__", "statistics/kudos_stat_events_p_legacy__"):
-            stale = [
-                entry["Key"]
-                for page in archive._client.get_paginator("list_objects_v2").paginate(Bucket=archive.bucket, Prefix=prefix)
-                for entry in page.get("Contents", [])
-            ]
-            if stale:
-                archive._client.delete_objects(Bucket=archive.bucket, Delete={"Objects": [{"Key": key} for key in stale]})
         policy = KudosRetentionPolicy(
             enabled=True,
             currency_window=timedelta(days=30),
@@ -308,7 +299,7 @@ def test_legacy_partitions_retire_with_reconciliation_idempotency_and_projection
         listed = {
             entry["Key"]
             for page in archive._client.get_paginator("list_objects_v2").paginate(
-                Bucket=archive.bucket, Prefix="currency/kudos_ledger_p_legacy__"
+                Bucket=archive.bucket, Prefix=f"{archive.prefix}currency/kudos_ledger_p_legacy__"
             )
             for entry in page.get("Contents", [])
         }

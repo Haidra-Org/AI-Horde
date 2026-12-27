@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
@@ -495,7 +495,7 @@ class TestEvidenceStoreCalls:
 
 
 @pytest.fixture
-def _real_store(object_store_ready: None) -> Iterator[None]:
+def _real_store(object_store_ready: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the S3-compatible evidence bucket the test runtime provisions."""
     if r2.evidence_client is None:
         pytest.fail(
@@ -503,7 +503,7 @@ def _real_store(object_store_ready: None) -> Iterator[None]:
             f"{r2.EVIDENCE_ACCOUNT_ENV}, {r2.EVIDENCE_BUCKET_ENV}, {r2.EVIDENCE_ACCESS_KEY_ID_ENV} and "
             f"{r2.EVIDENCE_SECRET_ACCESS_KEY_ENV}",
         )
-    yield
+    monkeypatch.setattr(r2, "EVIDENCE_OBJECT_PREFIX", f"{r2.EVIDENCE_OBJECT_PREFIX}pytest/{uuid.uuid4().hex}/")
 
 
 @pytest.mark.object_storage

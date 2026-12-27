@@ -16,16 +16,20 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
 import pytest
 import sqlalchemy
+
+if TYPE_CHECKING:
+    from horde.kudos_archive import KudosArchive
 
 ALLOWED_LOCAL_TEST_DB_HOSTS = {"", "localhost", "127.0.0.1", "::1", "postgres", "db"}
 NONLOCAL_DB_OVERRIDE_ENV = "AI_HORDE_ALLOW_NONLOCAL_TEST_DB"
@@ -120,7 +124,6 @@ def build_test_runtime(deps_mode: str, needs_object_store: bool) -> HordeTestRun
         prepare_managed_docker_env(runtime)
 
     configure_postgres(runtime)
-    configure_redis(runtime)
     configure_object_store(runtime)
     if runtime.object_store_available:
         refresh_r2_module_from_env()
@@ -312,32 +315,6 @@ def start_managed_redis(runtime: HordeTestRuntime) -> tuple[str, int]:
     return host, port
 
 
-def configure_redis(runtime: HordeTestRuntime) -> None:
-    try:
-        import fakeredis  # noqa: F401
-    except ModuleNotFoundError:
-        pass
-    else:
-        return
-
-    redis_host = os.environ.get("REDIS_IP", "localhost")
-    redis_port = int(os.environ.get("REDIS_PORT", "6379"))
-    if redis_reachable(redis_host, redis_port):
-        return
-
-    if runtime.deps_mode == EXTERNAL_DEPS_MODE:
-        return
-
-    try:
-        host, port = start_managed_redis(runtime)
-
-        runtime.set_env("REDIS_IP", host)
-        runtime.set_env("REDIS_PORT", str(port))
-        runtime.set_env("REDIS_SERVERS", f'["{host}"]')
-    except Exception:  # pragma: no cover - depends on local Docker availability
-        return
-
-
 def missing_object_store_env() -> list[str]:
     return [env_var for env_var in REQUIRED_OBJECT_STORE_ENV if not os.getenv(env_var)]
 
@@ -516,6 +493,28 @@ def start_managed_object_store(runtime: HordeTestRuntime) -> None:
     runtime.object_store_available = True
 
 
+@contextmanager
+def isolated_archive() -> Iterator[KudosArchive]:
+    """Give each test its own namespace, even on an externally supplied archive."""
+    from horde.kudos_archive import ARCHIVE_PREFIX_ENV, KudosArchive, normalize_archive_prefix
+
+    base = normalize_archive_prefix(os.getenv(ARCHIVE_PREFIX_ENV, ""))
+    prefix = f"{base}pytest/{uuid.uuid4().hex}/"
+    store = KudosArchive.from_environment({**os.environ, ARCHIVE_PREFIX_ENV: prefix})
+    if store is None:
+        pytest.fail("Object storage tests require a configured KUDOS_ARCHIVE_* store")
+    try:
+        yield store
+    finally:
+        client = store._client
+        pages = client.get_paginator("list_objects_v2").paginate(Bucket=store.bucket, Prefix=prefix)
+        for page in pages:
+            objects = [{"Key": item["Key"]} for item in page.get("Contents", []) if item["Key"].startswith(prefix)]
+            if objects:
+                result = client.delete_objects(Bucket=store.bucket, Delete={"Objects": objects})
+                assert not result.get("Errors"), result["Errors"]
+
+
 def configure_object_store(runtime: HordeTestRuntime) -> None:
     if not runtime.needs_object_store:
         return
@@ -531,7 +530,10 @@ def configure_object_store(runtime: HordeTestRuntime) -> None:
 
     # Tests write objects. Only use a remote store when the caller requested external services.
     endpoint = os.getenv("R2_TRANSIENT_ACCOUNT", "")
-    if not missing_env and (external or urlparse(endpoint).hostname in {"localhost", "127.0.0.1", "::1"}):
+    accounts = ("R2_TRANSIENT_ACCOUNT", "R2_EVIDENCE_ACCOUNT", "KUDOS_ARCHIVE_ACCOUNT")
+    if not missing_env and (
+        external or all(urlparse(os.environ[key]).hostname in {"localhost", "127.0.0.1", "::1"} for key in accounts if os.getenv(key))
+    ):
         if object_store_endpoint_reachable(endpoint):
             runtime.object_store_available = True
             return

@@ -145,26 +145,8 @@ def app(pg_dsn: str, _pg_schema: str) -> Iterator[Flask]:
 
 @pytest.fixture(scope="module", autouse=True)
 def _fake_redis_backend(app) -> Iterator[None]:
-    """Provide Redis handles for API paths that touch cache helpers.
-
-    Prefer fakeredis for hermetic tests. If fakeredis is unavailable, fall
-    back to a real Redis connection configured via environment variables.
-    """
-    try:
-        import fakeredis
-    except ModuleNotFoundError:
-        from horde import horde_redis as horde_redis_module
-
-        redis_conn = horde_redis_module.horde_redis
-        redis_conn.connect()
-        if redis_conn.horde_r is None:
-            pytest.skip(
-                "Integration tests require either fakeredis, an external Redis backend, or automatic provisioning in auto mode.",
-                allow_module_level=False,
-            )
-        _reset_redis_state()
-        yield
-        return
+    """Use fresh in-process caches so tests can never flush a configured Redis database."""
+    import fakeredis
 
     from horde import chat_progress, chat_signal
     from horde import horde_redis as horde_redis_module
@@ -194,7 +176,6 @@ def _fake_redis_backend(app) -> Iterator[None]:
     chat_signal._publisher = chat_fake
     chat_progress._client = chat_fake
     chat_progress._append_script = None
-    _reset_redis_state()
 
     try:
         yield
@@ -206,24 +187,6 @@ def _fake_redis_backend(app) -> Iterator[None]:
         chat_signal._publisher = old_chat_publisher
         chat_progress._client = old_progress_client
         chat_progress._append_script = old_append_script
-
-
-def _reset_redis_state() -> None:
-    from horde import horde_redis as horde_redis_module
-
-    redis_conn = horde_redis_module.horde_redis
-    seen_clients: set[int] = set()
-    clients = [redis_conn.horde_r, redis_conn.horde_local_r, *redis_conn.all_horde_redis]
-
-    for redis_client in clients:
-        if redis_client is None or id(redis_client) in seen_clients:
-            continue
-        seen_clients.add(id(redis_client))
-
-        try:
-            redis_client.flushdb()
-        except Exception:
-            continue
 
 
 @pytest.fixture

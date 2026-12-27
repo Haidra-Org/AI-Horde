@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import event
@@ -26,10 +27,14 @@ from tests.dependency_runtime import (
     HordeTestRuntime,
     assert_safe_test_target,
     build_test_runtime,
+    isolated_archive,
     normalize_deps_mode,
     selected_object_store_tests,
 )
 from tests.fixture_types import SetSupporterCaches
+
+if TYPE_CHECKING:
+    from horde.kudos_archive import KudosArchive
 
 # --------------------------------------------------------------------------- #
 # Query-count assertions                                                      #
@@ -288,8 +293,6 @@ def assert_query_count(app):
     return _cm
 
 
-
-
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--test-deps",
@@ -353,6 +356,12 @@ def object_store_ready(horde_test_runtime: HordeTestRuntime) -> None:
         horde_test_runtime.object_store_skip_reason
         or "Object-storage integration tests require a managed or external S3-compatible backend.",
     )
+
+
+@pytest.fixture
+def archive(object_store_ready: None) -> Iterator[KudosArchive]:
+    with isolated_archive() as store:
+        yield store
 
 
 @pytest.fixture

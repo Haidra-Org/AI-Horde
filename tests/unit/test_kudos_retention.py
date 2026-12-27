@@ -56,7 +56,7 @@ from horde.database.kudos_retention import (
     select_next_unit,
 )
 from horde.enums import KudosEntryType, KudosRetentionDataset, KudosRetentionState, KudosUnit
-from horde.kudos_archive import ARCHIVE_REQUIRED_ENV, ArchiveTier
+from horde.kudos_archive import ARCHIVE_REQUIRED_ENV, ArchiveTier, KudosArchive
 
 if TYPE_CHECKING:
     from flask_sqlalchemy.session import Session
@@ -1084,15 +1084,10 @@ def test_currency_export_verify_and_drop(
     db_session: scoped_session[Session],
     make_partition: Callable[..., str],
     make_user: MakeUser,
-    object_store_ready: None,
+    archive: KudosArchive,
 ) -> None:
-    import os
-
     from horde.database.kudos_retention import run_retention_tick
-    from horde.kudos_archive import ArchiveTier, KudosArchive
 
-    archive = KudosArchive.from_environment(os.environ)
-    assert archive is not None
     partition = make_partition("kudos_ledger", MONDAY, MONDAY + WEEK)
     user = make_user()
     _seed_checkpoint(db_session, MONDAY, {user.id: ("0", "0")})
@@ -1150,15 +1145,10 @@ def test_online_drift_since_export_blocks(
     db_session: scoped_session[Session],
     make_partition: Callable[..., str],
     make_user: MakeUser,
-    object_store_ready: None,
+    archive: KudosArchive,
 ) -> None:
-    import os
-
     from horde.database.kudos_retention import run_retention_tick
-    from horde.kudos_archive import KudosArchive
 
-    archive = KudosArchive.from_environment(os.environ)
-    assert archive is not None
     partition = make_partition("kudos_ledger", MONDAY, MONDAY + WEEK)
     user = make_user()
     _seed_checkpoint(db_session, MONDAY, {user.id: ("0", "0")})
