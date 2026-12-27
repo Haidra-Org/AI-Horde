@@ -45,6 +45,15 @@ class TestExceptionInstantiation:
         assert exc.rc == "NoValidActions"
 
 
+def test_api_errors_have_registered_handlers() -> None:
+    """Without a registered handler Flask-RESTX drops the Horde return code."""
+    from horde.apis.v2.base import api
+
+    for _, cls in inspect.getmembers(e, inspect.isclass):
+        if cls.__module__ == e.__name__ and issubclass(cls, wze.HTTPException):
+            assert cls in api.error_handlers, cls.__name__
+
+
 class TestExceptionHierarchy:
     """Verify exception classes inherit from werkzeug HTTP exceptions."""
 

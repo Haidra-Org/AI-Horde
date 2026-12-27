@@ -8,8 +8,7 @@ Exercises the HTTP surface that moves kudos between accounts: the user-to-user
 transfer (with its audit log and shared-key crediting), the privileged award,
 and the admin adjustment of balance and monthly entitlement. Mutations are
 verified against committed database state via the ORM rather than echoing the
-response back to itself. Also guards that the unreachable Kobold transfer
-resource stays unregistered.
+response back to itself. Also verifies the registered kudos routes.
 """
 
 from __future__ import annotations
@@ -273,16 +272,9 @@ class TestAdminKudosAdjust:
             assert refreshed.kudos == target_before + 500
 
 
-class TestDeadCodeGuard:
-    """The Kobold kudos-transfer resource is dead code and stays unregistered on the API."""
-
-    def test_kobold_kudos_transfer_is_not_registered(self, app: Flask) -> None:
-        """The live transfer and award resources are registered while the Kobold transfer resource is not."""
-        import horde.apis.v2  # noqa: F401  (ensures resources are registered)
-        from horde.apis.v2 import base, kobold
-
-        registered = {resource[0] for resource in base.api.resources}
-        assert base.TransferKudos in registered
-        assert base.AwardKudos in registered
-        # The Kobold transfer resource remains dead code, reachable by no route.
-        assert kobold.KoboldKudosTransfer not in registered
+def test_kudos_routes(app: Flask) -> None:
+    """Keep the retired Kobold transfer endpoint off the live API."""
+    routes = app.url_map.bind("localhost")
+    assert routes.test("/api/v2/kudos/transfer", method="POST")
+    assert routes.test("/api/v2/kudos/award", method="POST")
+    assert not routes.test("/api/v2/kudos/kai/1", method="POST")

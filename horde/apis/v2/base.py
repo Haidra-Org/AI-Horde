@@ -1479,52 +1479,6 @@ class GenerateTemplate(Resource):
         return resolved_template_fields
 
 
-class SyncGenerate(GenerateTemplate):
-    # @api.expect(parsers.generate_parser, models.input_model_request_generation, validate=True)
-    # If I marshal it here, it overrides the marshalling of the child class unfortunately
-    # @api.marshal_with(models.response_model_wp_status_full, code=200, description='Images Generated')
-    # @api.response(400, 'Validation Error', models.response_model_error)
-    # @api.response(401, 'Invalid API Key', models.response_model_error)
-    # @api.response(503, 'Maintenance Mode', models.response_model_error)
-    @api.response(501, "Decommissioned", models.response_model_error)
-    def post(self):
-        """THIS ENDPOINT HAS BEEN DECOMMISSIONED.
-        Initiate a Synchronous request to generate images
-        This connection will only terminate when the images have been generated, or an error occured.
-        If you connection is interrupted, you will not have the request UUID, so you cannot retrieve the images asynchronously.
-        """
-        return (
-            {"message": "This functionality has been decommissioned. Please use /api/v2/generate/async instead"},
-            501,
-        )
-        super().post()
-        while True:
-            time.sleep(1)
-            if self.wp.is_stale():
-                raise e.RequestExpired(self.username)
-            if self.wp.is_completed():
-                break
-            # logger.debug(self.wp.is_completed())
-        ret_dict = self.wp.get_status(
-            request_avg=database.get_request_avg(),
-            has_valid_workers=database.wp_has_valid_workers(self.wp, self.workers),
-            wp_queue_stats=database.get_wp_queue_stats(self.wp),
-            active_worker_count=database.count_active_workers(),
-        )
-        return (ret_dict, 200)
-
-    # We extend this function so we can check if any workers can fulfil the request, before adding it to the queue
-    def activate_waiting_prompt(self):
-        # We don't want to keep synchronous requests up unless there's someone who can fulfill them
-        if not database.wp_has_valid_workers(self.wp, self.workers):
-            # We don't need to call .delete() on the wp because it's not activated yet
-            # And therefore not added to the waiting_prompt dict.
-            self.wp.delete()
-            raise e.NoValidWorkers(self.username)
-        # if a worker is available to fulfil this prompt, we activate it and add it to the queue to be generated
-        super().activate_waiting_prompt()
-
-
 class JobPopTemplate(Resource):
     worker_class = Worker
     args: ParseResult

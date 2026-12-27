@@ -193,7 +193,7 @@ This is the inventory of paths that create user currency or kudos-derived projec
 | User transfer | Paired `TRANSFER` source debit/destination credit, transfer log, payer reservation | `transfer_kudos` and username/API-key wrappers |
 | Monthly/recurring grant | `AWARD` user credit | `User.modify_monthly_kudos`, `User.receive_monthly_kudos` |
 | Rating/aesthetic reward | `AWARD` user credit | Stable API rating/aesthetic endpoints |
-| KoboldAI or other application award | `AWARD` user credit | Kobold and base API award endpoints |
+| Application award | `AWARD` user credit | `AwardKudos` |
 | Style-owner reward | `STYLE_REWARD` user credit and user style record, for the part of the surcharge the activation debit collected | `User.record_style`, called by `_credit_style_authors` |
 | Administrator adjustment | `ADMIN_ADJUSTMENT` signed user delta | User administration API through `User.modify_kudos` |
 | Minimum-balance forgiveness | Already-applied `FLOOR_ADJUSTMENT` user credit | `_apply_user_deltas` |

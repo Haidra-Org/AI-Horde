@@ -129,7 +129,7 @@ from horde.database import functions as database
 from horde.database import text_functions as text_database
 from horde.database.kudos_reservations import reserve_kudos
 from horde.database.text_functions import ChatOperationClaim
-from horde.enums import KudosEntryType, RequestTerminalOutcome
+from horde.enums import RequestTerminalOutcome
 from horde.flask import cache, db
 from horde.image import decode_chat_image, encode_chat_image, read_chat_image_bytes
 from horde.limiter import limiter
@@ -2337,27 +2337,3 @@ class TextHordeStatsModels(Resource):
     def get(self):
         """Details how many texts were generated per model for the past day, month and total"""
         return get_compiled_textgen_stats_models(), 200
-
-
-class KoboldKudosTransfer(Resource):
-    post_parser = reqparse.RequestParser()
-    post_parser.add_argument("kai_id", type=int, required=True, location="json")
-    post_parser.add_argument("kudos_amount", type=int, required=True, location="json")
-    post_parser.add_argument("trusted", type=bool, default=False, required=True, location="json")
-
-    @api.expect(post_parser)
-    def post(self, user_id=""):
-        """Receives kudos from the KoboldAI Horde"""
-        if request.remote_addr != "167.86.124.45":
-            raise e.BadRequest("Access Denied")
-        user = database.find_user_by_id(user_id)
-        if not user:
-            raise e.UserNotFound(user_id)
-        self.args = self.post_parser.parse_args()
-        logger.warning(
-            f"{user.get_unique_alias()} Started {self.args.kudos_amount}Kudos Transfer from KAI ID {self.args.kai_id}",
-        )
-        if user.trusted is False and self.args.trusted is True:
-            user.set_trusted(self.args.trusted)
-        user.modify_kudos(self.args.kudos_amount, "koboldai", entry_type=KudosEntryType.AWARD)
-        return {"new_kudos": user.kudos}, 200
