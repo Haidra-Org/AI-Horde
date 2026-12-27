@@ -202,7 +202,7 @@ def _style_models(models: list[str] | None) -> list[str]:
         raise e.BadRequest("A style has to specify at least one model.")
     if len(models) > 5:
         raise e.BadRequest("A style can only use a maximum of 5 models.")
-    return models.copy()
+    return list(dict.fromkeys(ensure_clean(name[:100], "style model") for name in models))
 
 
 def _style_tags(tags: list[str] | None) -> list[str]:
@@ -210,7 +210,7 @@ def _style_tags(tags: list[str] | None) -> list[str]:
         return []
     if len(tags) > 10:
         raise e.BadRequest("A style can be tagged a maximum of 10 times.")
-    return tags.copy()
+    return list(dict.fromkeys(ensure_clean(tag[:100], "style tag") for tag in tags))
 
 
 class StyleWrite:
@@ -387,8 +387,6 @@ class StyleTemplate(StyleWrite, Resource):
             The created style identifier and validation warnings with the HTTP status.
         """
         self.args = parsers.style_parser.parse_args()
-        self.models = _style_models(self.args.models)
-        self.tags = _style_tags(self.args.tags)
         self.user = _style_user(self.args["apikey"], f"{self.gentype.title()}Style POST")
         # The anonymous user is never a customizer, so its refusal comes first to report the real reason.
         if self.user.is_anon():
@@ -399,6 +397,8 @@ class StyleTemplate(StyleWrite, Resource):
                 rc="StylesRequiresCustomizer",
             )
         self.style_name = ensure_clean(self.args.name, "style name")
+        self.models = _style_models(self.args.models)
+        tags = _style_tags(self.args.tags)
         self.validate()
         new_style = Style(
             user_id=self.user.id,
@@ -412,9 +412,9 @@ class StyleTemplate(StyleWrite, Resource):
             sharedkey_id=self.sharedkey.id if self.sharedkey else None,
         )
         self.apply_declarations(new_style)
-        new_style.create()
         new_style.set_models(self.models)
-        new_style.set_tags(self.tags)
+        new_style.set_tags(tags)
+        new_style.create()
         logger.info(f"Style created: {describe_style(new_style)} by {self.user.get_unique_alias()}")
         return {
             "id": new_style.id,
@@ -505,7 +505,6 @@ class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
         # a newly created style gets.
         self.args = parsers.style_parser_patch.parse_args()
         style_modified = False
-        tags = _style_tags(self.args.tags) if self.args.tags is not None else None
         self.user = _style_user(self.args["apikey"], "Style PATCH")
         self.existing_style = _style_for_write(style_id)
         if self.existing_style.user_id != self.user.id:
@@ -513,6 +512,8 @@ class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
         if self.existing_style.style_type != self.gentype:
             raise e.BadRequest("Update a style through the endpoint for its generation type.", rc="StyleMismatch")
         self.models = _style_models(self.args.models) if self.args.models else self.existing_style.get_model_names()
+        tags = _style_tags(self.args.tags) if self.args.tags is not None else None
+        info = ensure_clean(self.args.info, "style info") if self.args.info is not None else None
         previous_name = self.existing_style.name
         self.style_name = None
         if self.args.name:
@@ -521,8 +522,8 @@ class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
         self.validate()
         if self.style_name is not None:
             self.existing_style.name = self.style_name
-        if self.args.info is not None:
-            self.existing_style.info = ensure_clean(self.args.info, "style info")
+        if info is not None:
+            self.existing_style.info = info
             style_modified = True
         if self.args.public is not None:
             self.existing_style.public = self.args.public
@@ -538,7 +539,11 @@ class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
             style_modified = True
         if self.apply_declarations(self.existing_style):
             style_modified = True
-        if self.args.models or tags is not None:
+        if self.args.models:
+            self.existing_style.set_models(self.models)
+            style_modified = True
+        if tags is not None:
+            self.existing_style.set_tags(tags)
             style_modified = True
         if self.sharedkey is not None:
             self.existing_style.sharedkey_id = self.sharedkey.id
@@ -547,10 +552,6 @@ class SingleStyleTemplate(StyleWrite, SingleStyleTemplateGet):
         if not style_modified:
             return result, 200
         db.session.commit()
-        if self.args.models:
-            self.existing_style.set_models(self.models)
-        if tags is not None:
-            self.existing_style.set_tags(tags)
         clear_cached_responses(style_read_cache_keys(self.existing_style, names=(previous_name, self.existing_style.name)))
         patched_fields = ",".join(field for field in STYLE_PATCH_FIELDS if self.args.get(field) is not None)
         logger.info(f"Style patched: {describe_style(self.existing_style)} by {self.user.get_unique_alias()} fields={patched_fields}")

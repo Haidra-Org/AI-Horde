@@ -8,7 +8,7 @@ from datetime import datetime
 from sqlalchemy import JSON, Table, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.mutable import MutableDict
-from sqlalchemy.orm import Mapped
+from sqlalchemy.orm import Mapped, relationship
 from sqlalchemy.sql import expression
 
 from horde.flask import SQLITE_MODE, db
@@ -48,7 +48,7 @@ class StyleCollection(db.Model):
 
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     user = db.relationship("User", back_populates="style_collections")
-    styles: Mapped[list[Style]] = db.relationship(secondary="style_collection_mapping", back_populates="collections")
+    styles: Mapped[list[Style]] = relationship(secondary="style_collection_mapping", back_populates="collections")
 
     def create(self, styles):
         for st in styles:
@@ -159,9 +159,9 @@ class Style(db.Model):
     user = db.relationship("User", back_populates="styles")
     sharedkey_id = db.Column(uuid_column_type(), db.ForeignKey("user_sharedkeys.id"), nullable=True)
     sharedkey = db.relationship("UserSharedKey", back_populates="styles")
-    collections: Mapped[list[StyleCollection]] = db.relationship(secondary="style_collection_mapping", back_populates="styles")
-    models = db.relationship("StyleModel", back_populates="style", cascade="all, delete-orphan")
-    tags = db.relationship("StyleTag", back_populates="style", cascade="all, delete-orphan")
+    collections: Mapped[list[StyleCollection]] = relationship(secondary="style_collection_mapping", back_populates="styles")
+    models: Mapped[list[StyleModel]] = relationship("StyleModel", back_populates="style", cascade="all, delete-orphan")
+    tags: Mapped[list[StyleTag]] = relationship("StyleTag", back_populates="style", cascade="all, delete-orphan")
     examples = db.relationship("StyleExample", back_populates="style", cascade="all, delete-orphan")
 
     def create(self):
@@ -236,41 +236,15 @@ class Style(db.Model):
     def get_tag_names(self):
         return [t.tag for t in self.tags]
 
-    def parse_tags(self, tags):
-        """Parses the tags provided for the style into a set"""
-        tags = [ensure_clean(tag[0:100], "style tag") for tag in tags]
-        del tags[10:]
-        return set(tags)
+    def set_models(self, models: list[str]) -> None:
+        """Stage the validated model names in the style write transaction."""
+        if set(self.get_model_names()) != set(models):
+            self.models = [StyleModel(model=name) for name in models]
 
-    def parse_models(self, models):
-        """Parses the models provided for the style into a set"""
-        models = [ensure_clean(model_name[0:100], "style model") for model_name in models]
-        del models[5:]
-        return set(models)
-
-    def set_models(self, models):
-        models = self.parse_models(models)
-        existing_model_names = set(self.get_model_names())
-        if existing_model_names == models:
-            return
-        db.session.query(StyleModel).filter_by(style_id=self.id).delete()
-        db.session.flush()
-        for model_name in models:
-            model = StyleModel(style_id=self.id, model=model_name)
-            db.session.add(model)
-        db.session.commit()
-
-    def set_tags(self, tags):
-        tags = self.parse_tags(tags)
-        existing_tags = set(self.get_tag_names())
-        if existing_tags == tags:
-            return
-        db.session.query(StyleTag).filter_by(style_id=self.id).delete()
-        db.session.flush()
-        for tag_name in tags:
-            tag = StyleTag(style_id=self.id, tag=tag_name)
-            db.session.add(tag)
-        db.session.commit()
+    def set_tags(self, tags: list[str]) -> None:
+        """Stage the validated tags in the style write transaction."""
+        if set(self.get_tag_names()) != set(tags):
+            self.tags = [StyleTag(tag=name) for name in tags]
 
     def get_unique_name(self):
         return f"{self.user.get_unique_alias()}::style::{self.name}"

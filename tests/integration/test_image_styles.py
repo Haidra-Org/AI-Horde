@@ -146,6 +146,55 @@ def test_style_writes_validate_generation_fields(
         assert f"params.{field}" in response.get_json()["errors"]
 
 
+@pytest.mark.parametrize("field", ["models", "tags"])
+def test_rejected_style_creation_leaves_the_name_available(client, request_headers, monkeypatch, field: str) -> None:
+    from horde.classes.base.style import Style
+    from horde.flask import db
+
+    monkeypatch.setattr("horde.utils.is_profane", lambda value: value == "blocked")
+    body = style_body(f"retry rejected style {field}", public=True)
+    response = client.post("/api/v2/styles/image", json={**body, field: ["blocked"]}, headers=request_headers)
+    assert response.status_code == 400, response.get_json()
+    assert "profanity" in response.get_json()["message"]
+    with client.application.app_context():
+        assert db.session.query(Style).filter_by(name=body["name"]).count() == 0
+    with created_style(client, request_headers, body) as style_id:
+        assert style_id
+
+
+@pytest.mark.parametrize("during_flush", [False, True], ids=["validation", "database-flush"])
+def test_rejected_tag_cannot_publish_a_style_or_change_its_models(client, request_headers, monkeypatch, during_flush: bool) -> None:
+    from sqlalchemy import event
+
+    from horde import exceptions
+    from horde.classes.base.style import Style, StyleTag
+    from horde.database.functions import get_style_by_uuid
+
+    def refuse_insert(mapper, connection, target):
+        raise exceptions.BadRequest("tag rejected during flush")
+
+    monkeypatch.setattr("horde.utils.is_profane", lambda value: not during_flush and value == "blocked")
+    body = style_body("private style", tags=["painting"])
+    with created_style(client, request_headers, body) as style_id:
+        patch = {"public": True, "models": TEST_MODELS[:1], "tags": ["blocked"]}
+        if during_flush:
+            event.listen(StyleTag, "after_insert", refuse_insert)
+        try:
+            response = client.patch(f"/api/v2/styles/image/{style_id}", json=patch, headers=request_headers)
+        finally:
+            if during_flush:
+                event.remove(StyleTag, "after_insert", refuse_insert)
+        assert response.status_code == 400, response.get_json()
+        expected = "tag rejected during flush" if during_flush else "profanity"
+        assert expected in response.get_json()["message"]
+        with client.application.app_context():
+            stored = get_style_by_uuid(style_id, is_collection=False)
+            assert isinstance(stored, Style)
+            assert stored.public is False
+            assert set(stored.get_model_names()) == set(TEST_MODELS)
+            assert stored.get_tag_names() == ["painting"]
+
+
 def test_rejected_parameter_change_leaves_the_whole_style_intact(client: FlaskClient, request_headers: dict[str, str]) -> None:
     """Changing other fields alongside an invalid parameter must not partially update the style."""
     body = style_body("atomic image patch", tags=["painting"])
