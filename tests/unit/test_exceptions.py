@@ -96,6 +96,23 @@ class TestKnownRC:
         assert emitted, "no return-code literals found; the scan pattern is broken"
         assert emitted <= set(KNOWN_RC), f"return codes emitted but not in KNOWN_RC: {sorted(emitted - set(KNOWN_RC))}"
 
-    def test_return_codes_are_bare_identifiers(self):
-        for rc in KNOWN_RC:
+    def test_resource_errors_preserve_their_wire_codes_in_the_schema_and_metrics(self):
+        expected = {
+            "Style": "StyleNotFound",
+            "Filter": "FilterNotFound",
+            "Collection": "CollectionNotFound",
+            "WorkerMessage": "WorkermessageNotFound",
+            "image Style": "Image styleNotFound",
+            "text Style": "Text styleNotFound",
+            "Style Example": "Style exampleNotFound",
+        }
+        for resource, code in expected.items():
+            error = e.ThingNotFound(resource, "missing")
+            assert error.rc == code
+            assert code in KNOWN_RC
+            assert e.rejection_attributes(error)["horde.rc"] == code
+
+    def test_new_return_codes_are_bare_identifiers(self):
+        legacy = {"Image styleNotFound", "Text styleNotFound", "Style exampleNotFound"}
+        for rc in set(KNOWN_RC) - legacy:
             assert re.fullmatch(r"[A-Za-z0-9_]+", rc), f"return code is not a bare identifier: {rc!r}"

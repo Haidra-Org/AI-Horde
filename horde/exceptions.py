@@ -22,6 +22,19 @@ UNLISTED_RETURN_CODE = "Unlisted"
 UNMATCHED_ROUTE = "unmatched"
 """The route label a refusal is counted under when it was raised outside a matched route."""
 
+
+# Preserve the historical capitalization and spaces on the wire. The schema and
+# refusal metrics must use the very same spellings as the handler.
+_THING_NOT_FOUND_CODES = {
+    "Filter": "FilterNotFound",
+    "Style": "StyleNotFound",
+    "Collection": "CollectionNotFound",
+    "WorkerMessage": "WorkermessageNotFound",
+    "Style Example": "Style exampleNotFound",
+    "image Style": "Image styleNotFound",
+    "text Style": "Text styleNotFound",
+}
+
 # The public schema and refusal metrics retain deprecated codes. See the dated exception
 # docstrings and README_return_codes.md for why current endpoints no longer emit them.
 KNOWN_RC = [
@@ -112,7 +125,7 @@ KNOWN_RC = [
     "RequestNotFound",
     "WorkerNotFound",
     "TeamNotFound",
-    "FilterNotFound",
+    *_THING_NOT_FOUND_CODES.values(),
     "UserNotFound",
     "DuplicateGen",
     "AbortedGen",
@@ -143,7 +156,7 @@ KNOWN_RC = [
     "Forbidden",
     "Locked",
     "ControlNetMismatch",
-    "HiResFixMismatch",
+    "HiResFixMismatch",  # Last check removed 2024-07-07 (95bb4abb). See HiResMismatch.
     "TooManyLoras",
     "BadLoraVersion",
     "TooManyTIs",
@@ -156,8 +169,8 @@ KNOWN_RC = [
     "SpecialMissingUsername",
     "SpecialModelNeedsSpecialUser",
     "SpecialFieldNeedsSpecialUser",
-    "Img2ImgMismatch",
-    "TilingMismatch",
+    "Img2ImgMismatch",  # Stable Cascade gained img2img on 2024-03-24 (055778d3).
+    "TilingMismatch",  # Listed since 2024-02-22 (93d71b99) without a corresponding check.
     "EducationCannotSendKudos",
     "InvalidPriorityUsername",
     "OnlyServiceAccountProxy",
@@ -220,7 +233,7 @@ KNOWN_RC = [
     "InvalidPromptEncoding",
     "ControlNetInpaintingMismatch",
     "InvalidControlType",
-    "ThingNotFound",
+    "ThingNotFound",  # Since 2024-02-13 (ab741aba), endpoints use resource-specific codes.
     "TooManyWorkers",
     "TooManyWorkersTrusted",
     "StylePolicyOverridableMisplaced",
@@ -779,7 +792,7 @@ class ThingNotFound(wze.NotFound):
         else:
             self.specific = f"{thing_type.capitalize()} with ID '{thing_id}' not found."
         self.log = f"Attempted to retrieve {thing_type} with non-existent ID '{thing_id}'"
-        self.rc = f"{thing_type.capitalize()}NotFound"
+        self.rc = _THING_NOT_FOUND_CODES.get(thing_type, rc)
 
 
 class UserNotFound(wze.NotFound):

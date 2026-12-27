@@ -44,6 +44,18 @@ def test_swagger_primitive_defaults_match_their_declared_types(client) -> None:
         assert isinstance(schema["default"], expected_type), schema
 
 
+@pytest.mark.parametrize("kind", ["image", "text"])
+def test_missing_style_keeps_its_documented_wire_code(client, kind: str) -> None:
+    from uuid import uuid4
+
+    response = client.get(f"/api/v2/styles/{kind}/{uuid4()}")
+    assert response.status_code == 404, response.get_json()
+    code = response.get_json()["rc"]
+    assert code == f"{kind.capitalize()} styleNotFound"
+    schema = client.get("/api/swagger.json").get_json()
+    assert code in schema["definitions"]["RequestError"]["properties"]["rc"]["enum"]
+
+
 def test_swagger_operation_ids_are_unique(client) -> None:
     response = client.get("/api/swagger.json")
     assert response.status_code == 200

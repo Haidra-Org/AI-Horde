@@ -11,7 +11,8 @@ clients can use it to identify the error or provide a translated explanation. Re
 can return HTTP 400 with field errors in `errors` and no `rc`.
 
 Codes marked **deprecated** remain in the API schema for compatibility with older clients and responses.
-Current endpoints do not emit them. The dates below mark when the corresponding checks stopped running.
+Current endpoints do not emit them. Some codes were listed without a corresponding check.
+Match codes exactly, including capitalization and spaces in older resource-specific errors.
 
 ## Format
 
@@ -155,7 +156,7 @@ An error with a return code looks like this
 | Locked | Generic HTTP code. You should typically never see this |
 | ControlNetInpaintingMismatch | ControlNet cannot be used with inpainting at this time |
 | ControlNetInpaintingMismatch | ControlNet does not work with SDXL currently |
-| HiResFixMismatch | hires fix does not work with SDXL currently |
+| HiResFixMismatch | **Deprecated since 2024-07-07.** The last check using this code was removed. Current baseline restrictions use HiResMismatch. |
 | TooManyLoras | You cannot request more than 5 loras per generation |
 | BadLoraVersion | explicit LoRa version requests have to be a version ID (i.e integer). |
 | TooManyTIs | You cannot request more than 20 Textual Inversions per generation. |
@@ -168,8 +169,8 @@ An error with a return code looks like this
 | SpecialMissingUsername | Special models must always include the username, in the form of 'horde_special::user#id' |
 | SpecialModelNeedsSpecialUser | Only special users can request a special model.", "SpecialModelNeedsSpecialUser|
 | SpecialFieldNeedsSpecialUser | Only special users can send a special field |
-| Img2ImgMismatch | Img2Img cannot be used in combination with this model |
-| TilingMismatch | Tiling cannot be used in combination with this model |
+| Img2ImgMismatch | **Deprecated since 2024-03-24.** Stable Cascade gained image-to-image support. |
+| TilingMismatch | **Deprecated.** Listed on 2024-02-22 for a tiling restriction. No emitting check was found in the repository history. |
 | ControlNetMismatch | ControlNet cannot be used in combination with this model |
 | HiResMismatch | HiRes fix cannot be used in combination with this model |
 | EducationCannotSendKudos | Education accounts cannot transfer kudos out |
@@ -239,7 +240,13 @@ An error with a return code looks like this
 | TemplateFieldUnknown | The request supplied a template field the style does not declare |
 | TemplateFieldsMatchNoCollectionStyle | None of the collection's styles accepts the template fields the request supplies |
 | TemplateFieldsRequireStyle | Template fields can only be sent alongside a style |
-| ThingNotFound | No item exists with the given ID |
+| ThingNotFound | **Reserved.** Since return codes were introduced on 2024-02-13, current resources have used the specific codes below or FilterNotFound. |
+| StyleNotFound | No style matches the supplied reference. |
+| CollectionNotFound | No style collection matches the supplied reference. |
+| Image styleNotFound | No image style matches the requested ID. |
+| Text styleNotFound | No text style matches the requested ID. |
+| Style exampleNotFound | No style example matches the requested ID. |
+| WorkermessageNotFound | No worker message matches the requested ID. |
 | TokenOverflow | More tokens were requested than the context length allows |
 | TooManyExtraSourceImages | At most 5 extra source images, or 20 images on a chat request, can be sent |
 | TooManyStopSequences | Too many stop sequences were specified |
