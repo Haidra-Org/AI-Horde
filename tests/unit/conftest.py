@@ -125,14 +125,10 @@ def db_session(app: Flask) -> Iterator[scoped_session[Session]]:
     Slightly more expensive than a SAVEPOINT-rollback fixture but resilient
     to commits triggered deep inside production code paths.
     """
-    from horde.classes.base.kudos import KudosLedgerControl
-    from horde.enums import KudosLedgerMode
     from horde.flask import db
 
     with app.app_context():
         try:
-            db.session.add(KudosLedgerControl(id=1, mode=str(KudosLedgerMode.LEDGER)))
-            db.session.commit()
             yield db.session
         finally:
             db.session.rollback()

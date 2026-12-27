@@ -15,7 +15,6 @@ from horde.classes.base.kudos import (  # noqa 401
     KudosBalanceSnapshot,
     KudosLedger,
     KudosLedgerApplierState,
-    KudosLedgerControl,
     KudosPartitioning,
     KudosReservation,
     KudosStatEvent,

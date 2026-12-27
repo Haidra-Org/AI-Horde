@@ -335,7 +335,6 @@ def reconcile_balances(snapshot_id: uuid.UUID, *, apply_repairs: bool = False) -
                             KudosAuditDetail.REASON: "reconciliation",
                             KudosAuditDetail.SNAPSHOT_ID: str(snapshot_id),
                         },
-                        force_projection=True,
                     )
                 if drift.expected_escrow != drift.actual_escrow:
                     emit_kudos_ledger_entry(
@@ -347,7 +346,6 @@ def reconcile_balances(snapshot_id: uuid.UUID, *, apply_repairs: bool = False) -
                             KudosAuditDetail.REASON: "reconciliation",
                             KudosAuditDetail.SNAPSHOT_ID: str(snapshot_id),
                         },
-                        force_projection=True,
                     )
             # Committed with the postings below, so a second run finds the key and skips this user.
             db.session.add(

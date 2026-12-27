@@ -302,25 +302,6 @@ def balance_pinned(app: Flask, settle_kudos: Callable[[], int], user_id: int, *,
             db.session.commit()
 
 
-@pytest.fixture
-def shadow_mode(app: Flask) -> Iterator[None]:
-    """Run the case with kudos movements projected inline, and put the ledger mode back afterwards.
-
-    Yields:
-        Nothing.
-    """
-    from horde.classes.base.kudos import set_kudos_ledger_mode
-    from horde.enums import KudosLedgerMode
-
-    with app.app_context():
-        set_kudos_ledger_mode(KudosLedgerMode.SHADOW)
-    try:
-        yield
-    finally:
-        with app.app_context():
-            set_kudos_ledger_mode(KudosLedgerMode.LEDGER)
-
-
 class TestTextStyleParams:
     """Which params reach the worker when a style is applied."""
 
@@ -658,81 +639,6 @@ class TestTextStyleAuthorCredit:
                 assert settled_kudos(app, settle_kudos, owner.id) == balance_before + collected_surcharge
 
             assert style_record(client, owner.id) == 1
-
-
-class TestTextStyleAuthorCreditInShadowMode:
-    """The author's credit when kudos movements are projected inline rather than by the applier."""
-
-    def test_an_anonymous_request_pays_the_author_nothing(
-        self,
-        app: Flask,
-        client: FlaskClient,
-        request_headers: dict[str, str],
-        make_api_user: MakeApiUser,
-        settle_kudos: Callable[[], int],
-        shadow_mode: None,
-    ) -> None:
-        """An anonymous request at the anonymous minimum balance credits the author nothing."""
-        owner = make_api_user(trusted=True, customizer=True, kudos=100)
-        owner_headers = {"apikey": owner.api_key, "Client-Agent": request_headers["Client-Agent"]}
-        anonymous_headers = {"apikey": ANONYMOUS_API_KEY, "Client-Agent": request_headers["Client-Agent"]}
-        with (
-            created_style(client, owner_headers, style_body("shadow credit anonymous")) as style_id,
-            balance_pinned(app, settle_kudos, ANONYMOUS_USER_ID, above_floor=0),
-        ):
-            balance_before = settled_kudos(app, settle_kudos, owner.id)
-
-            with queued_request(client, anonymous_headers, style=style_id):
-                pass
-
-            assert settled_kudos(app, settle_kudos, owner.id) == balance_before
-            assert style_record(client, owner.id) == 0
-
-    def test_a_funded_request_pays_the_author_the_surcharge_once(
-        self,
-        app: Flask,
-        client: FlaskClient,
-        request_headers: dict[str, str],
-        make_api_user: MakeApiUser,
-        settle_kudos: Callable[[], int],
-        shadow_mode: None,
-    ) -> None:
-        """A funded request credits the author the whole surcharge once, inline, and the applier adds nothing."""
-        owner = make_api_user(trusted=True, customizer=True, kudos=100)
-        owner_headers = {"apikey": owner.api_key, "Client-Agent": request_headers["Client-Agent"]}
-        with created_style(client, owner_headers, style_body("shadow credit funded")) as style_id:
-            balance_before = settled_kudos(app, settle_kudos, owner.id)
-
-            with queued_request(client, request_headers, style=style_id):
-                pass
-
-            assert settled_kudos(app, settle_kudos, owner.id) == balance_before + STYLE_KUDOS_SURCHARGE
-            assert style_record(client, owner.id) == 1
-
-    def test_a_requester_short_of_the_surcharge_pays_the_author_what_they_had(
-        self,
-        app: Flask,
-        client: FlaskClient,
-        request_headers: dict[str, str],
-        make_api_user: MakeApiUser,
-        settle_kudos: Callable[[], int],
-        shadow_mode: None,
-    ) -> None:
-        """The inline floor is attributed to the surcharge first, as the applier's is."""
-        collected_surcharge = 1
-        owner = make_api_user(trusted=True, customizer=True, kudos=100)
-        owner_headers = {"apikey": owner.api_key, "Client-Agent": request_headers["Client-Agent"]}
-        requester = make_api_user()
-        requester_headers = {"apikey": requester.api_key, "Client-Agent": request_headers["Client-Agent"]}
-        headroom = ACTIVATION_HORDE_TAX + collected_surcharge
-        with (
-            created_style(client, owner_headers, style_body("shadow credit partial")) as style_id,
-            balance_pinned(app, settle_kudos, requester.id, above_floor=headroom),
-        ):
-            balance_before = settled_kudos(app, settle_kudos, owner.id)
-
-            with queued_request(client, requester_headers, style=style_id):
-                assert settled_kudos(app, settle_kudos, owner.id) == balance_before + collected_surcharge
 
 
 class TestTextStyleTypeMismatch:

@@ -123,30 +123,6 @@ class TestInterrogationSettlement:
         assert requester.kudos == 1000 - (3 + 2)
 
 
-class TestInterrogationShadowProjection:
-    """Shadow mode materializes interrogation settlement counters inline."""
-
-    def test_shadow_mode_increments_worker_fulfilments_inline(self, db_session: Session, make_user: MakeUser) -> None:
-        """Recording an interrogation raises the worker's fulfilment count without the applier.
-
-        The generation path pairs its fulfilment stat event with an inline shim so
-        the counter still moves before cutover; the interrogation path must do the
-        same, so a shadow-mode fulfilment is visible immediately.
-        """
-        from horde.classes.base.kudos import set_kudos_ledger_mode
-        from horde.enums import KudosLedgerMode
-
-        set_kudos_ledger_mode(KudosLedgerMode.SHADOW)
-        owner = make_user(kudos=1000)
-        worker = InterrogationWorker(name=f"iw_{uuid.uuid4().hex[:8]}", user_id=owner.id)
-        db_session.add(worker)
-        db_session.flush()
-
-        worker.record_interrogation(kudos=3, seconds_taken=1)
-
-        assert worker.fulfilments == 1
-
-
 class TestInterrogationUpfrontReservation:
     """Worker-required upfront checks use an atomic hold for the exact burn."""
 

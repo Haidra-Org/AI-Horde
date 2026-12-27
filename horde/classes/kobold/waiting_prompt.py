@@ -6,7 +6,6 @@ import base64
 import os
 from collections.abc import Collection
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any
 
 from horde_sdk.generation_parameters.text.chat_policy import DEFAULT_CHAT_CONFORMANCE, ChatConformance
@@ -618,9 +617,9 @@ class TextWaitingPrompt(WaitingPrompt):
         commit=True,
         *,
         style_reward: StyleReward | None = None,
-    ) -> Decimal:
+    ) -> None:
         """I need to extend this to point it to record_text_usage()"""
-        return super().record_usage(
+        super().record_usage(
             raw_things,
             kudos,
             usage_type,

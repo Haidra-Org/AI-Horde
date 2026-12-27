@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Concurrency, reservation, cutover, and recovery guards for kudos."""
+"""Concurrency, reservation, and recovery guards for kudos."""
 
 from __future__ import annotations
 
@@ -24,8 +24,6 @@ from horde.classes.base.kudos import (
     KudosReservation,
     KudosStatEvent,
     emit_kudos_ledger_entry,
-    get_kudos_ledger_mode,
-    set_kudos_ledger_mode,
 )
 from horde.classes.base.user import KudosTransferLog
 from horde.classes.base.worker import WorkerTemplate
@@ -34,7 +32,7 @@ from horde.database.kudos_ledger import apply_pending_kudos
 from horde.database.kudos_reconciliation import create_balance_snapshot, reconcile_balances
 from horde.database.kudos_reservations import available_kudos, effective_kudos, release_reservation, reserve_kudos
 from horde.database.kudos_retention import KUDOS_RETENTION_POLICY, expire_idempotency_keys
-from horde.enums import KudosAuditDetail, KudosEntryType, KudosIdempotencyKind, KudosLedgerMode, UserRoleTypes
+from horde.enums import KudosAuditDetail, KudosEntryType, KudosIdempotencyKind
 from horde.flask import db
 from tests.dependency_runtime import create_schema, drop_schema, new_test_schema_name
 
@@ -70,21 +68,21 @@ def test_accounting_schema_separates_currency_from_stats_and_declares_ownership(
     }.issubset(KudosStatEvent.__table__.columns.keys())
 
 
-def test_cutover_branching_stays_out_of_business_models() -> None:
-    """Keep the future legacy-removal diff mechanical and reviewable."""
-    repository_root = Path(__file__).parents[2]
-    business_modules = (
-        "horde/classes/base/user.py",
-        "horde/classes/base/worker.py",
-        "horde/classes/base/team.py",
-        "horde/classes/base/waiting_prompt.py",
-        "horde/classes/base/processing_generation.py",
-        "horde/classes/stable/interrogation.py",
-        "horde/classes/stable/interrogation_worker.py",
-    )
-    for relative_path in business_modules:
-        source = (repository_root / relative_path).read_text(encoding="utf-8")
-        assert "kudos_projection_is_async" not in source, relative_path
+def test_only_new_movements_are_folded_over_existing_balances(db_session, make_user):
+    """Previously applied currency and statistics must never be projected again."""
+    user = make_user(kudos=100)
+    user.modify_kudos(10, "awarded", entry_type=KudosEntryType.AWARD)
+    for event_type in (KudosLedger, KudosStatEvent):
+        event = db_session.query(event_type).one()
+        assert not event.applied
+        event.applied = True
+    db_session.commit()
+
+    user.modify_kudos(5, "awarded", entry_type=KudosEntryType.AWARD)
+    assert user.kudos == 100
+    assert apply_pending_kudos() == 2
+    assert user.kudos == 105
+    assert apply_pending_kudos() == 0
 
 
 def test_kudos_schema_migration_is_idempotent_on_the_mapped_schema(db_session) -> None:
@@ -395,29 +393,6 @@ def test_final_escrow_crossing_promotes_without_another_request(db_session, make
     assert owner.kudos == 1130
 
 
-def test_shadow_mode_projects_inline_and_never_replays(db_session, make_user):
-    set_kudos_ledger_mode(KudosLedgerMode.SHADOW)
-    user = make_user(kudos=100)
-    user.modify_kudos(10, "awarded", entry_type=KudosEntryType.AWARD)
-
-    assert user.kudos == 110
-
-
-def test_shadow_transition_atomically_drains_unsettled_ledger_work(db_session, make_user):
-    user = make_user(kudos=100)
-    user.modify_kudos(10, "awarded", entry_type=KudosEntryType.AWARD)
-
-    set_kudos_ledger_mode(KudosLedgerMode.SHADOW)
-
-    assert get_kudos_ledger_mode() == KudosLedgerMode.SHADOW
-    assert user.kudos == 110
-    assert db_session.query(KudosLedger).filter(KudosLedger.applied.is_(False)).count() == 0
-    row = db_session.query(KudosLedger).one()
-    assert row.applied is True
-    assert apply_pending_kudos() == 0
-    assert user.kudos == 110
-
-
 def test_snapshot_reconciliation_repairs_only_with_compensating_posting(db_session, make_user):
     user = make_user(kudos=100)
     db_session.commit()
@@ -576,55 +551,6 @@ def test_released_hold_exposes_its_unapplied_debit_to_admission(db_session, make
     assert available_kudos(user) == 15
     # A fresh spend that would only fit under the pre-debit balance is rejected.
     assert reserve_kudos(user, 60, business_id="upfront:job-2") is None
-
-
-def test_ledger_mode_read_is_memoized_within_a_transaction(db_session, assert_query_count):
-    """Repeated mode reads in one transaction query the control row once.
-
-    The first read pins the mode under the shared mode gate held until commit, so
-    later reads in the same transaction return the pinned value without re-querying
-    the single global control row a settlement reads many times.
-    """
-    with assert_query_count() as queries:
-        first = get_kudos_ledger_mode()
-        second = get_kudos_ledger_mode()
-
-    control_reads = [statement for statement in queries.statements if "kudos_ledger_control" in statement.lower()]
-    assert first == second
-    assert len(control_reads) == 1
-
-
-def test_ledger_mode_is_reread_in_a_new_transaction(db_session, assert_query_count):
-    """A commit ends the pin, so the next transaction re-reads the control row."""
-    get_kudos_ledger_mode()
-    db_session.commit()
-
-    with assert_query_count() as queries:
-        get_kudos_ledger_mode()
-
-    control_reads = [statement for statement in queries.statements if "kudos_ledger_control" in statement.lower()]
-    assert len(control_reads) == 1
-
-
-def test_shadow_mode_applier_does_not_drain_trusted_escrow(db_session, make_user, make_user_role):
-    """In shadow mode the applier leaves a trusted user's escrow to the inline path.
-
-    Shadow mode's inline legacy projection owns promotion and the escrow drain, so
-    the applier must not move a trusted user's evaluation escrow while shadowing.
-    """
-    set_kudos_ledger_mode(KudosLedgerMode.SHADOW)
-    owner = make_user(kudos=1000)
-    make_user_role(owner, UserRoleTypes.TRUSTED)
-    owner.evaluating_kudos = 250
-    db_session.flush()
-    db_session.commit()
-
-    apply_pending_kudos()
-
-    db_session.refresh(owner)
-    assert owner.evaluating_kudos == 250
-    promotion_rows = db_session.query(KudosLedger).filter(KudosLedger.entry_type == KudosEntryType.EVALUATION_PROMOTION)
-    assert promotion_rows.count() == 0
 
 
 def test_expired_prompt_cleanup_releases_its_upfront_hold(db_session, make_user):

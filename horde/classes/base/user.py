@@ -37,14 +37,6 @@ from horde.classes.base.kudos import (
 from horde.classes.base.prompt_moderation import MAX_ORIGIN_TEXT_CHARACTERS
 from horde.classes.base.sql_constructs import nullable_json_column_type
 from horde.countermeasures import CounterMeasures
-from horde.database.kudos_legacy_projection import (
-    consume_user_reservation,
-    project_trust_promotion,
-    project_user_balance,
-    project_user_escrow,
-    project_user_record,
-    touch_user_activity,
-)
 from horde.discord import moderation_event_url, send_problem_user_notification
 from horde.enums import KudosAuditDetail, KudosEntryType, KudosStatRecord, KudosUnit, UserRecordTypes, UserRoleTypes
 from horde.flask import SQLITE_MODE, db
@@ -1067,13 +1059,6 @@ class User(db.Model):
         # folds into the row instead of upserting the hot row here. The quantity is
         # dimensioned by things or request counts, not kudos, so it rides the ledger
         # as a STAT_RECORD posting with the record type and record as its dimensions.
-        project_user_record(
-            self,
-            record_type=record_type,
-            record=record,
-            increment=increment_value,
-            touch_activity=touch_activity,
-        )
         emit_kudos_stat_event(
             KudosEntryType.STAT_RECORD,
             round(increment_value, 2),
@@ -1094,7 +1079,7 @@ class User(db.Model):
         reservation_id: str | None = None,
         *,
         style_reward: StyleReward | None = None,
-    ) -> Decimal:
+    ) -> None:
         """Debit a request's cost and count the request and its usage in the user's records.
 
         Args:
@@ -1105,25 +1090,19 @@ class User(db.Model):
             reservation_id: The admission hold the debit consumes.
             style_reward: The style surcharge ``kudos`` includes, carried on the debit's detail so the
                 applier can credit the style's author what the debit collected.
-
-        Returns:
-            The part of the debit the minimum-balance floor forgave inline, which is only ever nonzero in
-            shadow mode. In ledger mode the applier applies the floor when it folds the debit.
         """
         detail: dict[str, object] = {}
         if reservation_id is not None:
             detail[KudosAuditDetail.RESERVATION_ID] = reservation_id
         if style_reward is not None:
             detail.update(style_reward.audit_detail())
-        floor_adjustment = self.modify_kudos(
+        self.modify_kudos(
             -kudos,
             "accumulated",
             commit=False,
             entry_type=KudosEntryType.GENERATION,
             detail=detail or None,
         )
-        if reservation_id is not None:
-            consume_user_reservation(reservation_id, kudos)
         self.update_user_record(
             record_type=UserRecordTypes.REQUEST,
             record=usage_type,
@@ -1139,7 +1118,6 @@ class User(db.Model):
         )
         if commit:
             db.session.commit()
-        return floor_adjustment
 
     def record_contributions(self, raw_things, kudos, contrib_type, commit=True):
         self.update_user_record(
@@ -1168,7 +1146,6 @@ class User(db.Model):
             db.session.commit()
 
     def record_uptime(self, kudos: float, bypass_eval: bool = False, commit: bool = True) -> None:
-        touch_user_activity(self)
         emit_kudos_stat_event(
             KudosEntryType.STAT_ACTIVITY,
             0,
@@ -1289,7 +1266,6 @@ class User(db.Model):
         # trust flag is the whole decision here; no kudos posting is emitted inline,
         # so promotion timing can never strand an escrow posting.
         self.set_trusted(True)
-        project_trust_promotion(self)
 
     def modify_monthly_kudos(self, monthly_kudos):
         # We always give upfront the monthly kudos to the user once.
@@ -1353,7 +1329,7 @@ class User(db.Model):
         commit: bool = True,
         entry_type: KudosEntryType = KudosEntryType.ADMIN_ADJUSTMENT,
         detail: dict[str, object] | None = None,
-    ) -> Decimal:
+    ) -> None:
         """Record a signed movement of the user's spendable balance.
 
         Args:
@@ -1362,28 +1338,13 @@ class User(db.Model):
             commit: Commit the session afterwards.
             entry_type: The producing event's classification.
             detail: Audit metadata for the movement's posting.
-
-        Returns:
-            The amount the minimum-balance floor forgave inline. Only shadow mode applies the floor inline;
-            in ledger mode this is zero and the applier applies the floor when it folds the posting.
         """
         # The spendable balance is applier-maintained: record the movement as a
         # signed ledger posting instead of mutating users.kudos here. The floor
         # clamp (ensure_kudos_positive) is reproduced by the applier at fold time.
         # The per-action UserStats total is unchanged and stays lock-free.
         logger.debug(f"recording {kudos} kudos movement for {self.get_unique_alias()} ({action}/{entry_type})")
-        # The per-action UserStats total is applier-maintained too: the movement's
-        # own posting carries the stats bucket in stat_action, and the applier folds
-        # user_stats from it. No inline write of the hot per-user stats row.
-        floor_adjustment = project_user_balance(self, kudos, action)
         emit_kudos_ledger_entry(entry_type, kudos, user_id=self.id, detail=detail)
-        if floor_adjustment > 0:
-            emit_kudos_ledger_entry(
-                KudosEntryType.FLOOR_ADJUSTMENT,
-                floor_adjustment,
-                user_id=self.id,
-                detail={KudosAuditDetail.REASON: "minimum_balance_floor"},
-            )
         emit_kudos_stat_event(
             entry_type,
             kudos,
@@ -1394,7 +1355,6 @@ class User(db.Model):
         )
         if commit:
             db.session.commit()
-        return floor_adjustment
 
     def modify_evaluating_kudos(
         self,
@@ -1404,7 +1364,6 @@ class User(db.Model):
     ) -> None:
         # The evaluation escrow is applier-maintained too: record an escrow-marked
         # ledger posting instead of mutating users.evaluating_kudos here.
-        project_user_escrow(self, kudos)
         emit_kudos_ledger_entry(entry_type, kudos, user_id=self.id, escrow=True)
         if commit:
             db.session.commit()

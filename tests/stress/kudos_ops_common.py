@@ -4,7 +4,7 @@
 
 """Shared helpers for the kudos ledger operational verification harnesses.
 
-The three harnesses (``chaos_kudos_applier.py``, ``mode_flip_rehearsal.py``, and
+The two harnesses (``chaos_kudos_applier.py`` and
 ``check_kudos_telemetry_accuracy.py``) target a multi-instance deployment of the
 serving app plus one instance dedicated to the kudos applier (started with
 ``--quorum`` and excluded from the serving rotation). Either can be addressed two
@@ -168,11 +168,6 @@ def count_unapplied_ledger(conn: psycopg2.extensions.connection) -> int:
 def count_unapplied_stat_events(conn: psycopg2.extensions.connection) -> int:
     """Return the number of statistics events still flagged unapplied."""
     return _scalar(conn, "SELECT count(*) FROM kudos_stat_events WHERE applied = false")
-
-
-def count_applied_ledger(conn: psycopg2.extensions.connection) -> int:
-    """Return the number of currency ledger rows flagged applied."""
-    return _scalar(conn, "SELECT count(*) FROM kudos_ledger WHERE applied = true")
 
 
 def count_applied_stat_events(conn: psycopg2.extensions.connection) -> int:

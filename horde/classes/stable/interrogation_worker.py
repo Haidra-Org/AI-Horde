@@ -10,7 +10,6 @@ from horde.classes.base.worker import (
     WorkerTemplate,
     uuid_column_type,
 )
-from horde.database.kudos_legacy_projection import project_worker_fulfilment
 from horde.database.kudos_reservations import available_kudos
 from horde.enums import KudosAggregate, KudosEntryType, KudosUnit
 from horde.flask import db
@@ -127,11 +126,6 @@ class InterrogationWorker(WorkerTemplate):
             unit=KudosUnit.COUNT,
             stat_action=KudosAggregate.FULFILMENTS,
         )
-        # workers.fulfilments is applier-maintained from the STAT_CONTRIBUTION
-        # posting above once cutover completes; shadow mode still owns the counter
-        # inline. Interrogation forms carry no team attribution and no raw things,
-        # so only the worker's own fulfilment count moves.
-        project_worker_fulfilment(self, team_id=None, raw_things=0, kudos=kudos)
         performances = db.session.query(WorkerPerformance).filter_by(worker_id=self.id).order_by(WorkerPerformance.created.asc())
         if performances.count() >= 20:
             # Keep only the 20 most recent performance records

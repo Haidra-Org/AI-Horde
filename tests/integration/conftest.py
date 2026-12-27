@@ -64,10 +64,8 @@ def _seed_core_rows() -> None:
     Integration tests do not rely on cron/stored-procedure setup; they only
     need schema objects plus baseline records for anonymous user and settings.
     """
-    from horde.classes.base.kudos import KudosLedgerControl
     from horde.classes.base.settings import HordeSettings
     from horde.classes.base.user import User
-    from horde.enums import KudosLedgerMode
     from horde.flask import db
     from horde.utils import hash_api_key
 
@@ -86,10 +84,6 @@ def _seed_core_rows() -> None:
     settings = HordeSettings.query.first()
     if not settings:
         db.session.add(HordeSettings())
-
-    control = db.session.query(KudosLedgerControl).filter_by(id=1).first()
-    if control is None:
-        db.session.add(KudosLedgerControl(id=1, mode=str(KudosLedgerMode.LEDGER)))
 
     db.session.commit()
 

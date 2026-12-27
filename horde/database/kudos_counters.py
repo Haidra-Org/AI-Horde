@@ -23,11 +23,6 @@ class CounterModel(Protocol):
     __table__: Table
 
 
-def increment_counter(model: type[CounterModel], dimensions: dict[str, object], delta: float | Decimal) -> None:
-    """Atomically insert or increment one uniquely constrained counter row."""
-    increment_counters(model, [(dimensions, Decimal(str(delta)))])
-
-
 def increment_counters(model: type[CounterModel], entries: Sequence[tuple[dict[str, object], float | Decimal]]) -> None:
     """Insert-or-increment a batch of uniquely constrained counter rows in one statement.
 

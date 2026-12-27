@@ -56,7 +56,6 @@ from horde.enums import (
     KudosAuditDetail,
     KudosEntryType,
     KudosIdempotencyKind,
-    KudosLedgerMode,
     KudosRetentionDataset,
     KudosRetentionState,
     KudosStatEventQuarantineReason,
@@ -394,25 +393,6 @@ class KudosLedgerApplierState(db.Model):  # type: ignore[name-defined,misc]
 
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-
-
-class KudosLedgerControl(db.Model):  # type: ignore[name-defined,misc]
-    """Single-row online cutover control for shadow versus ledger ownership."""
-
-    __tablename__ = "kudos_ledger_control"
-
-    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
-    mode: Mapped[KudosLedgerMode] = mapped_column(
-        Enum(KudosLedgerMode, native_enum=False, values_callable=lambda modes: [mode.value for mode in modes]),
-        nullable=False,
-        default=KudosLedgerMode.SHADOW,
-    )
-    changed_at: Mapped[datetime] = mapped_column(
-        DateTime,
-        default=datetime.utcnow,
-        server_default=func.now(),
-        nullable=False,
-    )
 
 
 class KudosReservation(db.Model):  # type: ignore[name-defined,misc]
@@ -992,38 +972,6 @@ def _week_start(moment: datetime) -> datetime:
     return datetime(moment.year, moment.month, moment.day) - timedelta(days=moment.weekday())
 
 
-_MODE_CACHE_KEY = "kudos_ledger_mode"
-
-
-def get_kudos_ledger_mode() -> KudosLedgerMode:
-    """Return and transaction-pin the mode, defaulting installations to shadow.
-
-    The first read in a transaction takes the shared mode gate (an advisory
-    lock, see :func:`horde.database.kudos_db.acquire_mode_pin`) and holds it
-    until the caller commits; a mode transition takes the same gate
-    exclusively, so every mutation that observed the old mode finishes before
-    the transition can become visible, while the gate's fair queueing keeps a
-    waiting transition from being starved by new pins. Later reads in the same
-    transaction return the value the first read pinned without re-querying: a
-    single settlement issues many mode reads, and the transaction pin already
-    fixes the answer for the whole transaction. The cache is keyed on the
-    transaction the pinning read ran in, so a commit or rollback (which ends
-    that transaction) forces the next read to re-take the gate.
-    """
-    from horde.database.kudos_db import acquire_mode_pin
-
-    session = db.session()
-    cached: tuple[object, KudosLedgerMode] | None = session.info.get(_MODE_CACHE_KEY)
-    active_transaction = session.get_transaction()
-    if cached is not None and active_transaction is not None and cached[0] is active_transaction:
-        return cached[1]
-    acquire_mode_pin()
-    control = session.query(KudosLedgerControl).filter_by(id=1).first()
-    mode = KudosLedgerMode.SHADOW if control is None else control.mode
-    session.info[_MODE_CACHE_KEY] = (session.get_transaction(), mode)
-    return mode
-
-
 def get_kudos_trust_threshold() -> Decimal | None:
     """Return the auto-trust escrow threshold, or ``None`` when promotion is disabled.
 
@@ -1035,57 +983,6 @@ def get_kudos_trust_threshold() -> Decimal | None:
     if threshold_text is None:
         return None
     return Decimal(threshold_text)
-
-
-def set_kudos_ledger_mode(mode: KudosLedgerMode) -> None:
-    """Change mutation ownership after all old-mode writers have completed."""
-    # Lock order is applier -> mode gate everywhere. The applier can read the
-    # mode while emitting a floor/drain posting, so reversing this order here
-    # would create precisely the cross-subsystem deadlock this design is
-    # intended to eliminate.
-    from horde.database.kudos_db import acquire_applier_lock, acquire_mode_gate_exclusive
-
-    # Drop any memoized mode from an earlier read in this session so the change
-    # this function commits cannot be masked by a stale per-transaction cache.
-    db.session().info.pop(_MODE_CACHE_KEY, None)
-    acquire_applier_lock()
-    acquire_mode_gate_exclusive()
-    control = db.session.query(KudosLedgerControl).filter_by(id=1).first()
-    if control is None:
-        control = KudosLedgerControl(id=1, mode=KudosLedgerMode.SHADOW)
-        db.session.add(control)
-        db.session.flush()
-    if control.mode == mode:
-        db.session.commit()
-        return
-    previous_mode = control.mode
-    if mode == KudosLedgerMode.SHADOW:
-        # Existing writers that observed ledger mode have finished because the
-        # exclusive mode gate waited for their shared pins. New
-        # writers are now blocked, and the applier advisory lock prevents a
-        # concurrent projector. Fold the final tail in this same transaction so
-        # no old-mode posting can be reordered after a shadow inline mutation.
-        from horde.database.kudos_ledger import apply_pending_kudos
-
-        drained_rows = 0
-        for _ in range(10_000):
-            folded = apply_pending_kudos(commit=False, lock_already_held=True)
-            if folded == 0:
-                break
-            drained_rows += folded
-        else:
-            db.session.rollback()
-            raise RuntimeError("Kudos projection tail did not drain during shadow transition")
-        logger.info(f"Kudos ledger->shadow transition folded {drained_rows} final-tail rows")
-    control.mode = mode
-    control.changed_at = datetime.utcnow()
-    db.session.commit()
-    logger.info(f"Kudos ledger mode changed: {previous_mode} -> {mode}")
-
-
-def kudos_projection_is_async() -> bool:
-    """Return whether ledger postings, rather than inline writes, own projection."""
-    return get_kudos_ledger_mode() == KudosLedgerMode.LEDGER
 
 
 def _finite_decimal_amount(amount: KudosAmount) -> Decimal:
@@ -1113,7 +1010,6 @@ def emit_kudos_ledger_entry(
     user_id: int,
     escrow: bool = False,
     detail: KudosAuditMetadata | None = None,
-    force_projection: bool = False,
     commit: bool = False,
 ) -> KudosLedger:
     """Append one signed posting to the ledger for the current business event.
@@ -1125,8 +1021,6 @@ def emit_kudos_ledger_entry(
         escrow: Route a user posting into the evaluation escrow balance.
         detail: Optional audit metadata. The applier reads only the documented
             :class:`~horde.enums.KudosAuditDetail` keys.
-        force_projection: Leave the posting unapplied even in shadow mode. This
-            is reserved for projector-authored recovery/floor movements.
         commit: Commit the session after adding the row.
 
     Returns:
@@ -1151,9 +1045,7 @@ def emit_kudos_ledger_entry(
         job_id=event.job_id,
         wp_type=event.wp_type,
         detail=detail,
-        # Shadow-mode rows are permanent audit records of a movement that was
-        # already materialized inline.  Marking them applied prevents replay.
-        applied=not (kudos_projection_is_async() or force_projection),
+        applied=False,
     )
     db.session.add(entry)
     if commit:
@@ -1219,7 +1111,7 @@ def emit_kudos_stat_event(
         stat_action=stat_action,
         record=record,
         detail=detail,
-        applied=not kudos_projection_is_async(),
+        applied=False,
     )
     db.session.add(entry)
     if commit:

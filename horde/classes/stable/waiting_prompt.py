@@ -8,7 +8,6 @@ import copy
 import math
 import os
 import time
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import logfire
@@ -398,9 +397,9 @@ class ImageWaitingPrompt(WaitingPrompt):
             kudos = kudos * 1.1
         return kudos
 
-    def record_usage(self, **kwargs) -> Decimal:
+    def record_usage(self, **kwargs) -> None:
         kwargs["usage_type"] = "image"
-        return super().record_usage(**kwargs)
+        super().record_usage(**kwargs)
 
     # We can calculate the kudos in advance as they model doesn't affect them
     def _activate(self, *args, **kwargs) -> None:

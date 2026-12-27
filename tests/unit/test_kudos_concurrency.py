@@ -24,20 +24,17 @@ from sqlalchemy import func, text
 
 from horde.classes.base.kudos import (
     KudosLedger,
-    KudosLedgerControl,
     KudosReservation,
     KudosStatEvent,
     emit_kudos_ledger_entry,
-    get_kudos_ledger_mode,
     kudos_event,
-    set_kudos_ledger_mode,
 )
 from horde.classes.base.team import Team
 from horde.classes.base.user import User
 from horde.classes.base.worker import WorkerStats, WorkerTemplate
 from horde.database.kudos_ledger import apply_pending_kudos
 from horde.database.kudos_reservations import consume_reservation, release_reservation, reserve_kudos
-from horde.enums import KudosAuditDetail, KudosEntryType, KudosLedgerMode
+from horde.enums import KudosAuditDetail, KudosEntryType
 from horde.flask import db
 
 # A lock-ordering or convoy bug must fail a statement inside a few seconds rather
@@ -75,8 +72,6 @@ def concurrent_app(_pg_dsn: str, _pg_schema: str) -> Iterator[object]:
     )
     with app.app_context():
         db.create_all()
-        db.session.add(KudosLedgerControl(id=1, mode=str(KudosLedgerMode.LEDGER)))
-        db.session.commit()
         db.session.remove()
     try:
         yield app
@@ -338,161 +333,4 @@ def test_worker_delete_waits_for_claimed_projection_without_fk_failure(
         surviving_team = db.session.get(Team, team_id)
         assert surviving_team is not None
         assert surviving_team.kudos == 100
-        db.session.remove()
-
-
-# A healthy pin handoff is a couple of database round trips; this timeout only
-# unwedges a writer whose peer is queued behind an already-admitted transition.
-_HANDOFF_TIMEOUT_SECONDS = 2.0
-
-
-def test_mode_transition_is_not_starved_by_gapless_writer_pins(concurrent_app: object) -> None:
-    """A mode transition acquires its exclusive gate despite mode pins that never leave a gap.
-
-    Two writer threads hand the transaction-scoped mode pin to each other in
-    strict alternation: a writer commits only on its turn, and it passes the
-    turn only after re-acquiring a fresh pin, so at every instant at least one
-    pin is provably held. A gate with fair queueing admits a waiting transition
-    as soon as the pins held when it queued drain, because later pin requests
-    queue behind the exclusive waiter. A gate that lets new shared holders
-    bypass a queued exclusive waiter starves the transition indefinitely, which
-    the coordinator's statement timeout converts into a deterministic failure
-    rather than a hung suite.
-    """
-    app = concurrent_app
-    errors: list[BaseException] = []
-    stop_writers = threading.Event()
-    ready = threading.Semaphore(0)
-    turns = [threading.Semaphore(0), threading.Semaphore(0)]
-
-    def make_writer(index: int) -> Callable[[], None]:
-        def run() -> None:
-            get_kudos_ledger_mode()
-            ready.release()
-            while not stop_writers.is_set():
-                turns[index].acquire(timeout=_HANDOFF_TIMEOUT_SECONDS)
-                if stop_writers.is_set():
-                    break
-                db.session.commit()
-                get_kudos_ledger_mode()
-                turns[1 - index].release()
-            db.session.commit()
-
-        return run
-
-    writer_threads = [threading.Thread(target=_run_in_app_context, args=(app, make_writer(index), errors)) for index in range(2)]
-    for thread in writer_threads:
-        thread.start()
-
-    try:
-        with app.app_context():  # type: ignore[attr-defined]
-            assert ready.acquire(timeout=_JOIN_TIMEOUT_SECONDS)
-            assert ready.acquire(timeout=_JOIN_TIMEOUT_SECONDS)
-            turns[0].release()
-            db.session.execute(text(f"SET SESSION lock_timeout = '{_LOCK_TIMEOUT_MS}'"))
-            db.session.execute(text(f"SET SESSION statement_timeout = '{_STATEMENT_TIMEOUT_MS}'"))
-            db.session.commit()
-            set_kudos_ledger_mode(KudosLedgerMode.SHADOW)
-            assert get_kudos_ledger_mode() == KudosLedgerMode.SHADOW
-            db.session.commit()
-            db.session.remove()
-    finally:
-        stop_writers.set()
-        for turn in turns:
-            turn.release()
-        for thread in writer_threads:
-            thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
-
-    assert not any(thread.is_alive() for thread in writer_threads)
-    assert errors == []
-
-
-def test_ledger_mode_transitions_preserve_every_concurrent_credit(concurrent_app: object) -> None:
-    """Mode transitions wait out in-flight writers so every credit lands once and no writer fails.
-
-    Six writer threads continuously credit their own distinct users through the
-    real balance-mutation entry point while the coordinator flips ownership
-    ledger -> shadow -> ledger -> shadow with the writers still running. The
-    exclusive mode gate a transition takes must manifest to a concurrent
-    writer as waiting, never as an error or a lost/duplicated credit. After the
-    writers stop and the final mode is drained, each user's balance must reflect
-    exactly the amount its writer recorded, no ledger or stat event may remain
-    unapplied, and the control row must hold the last mode requested.
-    """
-    app = concurrent_app
-    writer_count = 6
-    initial_balance = Decimal("1000")
-    credit = Decimal("1.00")
-    write_cap = 100_000
-    writes_between_transitions = 100
-
-    with app.app_context():  # type: ignore[attr-defined]
-        user_ids = [_new_user(initial_balance).id for _ in range(writer_count)]
-        db.session.commit()
-        db.session.remove()
-
-    errors: list[BaseException] = []
-    emitted: dict[int, Decimal] = {}
-    progress = threading.Semaphore(0)
-    stop_writers = threading.Event()
-
-    def make_writer(user_id: int) -> Callable[[], None]:
-        def run() -> None:
-            user = db.session.get(User, user_id)
-            total = Decimal("0")
-            for _ in range(write_cap):
-                if stop_writers.is_set():
-                    break
-                # expire_on_commit is off for this app, so force a fresh balance
-                # read before an inline (shadow) mutation computes from it;
-                # otherwise a transition-time fold committed since the last write
-                # would be overwritten from a stale in-memory balance.
-                db.session.expire(user)
-                user.modify_kudos(credit, "accumulated", entry_type=KudosEntryType.AWARD)
-                total += credit
-                progress.release()
-            emitted[user_id] = total
-
-        return run
-
-    writer_threads = [threading.Thread(target=_run_in_app_context, args=(app, make_writer(user_id), errors)) for user_id in user_ids]
-    for thread in writer_threads:
-        thread.start()
-
-    transitions = [KudosLedgerMode.SHADOW, KudosLedgerMode.LEDGER, KudosLedgerMode.SHADOW]
-    # Writers must be stopped and joined even when a transition fails, or they
-    # keep writing through fixture teardown and poison the rest of the suite.
-    try:
-        with app.app_context():  # type: ignore[attr-defined]
-            db.session.execute(text(f"SET SESSION lock_timeout = '{_LOCK_TIMEOUT_MS}'"))
-            db.session.execute(text(f"SET SESSION statement_timeout = '{_STATEMENT_TIMEOUT_MS}'"))
-            db.session.commit()
-            for mode in transitions:
-                for _ in range(writes_between_transitions):
-                    assert progress.acquire(timeout=_JOIN_TIMEOUT_SECONDS)
-                set_kudos_ledger_mode(mode)
-            for _ in range(writes_between_transitions):
-                assert progress.acquire(timeout=_JOIN_TIMEOUT_SECONDS)
-            db.session.remove()
-    finally:
-        stop_writers.set()
-        for thread in writer_threads:
-            thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
-
-    assert not any(thread.is_alive() for thread in writer_threads)
-    assert errors == []
-    assert len(emitted) == writer_count
-
-    with app.app_context():  # type: ignore[attr-defined]
-        _drain_to_quiescence()
-
-        assert get_kudos_ledger_mode() == KudosLedgerMode.SHADOW
-        db.session.commit()
-
-        assert db.session.query(KudosLedger).filter(KudosLedger.applied.is_(False)).count() == 0
-        assert db.session.query(KudosStatEvent).filter(KudosStatEvent.applied.is_(False)).count() == 0
-
-        for user_id in user_ids:
-            user = db.session.get(User, user_id)
-            assert Decimal(str(user.kudos)) == initial_balance + emitted[user_id]
         db.session.remove()

@@ -11,7 +11,6 @@ import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -31,7 +30,6 @@ from horde.classes.base.processing_generation import ProcessingGeneration
 from horde.classes.kobold.processing_generation import TextProcessingGeneration
 from horde.classes.stable.processing_generation import ImageProcessingGeneration
 from horde.countermeasures import CounterMeasures
-from horde.database.kudos_legacy_projection import project_style_reward
 from horde.enums import RequestTerminalOutcome
 from horde.exceptions import is_deadlock_error
 from horde.flask import SQLITE_MODE, db
@@ -602,18 +600,13 @@ class WaitingPrompt(db.Model):
             _t_ru = time.monotonic()
             try:
                 with kudos_event(job_id=self.id, wp_type=self.wp_type):
-                    forgiven = self.record_usage(
+                    self.record_usage(
                         raw_things=0,
                         kudos=horde_tax,
                         usage_type=self.wp_type,
                         avoid_burn=True,
                         style_reward=style_reward,
                     )
-                    # The author is owed only what the debit collected. Shadow mode applies the floor
-                    # inline and so knows the forgiven part here; ledger mode credits nothing here and
-                    # the applier credits the author when it folds the debit.
-                    if style_reward is not None:
-                        project_style_reward(style_reward, forgiven=forgiven)
             finally:
                 wp_activate_base_record_usage_duration.record(time.monotonic() - _t_ru, {})
         # logger.debug(f"wp {self.id} initiated and paying horde tax: {horde_tax}")
@@ -1289,7 +1282,7 @@ class WaitingPrompt(db.Model):
         commit: bool = True,
         *,
         style_reward: StyleReward | None = None,
-    ) -> Decimal:
+    ) -> None:
         """Record that we received a requested generation and how much kudos it costs us
         We use 'thing' here as we do not care what type of thing we're recording at this point
         This avoids me having to extend this just to change a var name
@@ -1301,9 +1294,6 @@ class WaitingPrompt(db.Model):
             avoid_burn: Debit ``kudos`` without the extra burn.
             commit: Commit the session afterwards.
             style_reward: The style surcharge ``kudos`` includes, carried to the requester's debit.
-
-        Returns:
-            The part of the debit the minimum-balance floor forgave inline (see ``User.record_usage``).
         """
         if not avoid_burn:
             kudos = self.calculate_extra_kudos_burn(kudos)
@@ -1313,7 +1303,7 @@ class WaitingPrompt(db.Model):
             # A cancel releases the hold while jobs may still be with workers, so a debit settled afterwards is not
             # covered by a reservation. The histogram shows how often that happens and how much it debits.
             cancelled_unreserved_debit.record(kudos, {"horde.gentype": self.wp_type})
-        forgiven = self.user.record_usage(
+        self.user.record_usage(
             raw_things,
             kudos,
             usage_type,
@@ -1323,7 +1313,6 @@ class WaitingPrompt(db.Model):
         )
         self.consumed_kudos = round(self.consumed_kudos + kudos, 2)
         self.refresh(commit=commit)
-        return forgiven
 
     def extrapolate_dry_run_kudos(self, extra_source_images_count=0, kudos_adjustment=0):
         kudos = self.calculate_kudos()

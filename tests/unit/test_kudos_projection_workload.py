@@ -2,21 +2,7 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Both kudos accounting modes move balances and counters identically.
-
-The kudos subsystem can materialize a movement two ways: shadow mode mutates the
-balance and counter rows inline as the business event runs, while ledger mode
-records the movement as an append-only posting that the applier folds into those
-same rows afterwards. Both must be observationally identical: for one fixed
-workload, the per-account balance movements and every derived counter total must
-come out exactly the same regardless of which mode owns the writes.
-
-This module runs one scripted workload against two independent, freshly created
-sets of participants (once per mode) and compares the resulting per-account
-deltas position by position. The workload uses the same production emission entry
-points both modes rely on, so each mode exercises its real inline or folded
-branch rather than a synthetic write.
-"""
+"""Check that projection timing preserves balances, counters and reservation consumption."""
 
 from __future__ import annotations
 
@@ -24,18 +10,15 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from horde.classes.base.kudos import KudosLedger, KudosReservation, KudosStatEvent, set_kudos_ledger_mode
+from horde.classes.base.kudos import KudosLedger, KudosReservation, KudosStatEvent
 from horde.classes.base.user import User, UserRecords, UserStats
 from horde.classes.base.worker import WorkerStats, WorkerTemplate
 from horde.database.functions import transfer_kudos
 from horde.database.kudos_ledger import apply_pending_kudos
 from horde.database.kudos_reservations import release_reservation, reserve_kudos
-from horde.enums import KudosEntryType, KudosLedgerMode
+from horde.enums import KudosEntryType
 from horde.flask import db
 
-# Fixed, mode-independent workload magnitudes. Every amount is an integer so the
-# folded and inline results land on the same integer balance/counter columns with
-# no rounding ambiguity to reason about.
 _SETTLEMENT_KUDOS = 40
 _UPTIME_KUDOS = 10
 _ADMISSION_DEBIT = 60
@@ -101,8 +84,6 @@ def _run_workload(participants: _Participants, mid_settle: Callable[[], None]) -
     is untrusted, escrow), an uptime escrow credit, an admission-style generation
     debit guarded by a consumed hold, a debit forgiven at the balance floor, a
     user-to-user transfer, and a hold that is released rather than consumed.
-    ``mid_settle`` folds the ledger mid-sequence so, in ledger mode, projection
-    interleaves with emission instead of running only at the end.
     """
     owner = participants.owner
     worker = participants.worker
@@ -211,24 +192,16 @@ def _deltas(initial: dict[str, dict[object, object]], final: dict[str, dict[obje
     return deltas
 
 
-def test_shadow_and_ledger_modes_produce_identical_balance_and_counter_movements(db_session, make_user, fake_redis) -> None:
-    """One workload yields the same account deltas whether writes are inline or folded.
+def test_projection_is_independent_of_fold_timing(db_session, make_user, fake_redis) -> None:
+    """Compare folding once at the end with folding between business events."""
+    deferred = _make_participants(make_user)
+    deferred_before = _snapshot(deferred)
+    _run_workload(deferred, mid_settle=lambda: None)
+    assert _snapshot(deferred) == deferred_before
+    _fold_to_quiescence()
+    deferred_after = _snapshot(deferred)
+    deferred_deltas = _deltas(deferred_before, deferred_after)
 
-    Shadow mode materializes each movement inline; ledger mode records postings the
-    applier folds afterwards. Run against two independent participant sets, the
-    spendable and escrow balance movements plus every touched user stat, user
-    record, worker aggregate, and worker stat must match position by position.
-    Once the ledger run reaches quiescence there must be no unapplied postings or
-    stat events, and neither mode may leave a hold open for any participant.
-    """
-    set_kudos_ledger_mode(KudosLedgerMode.SHADOW)
-    shadow = _make_participants(make_user)
-    shadow_before = _snapshot(shadow)
-    _run_workload(shadow, mid_settle=lambda: None)
-    shadow_after = _snapshot(shadow)
-    shadow_deltas = _deltas(shadow_before, shadow_after)
-
-    set_kudos_ledger_mode(KudosLedgerMode.LEDGER)
     ledger = _make_participants(make_user)
     ledger_before = _snapshot(ledger)
     _run_workload(ledger, mid_settle=_fold_to_quiescence)
@@ -236,22 +209,20 @@ def test_shadow_and_ledger_modes_produce_identical_balance_and_counter_movements
     ledger_after = _snapshot(ledger)
     ledger_deltas = _deltas(ledger_before, ledger_after)
 
-    assert ledger_deltas == shadow_deltas
+    assert ledger_deltas == deferred_deltas
 
     # The workload must have actually moved money and counters, or an all-zero
     # equality above would prove nothing.
-    assert shadow_deltas[("user_kudos", "owner")] == _SETTLEMENT_KUDOS // 2
-    assert shadow_deltas[("user_evaluating", "owner")] == _SETTLEMENT_KUDOS // 2 + _UPTIME_KUDOS
-    assert shadow_deltas[("worker_kudos", "worker")] == _SETTLEMENT_KUDOS
-    assert shadow_deltas[("user_kudos", "receiver")] == _TRANSFER_AMOUNT
+    assert deferred_deltas[("user_kudos", "owner")] == _SETTLEMENT_KUDOS // 2
+    assert deferred_deltas[("user_evaluating", "owner")] == _SETTLEMENT_KUDOS // 2 + _UPTIME_KUDOS
+    assert deferred_deltas[("worker_kudos", "worker")] == _SETTLEMENT_KUDOS
+    assert deferred_deltas[("user_kudos", "receiver")] == _TRANSFER_AMOUNT
     # 30 balance minus a 100 debit is floored back up to the 25 minimum.
-    assert shadow_deltas[("user_kudos", "floor_user")] == 25 - _FLOOR_USER_START
+    assert deferred_deltas[("user_kudos", "floor_user")] == 25 - _FLOOR_USER_START
 
     assert db.session.query(KudosLedger).filter(KudosLedger.applied.is_(False)).count() == 0
     assert db.session.query(KudosStatEvent).filter(KudosStatEvent.applied.is_(False)).count() == 0
-    # Both modes must retire every hold the workload took: inline consumption
-    # when the movement materializes inline, fold-time consumption otherwise.
-    participant_ids = [user.id for run in (shadow, ledger) for user in run.users_by_label().values()]
+    participant_ids = [user.id for run in (deferred, ledger) for user in run.users_by_label().values()]
     open_reservations = (
         db.session.query(KudosReservation)
         .filter(

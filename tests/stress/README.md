@@ -328,7 +328,7 @@ python tests/stress/pg_prober.py --port 15432 --duration 300 > pg_prober.jsonl
 
 ## Kudos ledger operational verification
 
-Three harnesses verify the kudos applier and its ledger cutover against a running
+Two harnesses verify the kudos applier against a running
 deployment rather than in unit isolation. They assume a multi-instance stack:
 several serving app containers behind a load balancer, plus one dedicated
 container started with `--quorum` that runs the applier and is excluded from the
@@ -396,47 +396,15 @@ queries. The example ports below are placeholders for a local stack.
   dying are absent from the backend and surface as a shortfall; that is a
   genuine telemetry gap to interpret, not a harness artifact.
 
-  The whole `begin`/`end` window must be spent in ledger mode: shadow-mode rows
-  are inserted already applied without passing through the applier, so a shadow
-  interlude inflates the applied-row delta past the folded counter. Both
-  subcommands refuse to run when the control row is not in ledger mode; a
-  mid-window flip is on the operator to avoid.
-
-- `mode_flip_rehearsal.py` drives load and flips the ledger mode through a
-  sequence (`--modes`, default `shadow,ledger,shadow`), dwelling in each mode
-  first. For each flip it samples the load balancer's FRONTEND `hrsp_5xx` counter
-  before and after (from the HAProxy-style CSV stats endpoint), times the flip,
-  and checks the ledger state the target mode requires: after a flip to `shadow`
-  no unapplied ledger rows or statistics events may remain (the transition drains
-  the tail inside its own transaction), while after a flip to `ledger` unapplied
-  rows are healthy steady-state under load, so the gate is instead that the
-  oldest pending row is younger than `--max-pending-age` (default 30s, the
-  degradation threshold), proving the applier keeps up. It exits nonzero if any
-  flip errored, a mode-specific gate failed, or the 5xx delta across a flip
-  exceeds `--max-5xx-delta` (default 0). If the stats endpoint is unreachable the
-  5xx gate is skipped with a loud warning in the report rather than silently.
-
-  ```
-  python tests/stress/mode_flip_rehearsal.py --dsn postgresql://horde@localhost:5432/horde \
-      --host http://localhost:80 --haproxy-stats-url "http://127.0.0.1:8404/stats;csv" \
-      --modes shadow,ledger,shadow --dwell-seconds 60
-  ```
-
-  The reported flip duration (`cli_wall_clock_seconds`) is the wall-clock time of
-  the admin CLI call, which includes process (or `docker exec`) and app-context
-  startup, not only the underlying `set_kudos_ledger_mode` transaction. Treat it
-  as an upper bound on the control-plane write cost; the transaction itself is
-  faster.
 
 ### CI regression job
 
 The `stress-kudos-ledger-job` in `.github/workflows/prtests.yml` and
-`maintests.yml` runs a time-compressed version of two of these harnesses as a
+`maintests.yml` runs a shortened crash recovery test as a
 regression guard; the full-length runs above remain the operational sign-off. It
 starts two host servers against the shared test-stack datastore (a serving
-instance and a dedicated `--quorum` applier), then runs `mode_flip_rehearsal.py`
-(`--modes shadow,ledger,shadow`, short dwells) and, after setting ledger mode,
-`chaos_kudos_applier.py` (`--duration 120`, tight kill intervals). Both address
+instance and a dedicated `--quorum` applier), then runs
+`chaos_kudos_applier.py` (`--duration 120`, tight kill intervals). The harness addresses
 the admin CLI as a local host process rather than a container: pass
 `--exec-container local`, which runs `tools/kudos_ledger_admin.py` with the
 current interpreter, the repo root as cwd, and the repo root on `PYTHONPATH`

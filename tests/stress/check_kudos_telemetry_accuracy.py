@@ -151,14 +151,8 @@ def windowed_folded_totals(
     return totals, len(series_data), resets
 
 
-def db_applied_counts(dsn: str) -> tuple[dict[str, int], str | None]:
-    """Return applied-row counts keyed by the counter's row types, plus the ledger mode.
-
-    The mode matters for window validity: in shadow mode ledger rows are inserted
-    already applied without passing through the applier, so the applied-row delta
-    outgrows the folded counter and the comparison is meaningless. The gate is only
-    valid over a window spent entirely in ledger mode.
-    """
+def db_applied_counts(dsn: str) -> dict[str, int]:
+    """Return applied-row counts keyed by the counter's row types."""
     conn = connect(dsn)
     try:
         # Floor-adjustment postings are excluded from the currency baseline:
@@ -168,26 +162,17 @@ def db_applied_counts(dsn: str) -> tuple[dict[str, int], str | None]:
         with conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM kudos_ledger WHERE applied = true AND entry_type != 'FLOOR_ADJUSTMENT'")
             currency_applied = int(cur.fetchone()[0])
-        counts = {
+        return {
             "currency": currency_applied,
             "stat": count_applied_stat_events(conn),
         }
-        with conn.cursor() as cur:
-            cur.execute("SELECT mode FROM kudos_ledger_control WHERE id = 1")
-            row = cur.fetchone()
-        return counts, row[0] if row else None
     finally:
         conn.close()
 
 
 def _cmd_begin(args: argparse.Namespace) -> int:
     metric_name, row_type_label = discover_metric(args.prom_url, args.org_id)
-    db_counts, mode = db_applied_counts(args.dsn)
-    if mode != "ledger":
-        raise SystemExit(
-            f"Ledger mode is {mode!r}, not 'ledger'. In shadow mode rows are applied at emit without the applier, "
-            "so the folded-counter comparison is meaningless. Flip to ledger mode before recording a baseline.",
-        )
+    db_counts = db_applied_counts(args.dsn)
     state = {
         "begin_iso": datetime.now(UTC).isoformat(),
         "begin_epoch": time.time(),
@@ -230,12 +215,7 @@ def _cmd_end(args: argparse.Namespace) -> int:
     row_type_label = state["row_type_label"]
 
     folded_totals, series_count, resets = _poll_stable_totals(args, metric_name, row_type_label, state["begin_epoch"])
-    end_db, end_mode = db_applied_counts(args.dsn)
-    if end_mode != "ledger":
-        raise SystemExit(
-            f"Ledger mode is {end_mode!r} at end, not 'ledger'; the window is invalid because shadow-mode rows are "
-            "applied at emit without the applier. Keep the whole begin/end window in ledger mode.",
-        )
+    end_db = db_applied_counts(args.dsn)
 
     per_row_type: dict[str, dict] = {}
     passed = True

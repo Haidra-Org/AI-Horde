@@ -23,10 +23,6 @@ from datetime import UTC, date, datetime
 # objects initialize when horde.metrics is imported.
 os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 
-from horde.classes.base.kudos import (  # noqa: E402
-    get_kudos_ledger_mode,
-    set_kudos_ledger_mode,
-)
 from horde.database.kudos_ledger import apply_pending_kudos, kudos_applier_health  # noqa: E402
 from horde.database.kudos_reconciliation import (  # noqa: E402
     StaleCheckpointsError,
@@ -52,7 +48,7 @@ from horde.database.kudos_retention import (  # noqa: E402
     unblock_unit,
     waive_unit_dump,
 )
-from horde.enums import KudosLedgerMode, KudosRetentionDataset, KudosRetentionState  # noqa: E402
+from horde.enums import KudosRetentionDataset, KudosRetentionState  # noqa: E402
 from horde.flask import create_app  # noqa: E402
 from horde.kudos_archive import ArchiveEvictionError, ArchiveTier, KudosArchive, KudosArchiveError  # noqa: E402
 
@@ -61,8 +57,6 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status")
-    mode = commands.add_parser("mode")
-    mode.add_argument("value", choices=[str(item) for item in KudosLedgerMode])
     commands.add_parser("snapshot")
     reconcile = commands.add_parser("reconcile")
     reconcile.add_argument("snapshot_id", type=uuid.UUID)
@@ -303,16 +297,11 @@ def main() -> None:
             print(
                 json.dumps(
                     {
-                        "mode": str(get_kudos_ledger_mode()),
                         **kudos_applier_health(),
                     },
                     indent=2,
                 ),
             )
-            return
-        if options.command == "mode":
-            set_kudos_ledger_mode(KudosLedgerMode(options.value))
-            print(json.dumps({"mode": options.value}))
             return
         if options.command == "snapshot":
             try:

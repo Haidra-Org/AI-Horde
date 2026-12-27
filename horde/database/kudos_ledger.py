@@ -7,7 +7,7 @@
 The applier is the single writer of the materialized currency columns
 (``users.kudos``, ``users.evaluating_kudos``) and of the derived statistical
 rows (``workers.kudos``, ``user_stats``, ``worker_stats``, ``user_records``, and
-the ``workers.contributions``/``workers.fulfilments`` aggregates) after cutover. It is
+the ``workers.contributions``/``workers.fulfilments`` aggregates). It is
 the consuming half of a single-consumer work queue (transactional-outbox
 consumption with per-row state): each cycle claims the rows still flagged
 unapplied, folds them into per-account sums and per-dimension counter totals,
@@ -42,7 +42,6 @@ from horde.classes.base.kudos import (
     StyleReward,
     emit_kudos_ledger_entry,
     emit_kudos_stat_event,
-    get_kudos_ledger_mode,
     get_kudos_trust_threshold,
     kudos_event,
 )
@@ -56,7 +55,6 @@ from horde.enums import (
     KudosAggregate,
     KudosAuditDetail,
     KudosEntryType,
-    KudosLedgerMode,
     KudosStatEventQuarantineReason,
     KudosStatRecord,
     KudosUnit,
@@ -198,9 +196,6 @@ def _stat_event_quarantine_reason(
 def apply_pending_kudos(
     now: datetime | None = None,
     batch_size: int = KUDOS_APPLIER_BATCH_SIZE,
-    *,
-    commit: bool = True,
-    lock_already_held: bool = False,
 ) -> int:
     """Fold unapplied currency and statistics events and mark them applied.
 
@@ -231,7 +226,7 @@ def apply_pending_kudos(
     """
     if now is None:
         now = datetime.utcnow()
-    if not lock_already_held and not _acquire_applier_lock():
+    if not _acquire_applier_lock():
         # Do not leave an idle transaction open merely because another replica
         # owns the projector.  The owner will process the queue.
         db.session.rollback()
@@ -416,13 +411,7 @@ def apply_pending_kudos(
 
     # A trusted user's escrow always drains to their spendable balance; the
     # applier owns that movement so promotion timing cannot strand an escrow
-    # posting. The emitted pairs are folded by a subsequent cycle. Promotion and
-    # the drain mutate balances, which in shadow mode belong to the inline legacy
-    # projection (project_trust_promotion); only the ledger-owned projector may run
-    # them, so both are gated on the mode pinned in this applier transaction. The
-    # heartbeat is stamped every cycle regardless (even folding nothing) so the lag
-    # metric tracks applier staleness rather than a quiet period.
-    #
+    # posting. The emitted pairs are folded by a subsequent cycle.
     # The scans run only on a settling cycle (one whose claims came back short,
     # meaning the queue drained this cycle). They examine population state, not
     # the claimed batch, so repeating them on every full-batch cycle of a
@@ -435,7 +424,7 @@ def apply_pending_kudos(
     claims_settled = batch_size == 0 or (len(rows) < batch_size and claimed_stat_count < batch_size)
     drained = 0
     promoted_worker_ids: list[str] = []
-    if claims_settled and get_kudos_ledger_mode() == KudosLedgerMode.LEDGER:
+    if claims_settled:
         phase_t = time.monotonic()
         promoted_worker_ids = _promote_eligible_users(now)
         drained = _drain_trusted_escrow()
@@ -452,40 +441,34 @@ def apply_pending_kudos(
     _apply_team_deltas(team_contribution_deltas, team_fulfilment_deltas, team_kudos_deltas)
     kudos_applier_phase_duration.record(time.monotonic() - phase_t, {"horde.kudos.phase": "worker_team_fold"})
     state.applied_at = now
-    if commit:
-        db.session.commit()
-        # A worker's details row shows the folded kudos_rewards, kudos_details, requests_fulfilled and, for an image
-        # worker, megapixelsteps_generated, and its owner's trust and its pause, both set by a promotion. One call
-        # marks the whole batch, so the Redis writes do not grow with the number of events. A fold without a commit
-        # (the final tail of a switch to shadow mode) marks nothing, and the rolling pass rewrites those workers.
-        mark_worker_rows_dirty(
-            {str(worker_id) for worker_id in worker_deltas}
-            | {str(worker_id) for worker_id in worker_contribution_deltas}
-            | {str(worker_id) for worker_id in worker_fulfilment_deltas}
-            | set(promoted_worker_ids),
+    db.session.commit()
+    # A worker's details row shows the folded kudos_rewards, kudos_details, requests_fulfilled and, for an image
+    # worker, megapixelsteps_generated, and its owner's trust and its pause, both set by a promotion. One call
+    # marks the whole batch, so the Redis writes do not grow with the number of events.
+    mark_worker_rows_dirty(
+        {str(worker_id) for worker_id in worker_deltas}
+        | {str(worker_id) for worker_id in worker_contribution_deltas}
+        | {str(worker_id) for worker_id in worker_fulfilment_deltas}
+        | set(promoted_worker_ids),
+    )
+    # Success counters must follow the commit. Recording them before the
+    # projection transaction commits makes a poison row look like useful
+    # throughput every time the same batch rolls back and retries.
+    if rows:
+        kudos_applier_folded.add(len(rows), {"horde.kudos.row_type": "currency"})
+    if stat_rows:
+        kudos_applier_folded.add(len(stat_rows), {"horde.kudos.row_type": "stat"})
+    if quarantined_rows:
+        kudos_applier_quarantined.add(len(quarantined_rows))
+    for reason, count in sorted(quarantine_counts.items()):
+        kudos_applier_quarantined_by_reason.add(count, {"horde.kudos.reason": reason})
+    if quarantined_rows:
+        logger.error(
+            "Kudos applier quarantined {} invalid stat events: {}",
+            len(quarantined_rows),
+            ", ".join(f"{reason}={count}" for reason, count in sorted(quarantine_counts.items())),
         )
-        # Success counters must follow the commit. Recording them before the
-        # projection transaction commits makes a poison row look like useful
-        # throughput every time the same batch rolls back and retries.
-        if rows:
-            kudos_applier_folded.add(len(rows), {"horde.kudos.row_type": "currency"})
-        if stat_rows:
-            kudos_applier_folded.add(len(stat_rows), {"horde.kudos.row_type": "stat"})
-        if quarantined_rows:
-            kudos_applier_quarantined.add(len(quarantined_rows))
-        for reason, count in sorted(quarantine_counts.items()):
-            kudos_applier_quarantined_by_reason.add(count, {"horde.kudos.reason": reason})
-        if quarantined_rows:
-            logger.error(
-                "Kudos applier quarantined {} invalid stat events: {}",
-                len(quarantined_rows),
-                ", ".join(f"{reason}={count}" for reason, count in sorted(quarantine_counts.items())),
-            )
-    else:
-        db.session.flush()
-    # Quarantine is durable queue progress too. Including it keeps catch-up,
-    # explicit drain, and ledger->shadow transition loops moving when a claimed
-    # batch consists entirely of poison events.
+    # Count quarantined events so a drain continues past a batch of poison events.
     return len(rows) + len(stat_rows) + len(quarantined_rows) + drained + style_credits
 
 
@@ -556,20 +539,14 @@ def _drain_trusted_escrow() -> int:
                 -amount,
                 user_id=user_id,
                 escrow=True,
-                force_projection=True,
             )
             emit_kudos_ledger_entry(
                 KudosEntryType.EVALUATION_PROMOTION,
                 amount,
                 user_id=user_id,
-                force_projection=True,
             )
-            # The inline promotion path routed the released escrow through
-            # modify_kudos(amount, "accumulated"), so the user's per-action
-            # "accumulated" statistic includes promoted escrow. Emit the same
-            # statistic movement here so a ledger-mode promotion keeps that
-            # meaning; the currency pair alone would leave user_stats
-            # understating the balance's provenance by the drained amount.
+            # The accumulated statistic includes promoted escrow. The currency
+            # pair alone would leave that counter short by the drained amount.
             emit_kudos_stat_event(
                 KudosEntryType.EVALUATION_PROMOTION,
                 amount,
@@ -650,7 +627,7 @@ def _promote_eligible_users(now: datetime) -> list[str]:
             promoted_worker_ids.append(str(worker.id))
         # Per-user detail stays at debug: a promotion is durably auditable via
         # the EVALUATION_PROMOTION ledger pair the drain emits, and a promotion
-        # wave (hundreds of users in one tick at cutover) must not stretch the
+        # wave (hundreds of users in one tick) must not stretch the
         # fold tick with per-row log writes.
         logger.debug(f"Kudos applier promoted user {user.id} to trusted")
         promoted_user_ids.append(user.id)

@@ -22,11 +22,6 @@ from horde import vars as hv
 from horde.classes.base import settings
 from horde.classes.base.kudos import KudosStatEvent, emit_kudos_stat_event, kudos_event
 from horde.classes.base.sql_constructs import UtcNow
-from horde.database.kudos_legacy_projection import (
-    project_worker_contribution,
-    project_worker_fulfilment,
-    project_worker_kudos,
-)
 from horde.discord import send_pause_notification
 from horde.enums import KudosAggregate, KudosEntryType, KudosStatRecord, KudosUnit
 from horde.flask import SQLITE_MODE, db
@@ -775,7 +770,6 @@ class WorkerTemplate(db.Model):
         # posting (things) the applier folds into the row instead of mutating the
         # hot workers row here. team_id, when set, also folds into the team's
         # contribution aggregate. We return the converted amount for the caller.
-        project_worker_contribution(self, converted)
         emit_kudos_stat_event(
             KudosEntryType.STAT_CONTRIBUTION,
             converted,
@@ -821,7 +815,6 @@ class WorkerTemplate(db.Model):
             unit=KudosUnit.COUNT,
             stat_action=KudosAggregate.FULFILMENTS,
         )
-        project_worker_fulfilment(self, team_id=team_id, raw_things=raw_things, kudos=kudos)
         # Note: deferred commit; caller (procgen.set_generation) commits once at the end.
         # The worker_performances insert is intentionally NOT done here; it is persisted
         # separately via record_performance() after the main commit so it does not
@@ -869,7 +862,6 @@ class WorkerTemplate(db.Model):
         # applier folds workers.kudos and worker_stats from it. No inline write of
         # the hot workers row or stats row. team_id, set only on an image-submit
         # credit, also folds into the team's display kudos total.
-        project_worker_kudos(self, kudos, action)
         emit_kudos_stat_event(
             entry_type,
             kudos,

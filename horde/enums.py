@@ -51,13 +51,6 @@ class KudosEntryType(enum.StrEnum):
     RECONCILIATION = "RECONCILIATION"
 
 
-class KudosLedgerMode(enum.StrEnum):
-    """Runtime cutover mode for kudos mutations."""
-
-    SHADOW = "shadow"
-    LEDGER = "ledger"
-
-
 class KudosUnit(enum.StrEnum):
     """Units accepted by the kudos projection event schemas."""
 

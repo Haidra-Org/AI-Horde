@@ -81,7 +81,6 @@ from horde.consts import (
     SOLVER_KNOB_PARAMS,
 )
 from horde.database.classes import FakeWPRow
-from horde.database.kudos_legacy_projection import consume_user_reservation
 from horde.database.kudos_reservations import reserve_kudos
 from horde.enums import KudosAuditDetail, KudosEntryType, KudosIdempotencyKind, State
 from horde.flask import SQLITE_MODE, db
@@ -1524,10 +1523,6 @@ def transfer_kudos(
                     outcome="OK",
                 ),
             )
-        # When the debit above was materialized inline its ledger row is born
-        # applied, so the applier's fold-time consumption never sees this hold;
-        # consume it here in that case (no-op while projection is async).
-        consume_user_reservation(reservation.business_id, amount)
         db.session.commit()
     hr.horde_r_setex(f"kudos_transfer_{source_user.id}-{dest_user.id}", timedelta(seconds=60), 1)
     logger.info(f"{source_user.get_unique_alias()} transfered {amount} kudos to {dest_user.get_unique_alias()}")

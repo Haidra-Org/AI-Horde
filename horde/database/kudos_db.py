@@ -22,7 +22,6 @@ from horde.flask import SQLITE_MODE, db
 KUDOS_APPLIER_LOCK = 0x4B55444F  # "KUDO"
 KUDOS_PAYER_LOCK_NAMESPACE = 0x4B554452  # "KUDR"
 KUDOS_RECONCILIATION_LOCK = 0x4B55445245434F  # "KUDRECO"
-KUDOS_MODE_GATE_LOCK = 0x4B55444D  # "KUDM"
 KUDOS_RETENTION_LOCK = 0x4B5544524554  # "KUDRET"
 
 RETENTION_LOCK_RETRY_INTERVAL: Final[timedelta] = timedelta(milliseconds=250)
@@ -103,42 +102,12 @@ def release_retention_lock(*, connection: Connection | None = None) -> bool:
     return bool(connection.execute(statement).scalar_one())
 
 
-def acquire_applier_lock() -> None:
-    """Wait to own the kudos projector for the current transaction."""
-    _acquire_transaction_lock(KUDOS_APPLIER_LOCK)
-
-
 def acquire_payer_lock(user_id: int) -> None:
     """Serialize accounting admission for one payer in this transaction."""
     if SQLITE_MODE:
         return
     statement = select(func.pg_advisory_xact_lock(KUDOS_PAYER_LOCK_NAMESPACE, user_id))
     db.session.execute(statement).scalar_one()
-
-
-def acquire_mode_pin() -> None:
-    """Pin the observed ledger mode for the current transaction.
-
-    The mode gate is a shared/exclusive advisory lock rather than a control-row
-    lock because heavyweight locks queue fairly: a pin requested while a
-    transition is waiting queues behind that waiter. A row-level ``FOR KEY
-    SHARE`` acquired against a queued ``FOR UPDATE`` instead takes the
-    no-conflict fast path, so gapless writer traffic starves the transition.
-    """
-    if SQLITE_MODE:
-        return
-    statement = select(func.pg_advisory_xact_lock_shared(KUDOS_MODE_GATE_LOCK))
-    db.session.execute(statement).scalar_one()
-
-
-def acquire_mode_gate_exclusive() -> None:
-    """Wait out every pinned-mode transaction and block new pins.
-
-    Shared holders present when this call queues drain normally; pin requests
-    arriving afterwards wait behind it, so acquisition is bounded by the
-    longest in-flight mutation transaction rather than by writer arrival rate.
-    """
-    _acquire_transaction_lock(KUDOS_MODE_GATE_LOCK)
 
 
 def acquire_reconciliation_lock() -> None:
