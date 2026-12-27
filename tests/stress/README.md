@@ -62,6 +62,9 @@ that re-export the User classes Locust should discover:
   from several holders while its owner suspends and reactivates it, moves kudos
   between requestor accounts on one network, and reads the moderator link
   listing. See [Shared key and linked account scenario](#shared-key-and-linked-account-scenario).
+- `locustfile_service_accounts.py` sends requests through one service account
+  for many simulated end users while a moderator flags, blocks and clears some
+  of them. See [Service account scenario](#service-account-scenario).
 
 ## Prerequisites
 
@@ -1043,3 +1046,83 @@ the new request is stored, so requests checked at the same moment can each pass.
 The check allows the limit plus one request per holder for that reason, and a
 count above that is a failure. Use requestor accounts that are not trusted,
 since trusted accounts skip the linked-account check.
+
+## Service account scenario
+
+`locustfile_service_accounts.py` sends requests through one
+[service account](../../docs/reference/service_accounts.md) for many simulated
+end users. Each end user has a stable `proxied_account` that includes a random ID
+for the run. With `--service-proxy-passkey`, each one also has a stable forwarded
+address from 198.18.0.0/15.
+
+At startup the scenario uses the moderator key to block and flag the configured
+shares of the end users (5% each by default). They stay restricted for the whole
+run. With `--service-proxied-concurrency`, the scenario also sets the service
+account's limit per end user.
+
+- **ServiceRequester:** submits image and text requests for random end users and
+  cancels each one a few seconds later, so the target does not need workers. When
+  the account has a limit per end user of 20 or less, some tasks submit one more
+  request than the limit allows for an end user. With `--service-style`, a share
+  of the requests is paid for by the style's shared key. Set
+  `--service-style-kind` to the style's type.
+- **ServiceModerator:** flags, blocks and clears five further end users in turn,
+  and reads the current restrictions and the history.
+
+```
+PYTHONPATH=. locust -f tests/stress/locustfile_service_accounts.py --host http://localhost:7001 \
+    --headless --users 21 --spawn-rate 5 --run-time 10m \
+    --bootstrap-requestors 0 --bootstrap-workers 0 --horde-models "Some Model" \
+    --service-account-api-key S --service-proxy-passkey P --service-moderator-api-key M \
+    --service-proxied-concurrency 3 --service-requesters 20 --service-moderators 1
+```
+
+The run passes when the Locust statistics do not show failures and the exit code
+is 0. Expected refusals are counted as success under `[expected]` names. The
+checks are separate rows:
+
+| Row | Fails when |
+| --- | --- |
+| `[invariant] blocked end user is refused` | A blocked end user's request gets any response other than `403 ProxiedAccountBlocked`. Rate limits and server errors are not checked here. |
+| `[invariant] unblocked end user is not refused as blocked` | An end user who was cleared, flagged or never restricted gets `403 ProxiedAccountBlocked`. |
+| `[invariant] proxied concurrency refusal` | `429 TooManyProxiedPrompts` is returned for an end user whose waiting requests cannot have reached the limit. Every request that was sent and is not known to be refused or cancelled is counted. |
+| `[invariant] proxied concurrency limit` | An end user has more waiting requests than the limit. The requests are sent one after another, so the check does not need a tolerance. |
+| `[invariant] service key rate limit` | The service's key gets the ordinary limit of two submits per second after the warm-up. This is checked only with a passkey. |
+| `[invariant] no server error` | A response has a 5xx status. |
+
+A missing row means that the check did not run.
+
+The restriction checks start `--service-grace-seconds` (default 1) after the
+response to a decision. The API reads the restriction from the database for every
+request and does not cache it, so a longer time is not needed.
+
+Each API process keeps a separate list of service keys with the higher limit. A
+key is added at the first request that passes the checks on the key and the
+account and is not sent for a blocked end user. Refusals by the ordinary limit
+within `--service-warmup-seconds` (default 30) are therefore counted as expected.
+Use a longer warm-up for a target with many processes. A process that restarts
+during the run loses its list and can cause a failure. Send more than two submits
+per second for each request type, or the ordinary limit is not reached. Twenty
+requesters are enough.
+
+The ordinary limits for an address and for a key are both two per second, and
+their 429 responses are identical. The scenario attributes a refusal to the key
+when fewer than two other submits for the same address and route were in the same
+second. Otherwise it is counted as `[per-address limit]`, so some refusals by the
+key's limit can be missed. Do not send other traffic with the same forwarded
+addresses during the run.
+
+The account's concurrency limit applies to all end users together. Raise it if
+`TooManyPrompts` is frequent, because these refusals hide the limit per end user.
+The service account pays for the accepted requests that do not use the style.
+
+The scenario runs in one Locust process, because the decision times and waiting
+counts are kept in memory. It does not start with `--master`, `--worker` or
+`--processes`. Moderator decisions are limited to 30 a minute, so setup and
+cleanup take longer with many restricted end users.
+
+At the end the scenario cancels its remaining requests, clears the restrictions
+and restores the limit per end user. The decisions stay in the restriction
+history. If the cleanup fails, the remaining items are logged and the exit code is
+not 0. A run that is killed does not clean up. A submit that is interrupted at the
+end of the run can leave a request that waits until it expires.
