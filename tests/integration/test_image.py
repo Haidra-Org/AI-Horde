@@ -4,9 +4,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 
+import base64
 import time
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
 from tests.integration._object_storage import (
     assert_presigned_image_download,
@@ -26,13 +29,14 @@ def _cancel_image_request(client, request_headers: dict[str, str], req_id: str) 
     client.delete(f"/api/v2/generate/status/{req_id}", headers=request_headers)
 
 
-def test_simple_image_gen(client, request_headers: dict[str, str]) -> None:
+@pytest.mark.parametrize("use_r2", [True, False])
+def test_simple_image_gen(client, request_headers: dict[str, str], use_r2: bool) -> None:
     print("test_simple_image_gen")
     async_dict = {
         "prompt": "a horde of cute stable robots in a sprawling server room repairing a massive mainframe",
         "nsfw": True,
         "censor_nsfw": False,
-        "r2": True,
+        "r2": use_r2,
         "shared": True,
         "trusted_workers": True,
         "params": {
@@ -90,12 +94,11 @@ def test_simple_image_gen(client, request_headers: dict[str, str]) -> None:
         raise err
 
     generated_image = make_test_webp(size=(16, 10), color=(126, 44, 211))
-    # Use the worker-facing presigned URL for a real transfer before submitting the R2 sentinel.
-    upload_to_presigned_url(pop_results["r2_upload"], generated_image)
-
+    if use_r2:
+        upload_to_presigned_url(pop_results["r2_upload"], generated_image)
     submit_dict = {
         "id": job_id,
-        "generation": "R2",
+        "generation": "R2" if use_r2 else base64.b64encode(generated_image).decode("ascii"),
         "state": "ok",
         "seed": 0,
     }
@@ -116,8 +119,13 @@ def test_simple_image_gen(client, request_headers: dict[str, str]) -> None:
     assert gen["worker_name"] == "CICD Fake Dreamer"
     assert gen["model"] in TEST_MODELS
     assert gen["state"] == "ok"
-    # The requester-facing URL must retrieve exactly the bytes uploaded by the worker simulation.
-    assert_presigned_image_download(gen["img"], generated_image)
+    if use_r2:
+        assert_presigned_image_download(gen["img"], generated_image)
+    else:
+        # The server re-encodes fallback images, so compare the decoded pixels.
+        with Image.open(BytesIO(base64.b64decode(gen["img"], validate=True))) as image:
+            assert image.size == (16, 10)
+            assert image.convert("RGB").getpixel((0, 0)) == pytest.approx((126, 44, 211), abs=5)
     assert retrieve_results["kudos"] > 1
     assert retrieve_results["done"] is True
     _cancel_image_request(client, request_headers, req_id)
