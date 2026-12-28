@@ -133,7 +133,7 @@ An entry type records why a posting exists. The sign and the target record what 
 | `EVALUATION_PROMOTION` | Paired escrow debit and spendable credit after trust promotion, plus the user's matching `accumulated` statistic movement |
 | `TRANSFER` | Paired source debit and destination credit for a user gift |
 | `ADMIN_ADJUSTMENT` | Signed administrator adjustment |
-| `AWARD` | Monthly, rating/aesthetic, and other application award credits |
+| `AWARD` | Monthly and other application award credits |
 | `STYLE_REWARD` | Style-owner currency reward for the part of the style surcharge the requester's activation debit collected. The style object's counters remain separate |
 | `STAT_RECORD` | User record counts or thing totals |
 | `STAT_CONTRIBUTION` | Worker/team contribution and fulfilment aggregates |
@@ -192,7 +192,6 @@ This is the inventory of paths that create user currency or kudos-derived projec
 | Trust threshold crossing | `EVALUATION_PROMOTION` escrow debit and spendable credit, plus the user `accumulated` statistic event | Projector promotion/drain helpers |
 | User transfer | Paired `TRANSFER` source debit/destination credit, transfer log, payer reservation | `transfer_kudos` and username/API-key wrappers |
 | Monthly/recurring grant | `AWARD` user credit | `User.modify_monthly_kudos`, `User.receive_monthly_kudos` |
-| Rating/aesthetic reward | `AWARD` user credit | Stable API rating/aesthetic endpoints |
 | Application award | `AWARD` user credit | `AwardKudos` |
 | Style-owner reward | `STYLE_REWARD` user credit and user style record, for the part of the surcharge the activation debit collected | `User.record_style`, called by `_credit_style_authors` |
 | Administrator adjustment | `ADMIN_ADJUSTMENT` signed user delta | User administration API through `User.modify_kudos` |
