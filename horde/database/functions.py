@@ -1005,17 +1005,6 @@ def find_user_by_api_key(api_key):
     return user
 
 
-def find_user_by_sharedkey(shared_key):
-    try:
-        sharedkey_uuid = uuid.UUID(shared_key)
-    except ValueError:
-        return None
-    if SQLITE_MODE:
-        sharedkey_uuid = str(sharedkey_uuid)
-    user = db.session.query(User).join(UserSharedKey).filter(UserSharedKey.id == shared_key).first()
-    return user
-
-
 def find_sharedkey(shared_key):
     try:
         sharedkey_uuid = uuid.UUID(shared_key)

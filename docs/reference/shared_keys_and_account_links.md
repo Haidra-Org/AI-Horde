@@ -35,6 +35,7 @@ and [ADR 0044](../decisions/0044-shared-key-policies-and-account-links.md). The 
 | Per-request policy check | `horde/access_control.py` | `check_sharedkey_access`, `resolve_sharedkey_workers` |
 | Refusal and its count | `horde/access_control.py` | `refuse_sharedkey_request`, `record_sharedkey_refusal` |
 | Suspended key check | `horde/classes/base/user.py` | `UserSharedKey.is_valid` |
+| Account lookup with a shared key | `horde/apis/v2/base.py` | `FindUser.get_sharedkey_lookup_details` |
 | Policy check on generation requests | `horde/apis/v2/base.py` | `GenerateTemplate._check_sharedkey_access` |
 | Policy updates and status changes | `horde/database/sharedkeys.py` | `apply_policy_update`, `change_sharedkey_status` |
 | Filtered prompt report | `horde/database/sharedkeys.py` | `report_sharedkey_filtered_prompt` |
@@ -151,6 +152,26 @@ A filtered prompt counts against the sender. If a style's key pays, that key is 
 suspicion. If the sender used a personal key, the sender's account gets the suspicion, unless the request has a
 [`proxied_account`](service_accounts.md#rejected-prompts). If the sender used a shared key, the prompt is reported for that
 key. A filtered prompt from the owner's personal key is not reported for the owner's keys.
+
+### Account lookup
+
+`GET /v2/find_user` accepts a shared key in the `apikey` header and returns the public details of the key's owner.
+The response differs from a lookup with the owner's personal API key in these ways:
+
+| Field | Value for a shared key |
+| --- | --- |
+| `credential_type` | `shared_key`. A lookup with a personal API key returns `api_key`. |
+| `username` | The owner's username, followed by ` (Shared Key)` or ` (Shared Key: <name>)` for a key with a name |
+| `moderator`, `trusted`, `flagged`, `service`, `education`, `customizer` | `false`, regardless of the roles held by the owner or granted to the key |
+| Fields shown only to the owner, such as `sharedkey_ids` and `contact` | Absent |
+
+A client that authorizes a caller from these details must not accept a shared key as its owner. The role fields are
+`false` for that reason, and `credential_type` states which kind of key was used. The
+[roles granted to a key](#effective-roles) apply to generation requests and are not reported by the lookup.
+
+A suspended or expired shared key returns `404 UserNotFound`, with the same body as an unknown key. A key without
+kudos is still found. The lookup with a shared key is not cached, so a status change applies to the next lookup. The
+error message does not quote the supplied key.
 
 ## Account links
 
@@ -305,6 +326,7 @@ the caller's key pays for it, the refusal is not counted.
 | A filtered prompt through a style counts against the sender or the sender's key, and not against the style's key | `tests/integration/test_sharedkey_access.py`, `TestStyleFundedKeys` |
 | The network allowlist checks each end user behind the chat front | `tests/integration/test_sharedkey_access.py`, `TestChatFront` |
 | An owner cannot lift a moderator suspension | `tests/integration/test_sharedkey_access.py`, `TestSuspension` |
+| An account lookup with a shared key reports the owner's roles as not held, and returns not-found for a suspended or expired key | `tests/unit/test_shared_key_privacy.py`, `test_sharedkey_lookup_reports_owner_roles_as_not_held` and `test_lookup_does_not_find_suspended_or_expired_sharedkey` |
 | A linked transfer goes through and is reported, with the receiver's account for a shared key | `tests/integration/test_account_links.py`, `TestKudosCashOut` |
 | A retried transfer is reported once | `tests/integration/test_account_links.py`, `TestKudosCashOut` |
 | A surcharge paid to an author on the requester's network is reported | `tests/integration/test_account_links.py`, `TestStyleSurcharge` |

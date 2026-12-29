@@ -55,6 +55,8 @@ __all__ = [
     "MODERATOR_SETTABLE_STATUSES",
     "OWNER_SETTABLE_STATUSES",
     "SHAREDKEY_GRANTABLE_ROLES",
+    "SHAREDKEY_LOOKUP_CLEARED_ROLES",
+    "CredentialType",
     "RequestPrincipal",
     "SharedKeyActor",
     "SharedKeyLimits",
@@ -109,6 +111,31 @@ A request through a shared key does not act with the special or service role, so
 the ``special`` payload, and it cannot set ``proxied_account``. Moderator exemptions do not apply to shared keys
 either. Flagged and deleted account restrictions apply to every key.
 """
+
+
+SHAREDKEY_LOOKUP_CLEARED_ROLES: tuple[UserRoleTypes, ...] = (
+    UserRoleTypes.MODERATOR,
+    UserRoleTypes.TRUSTED,
+    UserRoleTypes.FLAGGED,
+    UserRoleTypes.SERVICE,
+    UserRoleTypes.EDUCATION,
+    UserRoleTypes.CUSTOMIZER,
+)
+"""The owner's roles reported as not held by an account lookup made with a shared key.
+
+A client that authorizes a caller from the looked-up account's roles would otherwise give the holder of a shared
+key the standing of the key's owner. The lookup is not a request, so the roles granted to the key are not reported
+either.
+"""
+
+
+class CredentialType(StrEnum):
+    """Represents the kind of key used for an account lookup."""
+
+    API_KEY = "api_key"
+    """The account's personal API key."""
+    SHARED_KEY = "shared_key"
+    """A shared key. The account in the response is the key's owner."""
 
 
 class SharedKeyStatus(StrEnum):

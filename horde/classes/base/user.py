@@ -248,6 +248,18 @@ class SharedKeyActiveUsage:
     text: SharedKeyUsageSummary = field(default_factory=SharedKeyUsageSummary)
 
 
+def get_apikey_lookup_cache_name(hashed_api_key: str) -> str:
+    """Return the name of the Redis entry that caches an account lookup made with a personal API key.
+
+    Only lookups with a personal key are cached. The version in the name changes whenever the cached details
+    change shape, so details cached in an older shape are never served.
+
+    Args:
+        hashed_api_key: The API key as stored in the ``users`` table.
+    """
+    return f"cached_apikey_user_v3_{hashed_api_key}"
+
+
 class UserSharedKey(db.Model):
     __tablename__ = "user_sharedkeys"
     id = db.Column(uuid_column_type(), primary_key=True, default=get_db_uuid)
@@ -1617,8 +1629,7 @@ class User(db.Model):
                 cache_name = f"cached_user_id_v2_{self.id}_privilege_{privilege}"
                 hr.horde_r_delete(cache_name)
 
-            api_cache_name = f"cached_apikey_user_v2_{self.api_key}"
-            hr.horde_r_delete(api_cache_name)
+            hr.horde_r_delete(get_apikey_lookup_cache_name(self.api_key))
 
         except Exception:
             return None

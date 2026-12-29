@@ -31,6 +31,8 @@ import horde.classes.base.stats as stats
 from horde import exceptions as e
 from horde import metrics, r2
 from horde.access_control import (
+    SHAREDKEY_LOOKUP_CLEARED_ROLES,
+    CredentialType,
     RequestPrincipal,
     SharedKeyLimits,
     SharedKeyPolicyInput,
@@ -71,7 +73,7 @@ from horde.classes.base.style_contract import (
     load_template_fields,
 )
 from horde.classes.base.team import Team, find_team_by_id, find_team_by_name, get_all_teams
-from horde.classes.base.user import User, UserSharedKey
+from horde.classes.base.user import User, UserSharedKey, get_apikey_lookup_cache_name
 from horde.classes.base.waiting_prompt import (
     MAX_REQUEST_PROXIED_ACCOUNT_CHARACTERS,
     WaitingPrompt,
@@ -3623,6 +3625,14 @@ class UserSingle(Resource):
             return ({"message": "OK"}, 200)
 
 
+REDACTED_API_KEY = "(redacted)"
+"""The text used in place of the supplied key in the not-found error of the lookup by API key.
+
+The error's message and log line quote the value they are given. A suspended shared key can be reactivated, so the
+key itself is kept out of both, and every refused key gets the same response.
+"""
+
+
 class FindUser(Resource):
     get_parser = reqparse.RequestParser()
     get_parser.add_argument(
@@ -3658,31 +3668,50 @@ class FindUser(Resource):
         if not self.args.apikey:
             raise e.InvalidAPIKey("GET FindUser")
         cached_user = None
-        cache_name = f"cached_apikey_user_v2_{hash_api_key(self.args.apikey)}"
+        cache_name = get_apikey_lookup_cache_name(hash_api_key(self.args.apikey))
         if hr.horde_r:
             cached_user = hr.horde_r_get(cache_name)
         if cached_user:
-            user_details = json.loads(cached_user)
-        else:
-            user = database.find_user_by_sharedkey(self.args.apikey)
-            sharedkey = True
-            privilege = 0
-            if not user:
-                user = database.find_user_by_api_key(self.args.apikey)
-                sharedkey = False
-                privilege = 1
-            if not user:
-                raise e.UserNotFound(self.args.apikey, "api_key")
-            user_details = user.get_details(privilege)
-            if sharedkey:
-                sk = database.find_sharedkey(self.args.apikey)
-                skname = ""
-                if sk.name is not None:
-                    skname = f": {sk.name}"
-                user_details["username"] = user_details["username"] + f" (Shared Key{skname})"
-            if hr.horde_r:
-                hr.horde_r_setex_json(cache_name, timedelta(seconds=30), user_details)
+            return (json.loads(cached_user), 200)
+        sharedkey = database.find_sharedkey(self.args.apikey)
+        if sharedkey is not None:
+            # A lookup with a shared key is not cached, so a key that is suspended or expires stops resolving at once.
+            return (self.get_sharedkey_lookup_details(sharedkey), 200)
+        user = database.find_user_by_api_key(self.args.apikey)
+        if not user:
+            raise e.UserNotFound(REDACTED_API_KEY, "api_key")
+        user_details = user.get_details(1)
+        user_details["credential_type"] = CredentialType.API_KEY.value
+        if hr.horde_r:
+            hr.horde_r_setex_json(cache_name, timedelta(seconds=30), user_details)
         return (user_details, 200)
+
+    def get_sharedkey_lookup_details(self, sharedkey: UserSharedKey) -> dict[str, Any]:
+        """Return the account details shown for a lookup made with a shared key.
+
+        The details are the public details of the key's owner. The owner's roles are reported as not held, so a
+        client that authorizes a caller from these details does not give the key's holder the owner's standing.
+
+        Args:
+            sharedkey: The shared key used for the lookup.
+
+        Returns:
+            The owner's public details, marked as a shared key lookup.
+
+        Raises:
+            UserNotFound: The key is suspended or has expired. A key without kudos is still found, because it can be
+                refilled.
+        """
+        key_is_in_service = sharedkey.get_status() is SharedKeyStatus.ACTIVE and not sharedkey.is_expired()
+        if not key_is_in_service:
+            raise e.UserNotFound(REDACTED_API_KEY, "api_key")
+        user_details = sharedkey.user.get_details(0)
+        for cleared_role in SHAREDKEY_LOOKUP_CLEARED_ROLES:
+            user_details[cleared_role.value] = False
+        sharedkey_label = "Shared Key" if sharedkey.name is None else f"Shared Key: {sharedkey.name}"
+        user_details["username"] = f"{user_details['username']} ({sharedkey_label})"
+        user_details["credential_type"] = CredentialType.SHARED_KEY.value
+        return user_details
 
 
 class Models(Resource):

@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from horde_model_reference.meta_consts import KNOWN_IMAGE_GENERATION_BASELINE
 
-from horde.classes.base.user import SharedKeyUsageSummary, User, UserSharedKey
+from horde.access_control import SharedKeyStatus
+from horde.classes.base.user import SharedKeyUsageSummary, User, UserSharedKey, get_apikey_lookup_cache_name
 from horde.classes.kobold.waiting_prompt import TextWaitingPrompt
 from horde.classes.stable.processing_generation import ImageProcessingGeneration
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
@@ -266,7 +267,109 @@ def test_refresh_cache_invalidates_current_account_views(
     owner, raw_key, _ = owner_and_key
     client.get("/api/v2/find_user", headers={"apikey": raw_key})
     client.get(f"/api/v2/users/{owner.id}", headers={"apikey": raw_key})
-    names = [f"cached_apikey_user_v2_{hash_api_key(raw_key)}", f"cached_user_id_v2_{owner.id}_privilege_1"]
+    names = [get_apikey_lookup_cache_name(hash_api_key(raw_key)), f"cached_user_id_v2_{owner.id}_privilege_1"]
     assert all(fake_redis.horde_r_get(name) for name in names)
     owner.refresh_cache()
     assert all(fake_redis.horde_r_get(name) is None for name in names)
+
+
+ROLE_FIELDS_HIDDEN_FROM_SHAREDKEY_LOOKUP = (
+    UserRoleTypes.MODERATOR,
+    UserRoleTypes.TRUSTED,
+    UserRoleTypes.FLAGGED,
+    UserRoleTypes.SERVICE,
+    UserRoleTypes.EDUCATION,
+    UserRoleTypes.CUSTOMIZER,
+)
+"""The owner's roles reported as not held by a lookup with a shared key. Each role's value is its response field."""
+
+
+def test_sharedkey_lookup_reports_owner_roles_as_not_held(
+    owner_and_key: tuple[User, str, UserSharedKey],
+    client: FlaskClient,
+    make_user_role: MakeUserRole,
+) -> None:
+    """A lookup with a shared key returns the owner's details and reports each role as not held.
+
+    The owner's public details, such as the kudos, are still reported. A lookup with the owner's personal key reports
+    the roles held by the owner.
+    """
+    owner, raw_key, sharedkey = owner_and_key
+    sharedkey.name = "kiosk"
+    owner.kudos = 1234
+    for held_role in ROLE_FIELDS_HIDDEN_FROM_SHAREDKEY_LOOKUP:
+        make_user_role(owner, held_role)
+    db.session.commit()
+    holder = client.get("/api/v2/find_user", headers={"apikey": str(sharedkey.id)})
+    assert holder.status_code == 200
+    assert holder.json["id"] == owner.id
+    assert holder.json["kudos"] == 1234
+    assert holder.json["username"] == f"{owner.get_unique_alias()} (Shared Key: kiosk)"
+    assert holder.json["credential_type"] == "shared_key"
+    assert [holder.json[held_role.value] for held_role in ROLE_FIELDS_HIDDEN_FROM_SHAREDKEY_LOOKUP] == [False] * 6
+    personal = client.get("/api/v2/find_user", headers={"apikey": raw_key})
+    assert personal.status_code == 200
+    assert personal.json["credential_type"] == "api_key"
+    assert [personal.json[held_role.value] for held_role in ROLE_FIELDS_HIDDEN_FROM_SHAREDKEY_LOOKUP] == [True] * 6
+
+
+def test_sharedkey_lookup_ignores_details_cached_in_an_older_shape(
+    owner_and_key: tuple[User, str, UserSharedKey],
+    client: FlaskClient,
+    fake_redis: HordeRedis,
+) -> None:
+    """Details cached for a shared key under the earlier cache name, with the owner's roles, are not served."""
+    owner, _, sharedkey = owner_and_key
+    fake_redis.horde_r_setex_json(
+        f"cached_apikey_user_v2_{hash_api_key(str(sharedkey.id))}",
+        timedelta(seconds=30),
+        {"id": owner.id, "username": "stale", "moderator": True},
+    )
+    holder = client.get("/api/v2/find_user", headers={"apikey": str(sharedkey.id)})
+    assert holder.status_code == 200
+    assert holder.json["moderator"] is False
+    assert holder.json["credential_type"] == "shared_key"
+
+
+@pytest.mark.parametrize(
+    "key_changes",
+    [
+        {"status": SharedKeyStatus.SUSPENDED_BY_OWNER.value},
+        {"status": SharedKeyStatus.SUSPENDED_BY_MODERATOR.value},
+        {"expiry": datetime.utcnow() - timedelta(minutes=1)},
+    ],
+    ids=["suspended_by_owner", "suspended_by_moderator", "expired"],
+)
+def test_lookup_does_not_find_suspended_or_expired_sharedkey(
+    owner_and_key: tuple[User, str, UserSharedKey],
+    client: FlaskClient,
+    key_changes: dict[str, Any],
+) -> None:
+    """A shared key that resolved stops resolving as soon as it is suspended or expires.
+
+    The response is the same error as for an unknown key.
+    """
+    _, _, sharedkey = owner_and_key
+    assert client.get("/api/v2/find_user", headers={"apikey": str(sharedkey.id)}).status_code == 200
+    for column_name, column_value in key_changes.items():
+        setattr(sharedkey, column_name, column_value)
+    db.session.commit()
+    response = client.get("/api/v2/find_user", headers={"apikey": str(sharedkey.id)})
+    unknown = client.get("/api/v2/find_user", headers={"apikey": str(uuid.uuid4())})
+    assert response.status_code == 404
+    assert response.json["rc"] == "UserNotFound"
+    assert response.json == unknown.json
+    assert str(sharedkey.id) not in response.get_data(as_text=True)
+
+
+def test_lookup_finds_sharedkey_without_kudos(
+    owner_and_key: tuple[User, str, UserSharedKey],
+    client: FlaskClient,
+) -> None:
+    """A lookup with an active shared key that has no kudos left still returns the owner's details."""
+    owner, _, sharedkey = owner_and_key
+    sharedkey.kudos = 0
+    db.session.commit()
+    response = client.get("/api/v2/find_user", headers={"apikey": str(sharedkey.id)})
+    assert response.status_code == 200
+    assert response.json["id"] == owner.id

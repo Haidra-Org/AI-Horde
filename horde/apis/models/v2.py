@@ -10,6 +10,7 @@ from flask_restx import fields, reqparse
 from horde.access_control import (
     OWNER_SETTABLE_STATUSES,
     SHAREDKEY_GRANTABLE_ROLES,
+    CredentialType,
     SharedKeyLimits,
     SharedKeyScope,
     SharedKeyStatus,
@@ -1808,6 +1809,14 @@ class Models:
                     ),
                 ),
                 "moderator": fields.Boolean(example=False, description=f"This user is a {horde_title} moderator."),
+                "credential_type": fields.String(
+                    enum=[credential_type.value for credential_type in CredentialType],
+                    description=(
+                        "Only returned by the lookup by API key. The kind of key the lookup was made with. For a "
+                        "shared key the details are those of the key's owner, and the role fields (moderator, trusted, "
+                        "flagged, service, education, customizer) are false whatever roles the owner holds."
+                    ),
+                ),
                 "kudos_details": fields.Nested(self.response_model_user_kudos_details),
                 "worker_count": fields.Integer(
                     description="How many workers this user has created (active or inactive).",
