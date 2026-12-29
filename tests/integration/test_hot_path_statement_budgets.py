@@ -33,6 +33,7 @@ fixture here provides a stand-in for that upload.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
@@ -613,6 +614,54 @@ def test_image_check_stays_within_budget(
     _assert_within(cold, IMAGE_CHECK_COLD)
     _assert_within(cached, IMAGE_CHECK_CACHED)
     _assert_within(warm, IMAGE_CHECK_WARM)
+
+
+class _CountingInstrument:
+    """A fake metric instrument that keeps the amounts recorded on it."""
+
+    def __init__(self) -> None:
+        self.amounts: list[float] = []
+
+    def add(self, amount: float, attributes: dict[str, str] | None = None) -> None:
+        self.amounts.append(amount)
+
+
+def test_image_check_counts_a_cached_poll_apart_from_a_handler_execution(
+    client: FlaskClient,
+    actors: _Actors,
+    tracker: _RequestTracker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A poll served from the response cache adds to the cache hit count and not to the handler outcomes.
+
+    A refused poll in between runs the handler, and it does not hide the cache hit that follows it.
+    """
+    import cachelib.simple
+
+    from horde.apis.v2 import stable
+
+    # The test cache rounds the expiry down to a whole second, so the clock is held still for the one-second entry.
+    cache_clock_reading = time.time()
+    monkeypatch.setattr(cachelib.simple, "time", lambda: cache_clock_reading)
+
+    _pop_image(client, _worker_name(), actors.worker_owner)
+    request_id = _admit_image(client, tracker, actors.requester).get_json()["id"]
+    _reset_caches_to_cold()
+    handler_outcomes = _CountingInstrument()
+    cache_hits = _CountingInstrument()
+    monkeypatch.setattr(stable, "check_outcomes", handler_outcomes)
+    monkeypatch.setattr(stable, "check_cache_hits", cache_hits)
+    check_path = f"/api/v2/generate/check/{request_id}"
+    headers = _headers(actors.requester.api_key)
+
+    first = client.get(check_path, headers=headers)
+    second = client.get(check_path, headers=headers)
+    refused = client.get(f"/api/v2/generate/check/{uuid.uuid4()}", headers=headers)
+    third = client.get(check_path, headers=headers)
+
+    assert (first.status_code, second.status_code, refused.status_code, third.status_code) == (200, 200, 404, 200)
+    assert handler_outcomes.amounts == [1, 1]
+    assert cache_hits.amounts == [1, 1]
 
 
 def test_image_status_stays_within_budget(

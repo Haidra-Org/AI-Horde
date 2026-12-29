@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import functools
 import time
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import datetime
-from typing import override
+from typing import Any, override
 
 import logfire
 import requests
@@ -56,6 +57,7 @@ from horde.flask import cache, db, get_app
 from horde.image import calculate_image_tiles, ensure_source_image_uploaded
 from horde.limiter import limiter
 from horde.metrics import (
+    check_cache_hits,
     check_duration,
     check_outcomes,
     generate_init_wp_build_duration,
@@ -748,6 +750,34 @@ class ImageAsyncRequest(Resource):
         return (submitted_request, 200, {"Cache-Control": "private, no-store"})
 
 
+def count_check_cache_hits(cached_handler: Callable[..., Any]) -> Callable[..., Any]:
+    """Count the status checks served from the response cache.
+
+    The check handler records its duration and outcome itself, so its metrics leave out a poll served from the
+    cache. The handler sets a flag on the request when it runs, and a request that returns without the flag was a
+    cache hit.
+
+    Args:
+        cached_handler: The check handler, already wrapped by the response cache.
+
+    Returns:
+        The handler, which adds to ``check_cache_hits`` for each poll that did not reach the handler.
+    """
+
+    @functools.wraps(cached_handler)
+    def counted_handler(*args: Any, **kwargs: Any) -> Any:
+        response = cached_handler(*args, **kwargs)
+        if not request.environ.pop(CHECK_HANDLER_RAN_FLAG, False):
+            check_cache_hits.add(1, {"horde.gentype": "image"})
+        return response
+
+    return counted_handler
+
+
+CHECK_HANDLER_RAN_FLAG = "horde.check_handler_ran"
+"""The request environ key that the check handler sets when it runs. The environ belongs to one request."""
+
+
 class ImageAsyncCheck(Resource):
     get_parser = reqparse.RequestParser()
     get_parser.add_argument(
@@ -762,6 +792,7 @@ class ImageAsyncCheck(Resource):
     # Increasing this until I can figure out how to pass original IP from reverse proxy
     decorators = [limiter.limit("10/second", key_func=lim.get_request_path)]
 
+    @count_check_cache_hits
     @cache.cached(timeout=1)
     @api.expect(get_parser)
     @api.marshal_with(
@@ -777,6 +808,7 @@ class ImageAsyncCheck(Resource):
         """
         # Sending lite mode to try and reduce the amount of bandwidth
         # This will not retrieve procgens, so ETA will not be completely accurate
+        request.environ[CHECK_HANDLER_RAN_FLAG] = True
         t0 = time.monotonic()
         outcome = "found"
         with pyroscope_tag(endpoint="check", gentype="image"), logfire.span("horde.generate.check", gentype="image", wp_id=id):

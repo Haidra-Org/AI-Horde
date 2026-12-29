@@ -1098,7 +1098,7 @@ worker_list_unavailable = logfire.metric_counter(
 # --- /generate/check & /generate/status --------------------------------------
 check_duration = _seconds_histogram(
     "horde.generate.check.duration",
-    "End-to-end duration of a /generate/check poll",
+    "Duration of a /generate/check handler execution. A poll answered from the response cache is not recorded",
 )
 status_duration = _seconds_histogram(
     "horde.generate.status.duration",
@@ -1107,7 +1107,12 @@ status_duration = _seconds_histogram(
 check_outcomes = logfire.metric_counter(
     "horde.generate.check.outcomes",
     unit="1",
-    description="/generate/check outcomes",
+    description="/generate/check handler executions by outcome. A poll served from the response cache is not counted",
+)
+check_cache_hits = logfire.metric_counter(
+    "horde.generate.check.cache_hits",
+    unit="1",
+    description="/generate/check polls served from the response cache, without a handler execution",
 )
 
 # --- webhooks ----------------------------------------------------------------
