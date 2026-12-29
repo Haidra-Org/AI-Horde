@@ -5,6 +5,136 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 # AI-Horde Contributing Guide
 
+**Working only on documentation?** [Preview and check the site](#documentation) with uv. You can skip Docker and the test setup.
+
+## Run the unit and integration tests
+
+Start Docker and open a terminal in the cloned repository (the folder containing `pyproject.toml`).
+If you haven't used uv before, [install uv](#install-uv) first.
+
+```bash
+uv sync --group dev
+uv run pytest tests/unit tests/integration
+```
+
+Pytest starts missing test services automatically. You can leave the API stopped.
+
+**Working on code and docs?** Replace the first command with `uv sync --group dev --group docs`.
+The `dev` group leaves out Zensical, which builds the documentation site.
+
+[Many tests skipped?](#when-many-tests-skip) · [Docker permission denied?](#troubleshoot-docker-access) · [Run the API locally](#how-to-run-ai-horde-locally)
+
+### Install uv
+
+uv manages Python and the packages this project needs. Run **one** of these commands to install it.
+
+| Platform | Command |
+| --- | --- |
+| Linux or macOS | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| macOS with Homebrew | `brew install uv` |
+| Windows with WinGet | `winget install --id=astral-sh.uv -e` |
+
+Open a new terminal and run `uv --version`. If it prints a version, return to the repository
+and [run the two commands above](#run-the-unit-and-integration-tests). If your shell can't find
+`uv`, see [uv's installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+
+### What the two commands do
+
+- `uv sync --group dev` creates a project environment in `.venv` and installs the packages pinned in
+  `uv.lock` for the project and the selected groups, including pytest and Testcontainers. This project uses Python 3.12
+  or 3.13. By default, [uv downloads a compatible Python](https://docs.astral.sh/uv/guides/install-python/)
+  if it can't find one on your machine.
+- `uv run pytest tests/unit tests/integration` runs both suites inside that environment. You can leave
+  `.venv` inactive and use `uv run` for other project commands too, such as `uv run python --version`.
+
+**On later runs**, start Docker and repeat just the `uv run pytest` command with both paths.
+[uv checks the environment](https://docs.astral.sh/uv/concepts/projects/sync/) before running the command,
+including after you pull changes. Omit the paths to run only the unit suite, or give pytest one file
+for a faster check.
+
+```bash
+uv run pytest tests/unit/test_dependency_runtime.py
+```
+
+### Which dependency groups do I need?
+
+This repository defines separate groups in [pyproject.toml](pyproject.toml#L100). uv includes `dev`
+by default. Naming it explicitly makes the test setup easier to recognize.
+
+| Task | Command from the repository root |
+| --- | --- |
+| Run tests, lint or use pre-commit | `uv sync --group dev` |
+| Work on both code and the documentation site | `uv sync --group dev --group docs` |
+| Preview the site without installing the application | `uv run --locked --only-group docs zensical serve` |
+
+`uv sync` makes the environment match your selection. Running `uv sync` or `uv sync --group dev`
+after the combined setup can remove Zensical. Repeat the combined command to keep both groups.
+For an occasional preview, the `uv run` command above installs missing docs tools on demand and
+leaves existing development packages in place. The separate `telemetry-profiling` group is for
+profiling deployments. You can leave it out of both workflows.
+
+### How pytest starts services
+
+Some unit tests use PostgreSQL too.
+The first run can take longer while Docker downloads images.
+
+During a test run, the shared fixtures
+use `--test-deps=auto` by default. They try PostgreSQL at `localhost:5432/postgres` with the user and password
+`postgres` unless you set `POSTGRES_URL` (in `host:port/database` form), `PGUSER` or `PGPASSWORD`.
+If that connection fails, pytest tries to start a temporary PostgreSQL container. You don't need to install
+PostgreSQL locally. Use a dedicated test database if you supply one. Tests create and drop schemas.
+
+Most Redis tests use fakeredis. When a test needs a real Redis server or S3-compatible object storage,
+the shared fixtures can start Redis or Garage if a suitable local service is unavailable.
+To supply services yourself, use `--test-deps=external` or set `AI_HORDE_TEST_DEPS_MODE=external`.
+This disables automatic startup in the shared fixtures. See [the optional test stack](tests/docker-compose.yml)
+for service settings.
+
+### When many tests skip
+
+A successful exit can still mean that a service was unavailable. Look for **Missing test dependencies**
+near the end of the output. It groups affected tests by cause. Use `-rs` to see all skip reasons.
+To make missing dependencies fail the run as they do in CI, set `AI_HORDE_REQUIRE_TEST_DEPS=1`.
+For a quick PostgreSQL check in Bash, run
+
+```bash
+AI_HORDE_REQUIRE_TEST_DEPS=1 uv run pytest --test-deps=auto -x tests/unit/test_wp_status_consistency.py
+```
+
+In PowerShell, set `$env:AI_HORDE_REQUIRE_TEST_DEPS = "1"` before running the same `uv run pytest` command.
+Use `Remove-Item Env:AI_HORDE_REQUIRE_TEST_DEPS` to restore the default afterward.
+The `-x` option stops at the first failure. Once the check passes, rerun both suites.
+
+### Troubleshoot Docker access
+
+If the error includes `Error while fetching server API version` and `Permission denied`, the Docker
+client could not reach the daemon to start PostgreSQL. Run these checks in the same shell as pytest,
+without `sudo`.
+
+```bash
+docker ps
+docker context ls
+uv run python -c "import docker; print(docker.from_env().ping())"
+```
+
+- **If `docker ps` fails**, check that Docker is running. On Linux with the standard system daemon,
+  compare `id -nG` with the group shown by `ls -l /var/run/docker.sock`. If you recently gained group
+  access, sign out and back in. Follow [Docker's Linux setup guide](https://docs.docker.com/engine/install/linux-postinstall/)
+  if you need access. The `docker` group grants root-level privileges. Avoid running pytest with `sudo`
+  or making the socket world-writable.
+- **If `docker ps` works but the Python check fails**, compare `DOCKER_HOST` with the active context's
+  endpoint. The test harness resolves local socket contexts automatically unless you set `DOCKER_HOST`.
+  The standalone Python check uses the SDK's environment directly. In Bash, inspect the endpoint with
+  `docker context inspect --format '{{.Endpoints.docker.Host}}'`. If it is the intended local socket,
+  set `DOCKER_HOST` to that value and retry the Python check. See also
+  [Docker's rootless setup tips](https://docs.docker.com/engine/security/rootless/tips/).
+- **If the Python check prints `True`**, the SDK can reach Docker. For a PostgreSQL image pull error,
+  try `docker pull ghcr.io/haidra-org/ai-horde-postgres:latest` and check the registry response.
+  For a startup timeout, inspect the last connection error in the pytest summary.
+
+When asking for help, include the failing command, your operating system, the dependency mode and the
+relevant error. Remove passwords, tokens and connection strings before sharing logs.
+
 ## How to run AI Horde locally
 
 Clone the repository, then follow [Docker Compose setup](README_docker.md#with-docker-compose) for the API,
@@ -12,7 +142,7 @@ PostgreSQL and Redis. Configure the copied environment file before starting: its
 placeholders. Central Redis is required to initialize the fleet's image-model snapshot. The Docker guide includes
 an API check and log commands for failures.
 
-For host-side development tools, install Python 3.12 or 3.13 and uv, then run from the repository root:
+For host-side development tools, [install uv](#install-uv), then run the following from the repository root.
 
 ```bash
 uv sync --group dev
@@ -32,10 +162,9 @@ Once you have an idea you want to work on, we suggest you first open a [feature 
 
 Our codebase makes use of multiple tools to keep our work standardized. We typically use [pre-commit](https://pre-commit.com/) to ensure that all linting and code checking is performed.
 
-You can install all the dev tools we're using by using `requirements.dev.txt` and then the pre-commit hook
+To enable the pre-commit hook, run
 
 ```bash
-uv sync --group dev
 uv run pre-commit install
 ```
 
@@ -120,20 +249,49 @@ When the values differ, a deployment replaces every instance together instead of
 
 ## Documentation
 
+[Install uv](#install-uv), then run these commands from the repository root to preview the site.
+
+```bash
+git submodule update --init -- docs/haidra-assets
+uv run --locked --only-group docs zensical serve
+```
+
+Open [the local preview](http://localhost:8000/) and save a change under `docs/` to see it refresh.
+Press Ctrl+C to stop the server. The first command fetches the shared tools at the revision recorded
+by this repository. Repeat it after pulling a change to the submodule or if the tools directory is empty.
+
+`--only-group docs` selects the site builder without requiring the application or test packages.
+`--locked` checks that `uv.lock` matches `pyproject.toml` and stops if the lockfile needs updating.
+You can use the same preview command in a [combined development environment](#which-dependency-groups-do-i-need).
+
+### Edit pages and regenerate indexes
+
 The `docs/` tree follows the [Haidra documentation standard](docs/haidra-assets/docs/meta/documentation.md), which
 covers how a document is filed, what its front matter declares, and how each class of document is written.
 
 Set `audience` on each tutorial and how-to. Choose an identifier from the comments in
 [the guide index](docs/audiences.md). Use `order` to sort pages within a group.
-After adding or changing a document, regenerate the indexes.
+If you add, move or remove a page, update the navigation in [zensical.toml](zensical.toml).
+After editing pages, regenerate the indexes and include any resulting changes in your pull request.
 
 ```bash
-python docs/haidra-assets/tools/gen_doc_index.py docs
-python docs/haidra-assets/tools/gen_adr_index.py docs/decisions
+uv run --locked --only-group docs python docs/haidra-assets/tools/gen_doc_index.py docs
+uv run --locked --only-group docs python docs/haidra-assets/tools/gen_adr_index.py docs/decisions
 ```
 
-CI fails on a stale index. See [docs/haidra-assets/tools/README.md](docs/haidra-assets/tools/README.md) for the
-checking modes these tools accept.
+### Check the site before submitting
+
+These commands check the indexes, page metadata and navigation without rewriting them, then build
+the site in `site/` with warnings treated as errors.
+
+```bash
+uv run --locked --only-group docs python docs/haidra-assets/tools/gen_doc_index.py docs --check --nav zensical.toml
+uv run --locked --only-group docs python docs/haidra-assets/tools/gen_adr_index.py docs/decisions --check
+uv run --locked --only-group docs zensical build -s
+```
+
+See the [tooling guide](docs/haidra-assets/tools/README.md) for index rules and the
+[documentation workflow](.github/workflows/docs.yml) for the remaining CI checks, including link validation.
 
 ## Code of Conduct
 
