@@ -685,6 +685,56 @@ def test_unknown_service_is_refused(client: FlaskClient, admin: ApiUser) -> None
     assert response.get_json()["rc"] == "InvalidSupportService"
 
 
+def test_admin_can_patch_custom_sponsor_fields(
+    app: Flask,
+    client: FlaskClient,
+    admin: ApiUser,
+) -> None:
+    from horde.classes.base.custom_sponsors import CustomSponsor
+    from horde.flask import db
+
+    with app.app_context():
+        sponsor = CustomSponsor(
+            name="Sponsor before",
+            url="https://example.com/before",
+            description="Old description",
+            expires=datetime(2030, 1, 1),
+        )
+        db.session.add(sponsor)
+        db.session.commit()
+        sponsor_id = sponsor.id
+
+    try:
+        response = client.patch(
+            "/api/v2/sponsors",
+            headers=_headers(admin.api_key),
+            query_string={"sponsor_id": sponsor_id},
+            json={"description": "New description"},
+        )
+
+        assert response.status_code == 200, response.get_json()
+        updated = response.get_json()
+        assert updated["name"] == "Sponsor before"
+        assert updated["url"] == "https://example.com/before"
+        assert updated["description"] == "New description"
+
+        response = client.patch(
+            "/api/v2/sponsors",
+            headers=_headers(admin.api_key),
+            query_string={"sponsor_id": sponsor_id},
+            json={"url": None, "expires": None},
+        )
+
+        assert response.status_code == 200, response.get_json()
+        updated = response.get_json()
+        assert updated["url"] is None
+        assert updated["expires"] is None
+    finally:
+        with app.app_context():
+            db.session.query(CustomSponsor).filter_by(id=sponsor_id).delete()
+            db.session.commit()
+
+
 def test_users_are_read_with_the_same_number_of_queries_for_any_number_of_supporters(
     app: Flask,
     make_api_user: MakeApiUser,

@@ -5363,6 +5363,62 @@ class DocsSponsors(Resource):
 
 
 class Sponsors(Resource):
+    @staticmethod
+    def _parse_custom_sponsor_name(value: object) -> str:
+        if not isinstance(value, str):
+            raise e.BadRequest("name must be a string.", rc="InvalidSponsorName")
+        name = value.strip()
+        if not name or len(name) > 255:
+            raise e.BadRequest("name must contain 1 to 255 characters.", rc="InvalidSponsorName")
+        return name
+
+    @staticmethod
+    def _parse_custom_sponsor_url(value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise e.BadRequest("url must be a string or null.", rc="InvalidSponsorURL")
+        url = value.strip()
+        if not url:
+            return None
+        if len(url) > 2048:
+            raise e.BadRequest("url must not exceed 2048 characters.", rc="InvalidSponsorURL")
+        try:
+            parsed_url = urlsplit(url)
+        except ValueError as err:
+            raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL") from err
+        if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
+            raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL")
+        return url
+
+    @staticmethod
+    def _parse_custom_sponsor_description(value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise e.BadRequest("description must be a string or null.", rc="InvalidSponsorDescription")
+        description = value.strip()
+        if not description:
+            return None
+        if len(description) > 2048:
+            raise e.BadRequest("description must not exceed 2048 characters.", rc="InvalidSponsorDescription")
+        return description
+
+    @staticmethod
+    def _parse_custom_sponsor_expiry(value: object) -> datetime | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise e.BadRequest("expires must be an ISO 8601 timestamp or null.", rc="InvalidSponsorExpiry")
+        expires_value = value[:-1] + "+00:00" if value.endswith("Z") else value
+        try:
+            parsed_expires = datetime.fromisoformat(expires_value)
+        except ValueError as err:
+            raise e.BadRequest("expires must be an ISO 8601 timestamp.", rc="InvalidSponsorExpiry") from err
+        if parsed_expires.tzinfo is None:
+            raise e.BadRequest("expires must include an explicit timezone.", rc="InvalidSponsorExpiry")
+        return parsed_expires.astimezone(UTC).replace(tzinfo=None)
+
     get_parser = reqparse.RequestParser()
     get_parser.add_argument(
         "Client-Agent",
@@ -5410,47 +5466,70 @@ class Sponsors(Resource):
         """Create a custom sponsor. Admin-only."""
         self.args = self.post_parser.parse_args()
         admin = check_for_admin(api_key=self.args.apikey, operation="POST Sponsors")
-
-        name = self.args.name.strip()
-        if not name or len(name) > 255:
-            raise e.BadRequest("name must contain 1 to 255 characters.", rc="InvalidSponsorName")
-
-        url = self.args.url.strip() if self.args.url is not None else None
-        if url == "":
-            url = None
-        if url is not None:
-            if len(url) > 2048:
-                raise e.BadRequest("url must not exceed 2048 characters.", rc="InvalidSponsorURL")
-            try:
-                parsed_url = urlsplit(url)
-            except ValueError as err:
-                raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL") from err
-            if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
-                raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL")
-
-        description = self.args.description.strip() if self.args.description is not None else None
-        if description == "":
-            description = None
-        if description is not None and len(description) > 2048:
-            raise e.BadRequest("description must not exceed 2048 characters.", rc="InvalidSponsorDescription")
-
-        expires = None
-        if self.args.expires is not None:
-            expires_value = self.args.expires
-            if expires_value.endswith("Z"):
-                expires_value = expires_value[:-1] + "+00:00"
-            try:
-                parsed_expires = datetime.fromisoformat(expires_value)
-            except ValueError as err:
-                raise e.BadRequest("expires must be an ISO 8601 timestamp.", rc="InvalidSponsorExpiry") from err
-            if parsed_expires.tzinfo is None:
-                raise e.BadRequest("expires must include an explicit timezone.", rc="InvalidSponsorExpiry")
-            expires = parsed_expires.astimezone(UTC).replace(tzinfo=None)
+        name = self._parse_custom_sponsor_name(self.args.name)
+        url = self._parse_custom_sponsor_url(self.args.url)
+        description = self._parse_custom_sponsor_description(self.args.description)
+        expires = self._parse_custom_sponsor_expiry(self.args.expires)
 
         sponsor = CustomSponsor(name=name, url=url, description=description, expires=expires)
         db.session.add(sponsor)
         db.session.commit()
         logger.info(f"Admin {admin.get_unique_alias()} added custom sponsor {sponsor.name} (ID {sponsor.id})")
+        return sponsor, 200
+
+    patch_parser = reqparse.RequestParser()
+    patch_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
+    patch_parser.add_argument(
+        "Client-Agent",
+        default="unknown:0:unknown",
+        type=str,
+        required=False,
+        location="headers",
+    )
+    patch_parser.add_argument(
+        "sponsor_id",
+        type=int,
+        required=True,
+        help="ID of the custom sponsor to update.",
+        location="args",
+    )
+
+    @api.expect(patch_parser, models.input_model_custom_sponsor_patch, validate=True)
+    @api.marshal_with(models.response_model_custom_sponsor, code=200, description="Updated sponsor")
+    @api.response(400, "Validation Error", models.response_model_error)
+    @api.response(401, "Invalid API Key", models.response_model_error)
+    @api.response(403, "Access Denied", models.response_model_error)
+    @api.response(404, "Sponsor Not Found", models.response_model_error)
+    def patch(self) -> tuple[CustomSponsor, int]:
+        """Update supplied custom sponsor fields. Admin-only."""
+        self.args = self.patch_parser.parse_args()
+        admin = check_for_admin(api_key=self.args.apikey, operation="PATCH Sponsors")
+        sponsor = CustomSponsor.query.filter_by(id=self.args.sponsor_id).first()
+        if sponsor is None:
+            raise e.ThingNotFound("Sponsor", self.args.sponsor_id)
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or not payload:
+            raise e.BadRequest("Provide at least one sponsor field to update.", rc="NoSponsorFields")
+        allowed_fields = {"name", "url", "description", "expires"}
+        unknown_fields = payload.keys() - allowed_fields
+        if unknown_fields:
+            raise e.BadRequest(
+                f"Unsupported sponsor fields: {', '.join(sorted(unknown_fields))}.",
+                rc="InvalidSponsorFields",
+            )
+
+        if "name" in payload:
+            sponsor.name = self._parse_custom_sponsor_name(payload["name"])
+        if "url" in payload:
+            sponsor.url = self._parse_custom_sponsor_url(payload["url"])
+        if "description" in payload:
+            sponsor.description = self._parse_custom_sponsor_description(payload["description"])
+        if "expires" in payload:
+            sponsor.expires = self._parse_custom_sponsor_expiry(payload["expires"])
+
+        db.session.commit()
+        logger.info(f"Admin {admin.get_unique_alias()} updated custom sponsor {sponsor.name} (ID {sponsor.id})")
         return sponsor, 200
 
     delete_parser = reqparse.RequestParser()

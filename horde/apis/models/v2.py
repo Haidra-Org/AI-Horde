@@ -3052,6 +3052,34 @@ class Models:
                 ),
             },
         )
+        self.input_model_custom_sponsor_patch = api.model(
+            "PatchInputModelCustomSponsor",
+            {
+                "name": fields.String(
+                    required=False,
+                    min_length=1,
+                    max_length=255,
+                    description="Public sponsor name.",
+                ),
+                "url": fields.String(
+                    required=False,
+                    allow_null=True,
+                    max_length=2048,
+                    description="Optional HTTP or HTTPS link. Set to null to remove it.",
+                ),
+                "description": fields.String(
+                    required=False,
+                    allow_null=True,
+                    max_length=2048,
+                    description="Optional public text displayed after the sponsor name. Set to null to remove it.",
+                ),
+                "expires": fields.String(
+                    required=False,
+                    allow_null=True,
+                    description="Optional ISO 8601 timestamp with an explicit timezone. Set to null to remove the expiry.",
+                ),
+            },
+        )
 
         self.response_model_custom_sponsor = api.model(
             "ResponseModelCustomSponsor",
