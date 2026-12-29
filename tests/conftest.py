@@ -21,6 +21,7 @@ from sqlalchemy import event
 
 from tests.dependency_runtime import (
     AUTO_DEPS_MODE,
+    DEPENDENCY_SKIP_PREFIX,
     DEPS_MODE_ENV,
     EXTERNAL_DEPS_MODE,
     REQUIRE_TEST_DEPS_ENV,
@@ -30,6 +31,7 @@ from tests.dependency_runtime import (
     isolated_archive,
     normalize_deps_mode,
     selected_object_store_tests,
+    skip_or_fail_missing_dependency,
 )
 from tests.fixture_types import SetSupporterCaches
 
@@ -326,18 +328,26 @@ def horde_test_runtime(request: pytest.FixtureRequest) -> Iterator[HordeTestRunt
         runtime.close()
 
 
-def _skip_or_fail_missing_dependency(message: str) -> None:
-    if os.environ.get(REQUIRE_TEST_DEPS_ENV) == "1":
-        pytest.fail(message)
-
-    pytest.skip(message, allow_module_level=False)
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    """Count actual skips, including repeated uses of cached session fixtures."""
+    reasons: Counter[str] = Counter()
+    for report in terminalreporter.stats.get("skipped", []):
+        if isinstance(report.longrepr, tuple):
+            reason = report.longrepr[2].removeprefix("Skipped: ")
+            if reason.startswith(DEPENDENCY_SKIP_PREFIX):
+                reasons[reason.removeprefix(DEPENDENCY_SKIP_PREFIX)] += 1
+    if reasons:
+        terminalreporter.write_sep("=", f"Missing test dependencies ({reasons.total()} skipped)", yellow=True)
+        for reason, count in reasons.most_common():
+            terminalreporter.write_line(f"[{count}] {reason}", yellow=True)
+        terminalreporter.write_line(f"Set {REQUIRE_TEST_DEPS_ENV}=1 and run pytest with -x to stop at the first missing dependency.")
 
 
 @pytest.fixture(scope="session")
 def pg_dsn(horde_test_runtime: HordeTestRuntime) -> str:
     dsn = horde_test_runtime.postgres_dsn
     if dsn is None:
-        _skip_or_fail_missing_dependency(
+        skip_or_fail_missing_dependency(
             horde_test_runtime.postgres_skip_reason or "Tests require a reachable Postgres backend.",
         )
 
@@ -352,7 +362,7 @@ def object_store_ready(horde_test_runtime: HordeTestRuntime) -> None:
     if horde_test_runtime.object_store_available:
         return
 
-    _skip_or_fail_missing_dependency(
+    skip_or_fail_missing_dependency(
         horde_test_runtime.object_store_skip_reason
         or "Object-storage integration tests require a managed or external S3-compatible backend.",
     )

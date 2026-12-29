@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Never
 from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import urlopen
@@ -63,6 +64,27 @@ REQUIRED_OBJECT_STORE_ENV = (
     "AWS_SECRET_ACCESS_KEY",
 )
 DOCKER_CONFIG_BASENAME = "config.json"
+DEPENDENCY_SKIP_PREFIX = "Missing test dependency: "
+
+
+def skip_or_fail_missing_dependency(message: str) -> Never:
+    if os.environ.get(REQUIRE_TEST_DEPS_ENV) == "1":
+        pytest.fail(message, pytrace=False)
+    pytest.skip(DEPENDENCY_SKIP_PREFIX + message)
+
+
+def provisioning_error(error: Exception) -> str:
+    """Keep Docker diagnostics useful without echoing credentials in pytest reports."""
+    detail = str(error)
+    if "fetching server API version" in detail and "Permission denied" in detail:
+        detail += (
+            " Check Docker socket permissions and DOCKER_HOST in the shell running pytest. See CONTRIBUTING.md#troubleshoot-docker-access."
+        )
+    for key in ("PGPASSWORD", "AWS_SECRET_ACCESS_KEY", "DOCKER_AUTH_CONFIG"):
+        if secret := os.getenv(key):
+            detail = detail.replace(secret, "***")
+    detail = re.sub(r"(://)[^/\s]+@", r"\1***@", detail)
+    return f"{type(error).__name__}: {detail}"
 
 
 @dataclass
@@ -120,9 +142,6 @@ def build_test_runtime(deps_mode: str, needs_object_store: bool) -> HordeTestRun
     runtime = HordeTestRuntime(deps_mode=deps_mode, needs_object_store=needs_object_store)
     runtime.set_env("LOGFIRE_IGNORE_NO_CONFIG", "1")
 
-    if runtime.deps_mode == AUTO_DEPS_MODE:
-        prepare_managed_docker_env(runtime)
-
     configure_postgres(runtime)
     configure_object_store(runtime)
     if runtime.object_store_available:
@@ -139,13 +158,20 @@ def resolve_postgres_dsn() -> str:
     return f"postgresql+psycopg2://{user}:{password}@{host_port_db}"
 
 
-def postgres_reachable(dsn: str) -> bool:
+def check_postgres(dsn: str) -> bool:
+    """Let wait_until retain the final connection error on a startup timeout."""
+    engine = sqlalchemy.create_engine(dsn, pool_pre_ping=True)
     try:
-        engine = sqlalchemy.create_engine(dsn, pool_pre_ping=True)
         with engine.connect() as conn:
             conn.execute(sqlalchemy.text("SELECT 1"))
-        engine.dispose()
         return True
+    finally:
+        engine.dispose()
+
+
+def postgres_reachable(dsn: str) -> bool:
+    try:
+        return check_postgres(dsn)
     except Exception:
         return False
 
@@ -227,7 +253,8 @@ def should_ignore_cleanup_error(raised_exc: BaseException) -> bool:
     return False
 
 
-def load_testcontainers():
+def load_testcontainers(runtime: HordeTestRuntime):
+    prepare_managed_docker_env(runtime)
     try:
         from testcontainers.core.container import DockerContainer
         from testcontainers.redis import RedisContainer
@@ -240,30 +267,51 @@ def load_testcontainers():
 
 
 def prepare_managed_docker_env(runtime: HordeTestRuntime) -> None:
-    """Use an isolated Docker config so public-image pulls ignore broken host helpers."""
+    """Resolve local CLI contexts for docker.from_env and ignore missing credential helpers."""
+    source = Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")) / DOCKER_CONFIG_BASENAME
+    try:
+        docker_config = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        docker_config = {}
+    if not isinstance(docker_config, dict):
+        docker_config = {}
+
+    context_name = os.getenv("DOCKER_CONTEXT") or docker_config.get("currentContext")
+    if context_name and context_name != "default" and not os.getenv("DOCKER_HOST"):
+        from docker.context import ContextAPI
+
+        context = ContextAPI.get_context(context_name)
+        host = (context.Host or "").removeprefix("http+") if context else ""
+        if not host or not host.startswith(("unix://", "npipe://")):
+            raise RuntimeError("Cannot resolve a local Docker context. Select a local context or set DOCKER_HOST explicitly.")
+        runtime.set_env("DOCKER_HOST", host)
+
+    # Leave the original configuration (including context metadata) in place
+    # unless a missing helper would break even anonymous public image pulls.
+    def helper_available(name: str) -> bool:
+        return bool(name and shutil.which(f"docker-credential-{name}"))
+
+    changed = False
+    if "credsStore" in docker_config and not helper_available(docker_config["credsStore"]):
+        del docker_config["credsStore"]
+        changed = True
+    helpers = docker_config.get("credHelpers")
+    if isinstance(helpers, dict):
+        available = {registry: name for registry, name in helpers.items() if helper_available(name)}
+        if available != helpers:
+            docker_config["credHelpers"] = available
+            changed = True
+    if not changed:
+        return
+
     temp_dir = runtime._stack.enter_context(tempfile.TemporaryDirectory(prefix="aihorde-testcontainers-"))
     temp_config_path = Path(temp_dir) / DOCKER_CONFIG_BASENAME
-
-    docker_config: dict[str, object] = {}
-    source_config_path = Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")) / DOCKER_CONFIG_BASENAME
-    if source_config_path.exists():
-        try:
-            source_config = json.loads(source_config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            source_config = {}
-
-        if isinstance(source_config, dict):
-            for key in ("auths", "HttpHeaders", "proxies"):
-                value = source_config.get(key)
-                if isinstance(value, dict):
-                    docker_config[key] = value
-
     temp_config_path.write_text(json.dumps(docker_config), encoding="utf-8")
     runtime.set_env("DOCKER_CONFIG", temp_dir)
 
 
 def start_managed_postgres(runtime: HordeTestRuntime) -> None:
-    DockerContainer, _ = load_testcontainers()
+    DockerContainer, _ = load_testcontainers(runtime)
     postgres = (
         DockerContainer(TEST_POSTGRES_IMAGE)
         .with_env("POSTGRES_USER", TEST_POSTGRES_USER)
@@ -277,7 +325,7 @@ def start_managed_postgres(runtime: HordeTestRuntime) -> None:
     host = postgres.get_container_host_ip()
     port = str(postgres.get_exposed_port(TEST_POSTGRES_PORT))
     dsn = f"postgresql+psycopg2://{TEST_POSTGRES_USER}:{TEST_POSTGRES_PASSWORD}@{host}:{port}/{TEST_POSTGRES_DB}"
-    wait_until("managed Postgres", lambda: postgres_reachable(dsn))
+    wait_until("managed Postgres", lambda: check_postgres(dsn))
 
     runtime.postgres_dsn = dsn
     runtime.postgres_is_managed = True
@@ -291,14 +339,17 @@ def configure_postgres(runtime: HordeTestRuntime) -> None:
 
     if runtime.deps_mode == EXTERNAL_DEPS_MODE:
         runtime.postgres_skip_reason = (
-            f"Postgres unreachable at {external_dsn!r}. Provide an external test database or rerun with {DEPS_MODE_ENV}={AUTO_DEPS_MODE}."
+            "Postgres unreachable (check POSTGRES_URL, PGUSER and PGPASSWORD). "
+            f"Provide an external test database or rerun with {DEPS_MODE_ENV}={AUTO_DEPS_MODE}."
         )
         return
 
     try:
         start_managed_postgres(runtime)
     except Exception as raised_exc:  # pragma: no cover - depends on local Docker availability
-        runtime.postgres_skip_reason = f"Postgres unreachable at {external_dsn!r}, and automatic provisioning failed: {raised_exc}"
+        runtime.postgres_skip_reason = (
+            f"Postgres unreachable and automatic provisioning failed ({TEST_POSTGRES_IMAGE}): {provisioning_error(raised_exc)}"
+        )
 
 
 def start_managed_redis(runtime: HordeTestRuntime) -> tuple[str, int]:
@@ -307,7 +358,7 @@ def start_managed_redis(runtime: HordeTestRuntime) -> tuple[str, int]:
     Raises:
         Exception: Docker or testcontainers could not start the container.
     """
-    _, RedisContainer = load_testcontainers()
+    _, RedisContainer = load_testcontainers(runtime)
     redis_container = runtime._stack.enter_context(RedisContainer())
     host = redis_container.get_container_host_ip()
     port = int(redis_container.get_exposed_port(redis_container.port))
@@ -371,7 +422,7 @@ def garage_health_ready(url: str) -> bool:
 
 
 def start_managed_object_store(runtime: HordeTestRuntime) -> None:
-    DockerContainer, _ = load_testcontainers()
+    DockerContainer, _ = load_testcontainers(runtime)
 
     # The managed Garage container is ephemeral (fresh volume per run), so mint
     # throwaway secrets in-process rather than committing fixed values. Garage
@@ -544,9 +595,7 @@ def configure_object_store(runtime: HordeTestRuntime) -> None:
     try:
         start_managed_object_store(runtime)
     except Exception as raised_exc:  # pragma: no cover - depends on local Docker availability
-        runtime.object_store_skip_reason = (
-            f"Object-storage integration tests need S3-compatible storage, and automatic Garage provisioning failed: {raised_exc}"
-        )
+        runtime.object_store_skip_reason = f"Automatic Garage provisioning failed ({TEST_GARAGE_IMAGE}): {provisioning_error(raised_exc)}"
 
 
 def refresh_r2_module_from_env() -> None:

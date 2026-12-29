@@ -22,13 +22,14 @@ import sqlparse
 
 from tests.dependency_runtime import (
     EXTERNAL_DEPS_MODE,
-    REQUIRE_TEST_DEPS_ENV,
     HordeTestRuntime,
     create_schema,
     drop_schema,
     new_test_schema_name,
     postgres_reachable,
+    provisioning_error,
     redis_reachable,
+    skip_or_fail_missing_dependency,
     start_managed_redis,
 )
 from tests.fixture_types import ApiUser, MakeApiUser, RunSqlMigration
@@ -469,10 +470,8 @@ def redis_server_address(horde_test_runtime: HordeTestRuntime) -> tuple[str, int
         try:
             return start_managed_redis(horde_test_runtime)
         except Exception as raised_exc:  # pragma: no cover - depends on local Docker availability
-            message = f"{message} Starting a Redis container failed: {raised_exc}"
-    if os.environ.get(REQUIRE_TEST_DEPS_ENV) == "1":
-        pytest.fail(message)
-    pytest.skip(message)
+            message = f"{message} Starting a Redis container failed: {provisioning_error(raised_exc)}"
+    skip_or_fail_missing_dependency(message)
 
 
 @pytest.fixture(scope="module")
