@@ -3882,21 +3882,27 @@ class HordeLoad(Resource):
     def get(self):
         """Details about the current performance of this Horde"""
         load_dict = database.retrieve_totals()
+        image_worker_count = database.get_active_worker_count("image")
+        interrogation_worker_count = database.get_active_worker_count("interrogation")
+        text_worker_count = database.get_active_worker_count("text")
         # TODO: Rename this to image_worker_count in apiv3
-        (
-            load_dict["worker_count"],
-            load_dict["thread_count"],
-        ) = database.count_active_workers()
-        (
-            load_dict["interrogator_count"],
-            load_dict["interrogator_thread_count"],
-        ) = database.count_active_workers("interrogation")
-        (
-            load_dict["text_worker_count"],
-            load_dict["text_thread_count"],
-        ) = database.count_active_workers("text")
+        load_dict["worker_count"] = image_worker_count.workers
+        load_dict["thread_count"] = image_worker_count.threads
+        load_dict["interrogator_count"] = interrogation_worker_count.workers
+        load_dict["interrogator_thread_count"] = interrogation_worker_count.threads
+        load_dict["text_worker_count"] = text_worker_count.workers
+        load_dict["text_thread_count"] = text_worker_count.threads
         load_dict["past_minute_megapixelsteps"] = stats.get_things_per_min("image")
         load_dict["past_minute_tokens"] = stats.get_things_per_min("text")
+        # Each group of figures has a separate time. A timed job counts the queue totals, each worker count is taken
+        # when its cached value lapses, and this request reads the past-minute figures.
+        load_dict["observed_at"] = {
+            "queue": database.get_totals_observation_time(load_dict),
+            "image_workers": image_worker_count.observed_at,
+            "interrogation_workers": interrogation_worker_count.observed_at,
+            "text_workers": text_worker_count.observed_at,
+            "throughput": datetime.now(UTC),
+        }
         return (load_dict, 200)
 
 

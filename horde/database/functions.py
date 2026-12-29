@@ -10,7 +10,7 @@ import urllib.parse
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from functools import cached_property
 from typing import Any
@@ -880,10 +880,52 @@ def _registered_worker_conditions(
     return conditions
 
 
+ACTIVE_WORKER_COUNT_LIFETIME = timedelta(seconds=300)
+"""How long a count of active workers is served from the cache.
+
+The count covers the workers that checked in within the same span, and it changes slowly compared with how often it
+is read.
+"""
+
+
+@dataclass(frozen=True)
+class ActiveWorkerCount:
+    """Represents how many workers of one type checked in recently, and when they were counted."""
+
+    workers: int
+    """The number of workers."""
+    threads: int
+    """The number of threads declared by those workers."""
+    observed_at: datetime
+    """The UTC time of the count. A count served from the cache keeps the time at which it was made."""
+
+
 def count_active_workers(worker_class="image"):
-    worker_cache = hr.horde_r_get_json(f"count_active_workers_{worker_class}")
+    active_worker_count = get_active_worker_count(worker_class)
+    return active_worker_count.workers, active_worker_count.threads
+
+
+def get_active_worker_count(worker_class: str = "image") -> ActiveWorkerCount:
+    """Return the number of active workers of one type, with the time of the count.
+
+    Args:
+        worker_class: The worker type: ``image``, ``text`` or ``interrogation``.
+
+    Returns:
+        The cached count while one exists, otherwise a new count. A count without any worker or thread is not cached.
+    """
+    # The name has a version because a reader of the unversioned name requires an entry of two elements, and this
+    # entry has three.
+    cache_name = f"count_active_workers_v2_{worker_class}"
+    worker_cache = hr.horde_r_get_json(cache_name)
     if worker_cache:
-        return tuple(worker_cache)
+        cached_workers, cached_threads, cached_observed_at = worker_cache
+        return ActiveWorkerCount(
+            workers=cached_workers,
+            threads=cached_threads,
+            observed_at=datetime.fromisoformat(cached_observed_at),
+        )
+    observed_at = datetime.now(UTC)
     WorkerClass = ImageWorker
     if worker_class == "interrogation":
         WorkerClass = InterrogationWorker
@@ -898,12 +940,24 @@ def count_active_workers(worker_class="image"):
     # logger.debug([worker_class,active_workers,active_workers_threads.threads])
     if active_workers and active_workers_threads.threads:
         hr.horde_r_setex_json(
-            f"count_active_workers_{worker_class}",
-            timedelta(seconds=300),
-            [active_workers, active_workers_threads.threads],
+            cache_name,
+            ACTIVE_WORKER_COUNT_LIFETIME,
+            [
+                active_workers,
+                active_workers_threads.threads,
+                observed_at.isoformat(),
+            ],
         )
-        return active_workers, active_workers_threads.threads
-    return 0, 0
+        return ActiveWorkerCount(
+            workers=active_workers,
+            threads=active_workers_threads.threads,
+            observed_at=observed_at,
+        )
+    return ActiveWorkerCount(
+        workers=0,
+        threads=0,
+        observed_at=observed_at,
+    )
 
 
 def count_workers_on_ip(ip_addr):
@@ -1672,7 +1726,15 @@ def count_waiting_interrogations(user):
     # return(count)
 
 
+TOTALS_CACHE_NAME = "totals_cache"
+"""The Redis key that holds the queue totals as JSON."""
+
+TOTALS_OBSERVED_AT_KEY = "observed_at"
+"""The key under which the queue totals hold the UTC time of the count, in ISO 8601 format."""
+
+
 def count_totals():
+    """Count the queued requests, queued work and queued forms, and record when they were counted."""
     queued_images = f"queued_{hv.thing_names['image']}"
     queued_text = f"queued_{hv.thing_names['text']}"
     queued_forms = "queued_forms"
@@ -1756,24 +1818,55 @@ def count_totals():
         )
         .count()
     )
+    ret_dict[TOTALS_OBSERVED_AT_KEY] = datetime.now(UTC).isoformat()
     # logger.debug(ret_dict)
     return ret_dict
 
 
 def retrieve_totals(ignore_cache=False):
-    """Retrieves horde totals from Redis cache"""
+    """Return the queue totals from the Redis cache.
+
+    The totals are counted and stored when the cache does not hold them, or holds totals without the time of their
+    count. An empty queue would otherwise be reported, and admission uses the totals to set how much a
+    request may use without kudos up front.
+    """
     if ignore_cache or hr.horde_r is None:
         return count_totals()
-    totals_ret = hr.horde_r_get("totals_cache")
+    cached_totals = _read_cached_totals()
+    if cached_totals is not None:
+        return cached_totals
+    return _count_and_cache_totals()
+
+
+def _read_cached_totals() -> dict[str, Any] | None:
+    """Return the cached queue totals, or None when the cache does not hold totals with the time of their count."""
+    totals_ret = hr.horde_r_get(TOTALS_CACHE_NAME)
     if totals_ret is None:
-        return {
-            "queued_requests": 0,
-            "queued_text_requests": 0,
-            f"queued_{hv.thing_names['image']}": 0,
-            f"queued_{hv.thing_names['text']}": 0,
-            "queued_forms": 0,
-        }
-    return json.loads(totals_ret)
+        return None
+    cached_totals = json.loads(totals_ret)
+    if TOTALS_OBSERVED_AT_KEY not in cached_totals:
+        return None
+    return cached_totals
+
+
+def _count_and_cache_totals() -> dict[str, Any]:
+    """Count the queue totals for a cache that does not hold them, and store them.
+
+    Requests that arrive before the first count is stored each run the count. That lasts only as long as one
+    count takes, and a request does not wait on another, so a slow count cannot hold up the server's request threads.
+    """
+    counted_totals = count_totals()
+    hr.horde_r_set(TOTALS_CACHE_NAME, json.dumps(counted_totals))
+    return counted_totals
+
+
+def get_totals_observation_time(totals: dict[str, Any]) -> datetime:
+    """Return the UTC time at which queue totals were counted.
+
+    Args:
+        totals: The totals returned by ``retrieve_totals``.
+    """
+    return datetime.fromisoformat(totals[TOTALS_OBSERVED_AT_KEY])
 
 
 def get_organized_wps_by_model(wp_class):

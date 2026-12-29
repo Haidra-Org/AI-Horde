@@ -11,6 +11,8 @@ against an N+1 regression sneaking onto the auth path.
 
 from __future__ import annotations
 
+import json
+
 from horde.classes.base.user import User
 from horde.database import functions as f
 from horde.utils import hash_api_key
@@ -91,3 +93,26 @@ class TestWorkerLookups:
 
     def test_find_worker_by_name_unknown_returns_none(self, db_session):
         assert f.find_worker_by_name("no-such-worker") is None
+
+
+class TestRetrieveTotals:
+    def test_missing_cache_is_counted_and_stored(self, db_session, fake_redis):
+        """Totals absent from the cache are counted from the database and stored for the next reader."""
+        assert fake_redis.horde_r_get(f.TOTALS_CACHE_NAME) is None
+        totals = f.retrieve_totals()
+        assert totals["queued_requests"] == 0
+        assert f.get_totals_observation_time(totals) is not None
+        assert json.loads(fake_redis.horde_r_get(f.TOTALS_CACHE_NAME)) == totals
+
+    def test_cached_totals_keep_the_time_of_their_count(self, db_session, fake_redis):
+        """A later read returns the stored totals with the time at which they were counted."""
+        counted_totals = f.retrieve_totals()
+        assert f.retrieve_totals() == counted_totals
+
+    def test_totals_stored_without_a_time_are_counted_again(self, db_session, fake_redis):
+        """Cached totals without the time of their count are replaced by a new count."""
+        fake_redis.horde_r_set(f.TOTALS_CACHE_NAME, json.dumps({"queued_requests": 3}))
+        totals = f.retrieve_totals()
+        assert totals["queued_requests"] == 0
+        assert f.get_totals_observation_time(totals).utcoffset() is not None
+        assert json.loads(fake_redis.horde_r_get(f.TOTALS_CACHE_NAME)) == totals

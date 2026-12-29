@@ -47,6 +47,7 @@ from horde.classes.stable.processing_generation import ImageProcessingGeneration
 # FIXME: Renamed for backwards compat. To fix later
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
 from horde.database.functions import (
+    TOTALS_CACHE_NAME,
     compile_regex_filter,
     count_totals,
     find_user_by_contact,
@@ -699,12 +700,13 @@ def store_available_models():
 @logger.catch(reraise=True)
 def store_totals():
     """Stores the calculated totals as json.
-    This is never expired to avoid ending up with massive operations in case the thread dies
+    This is never expired to avoid ending up with massive operations in case the thread dies.
+    The totals hold the time of the count, so a reader can tell when they have stopped being refreshed.
     """
     with get_app().app_context():
         json_totals = json.dumps(count_totals())
         try:
-            hr.horde_r_set("totals_cache", json_totals)
+            hr.horde_r_set(TOTALS_CACHE_NAME, json_totals)
         except (TypeError, OverflowError) as err:
             logger.error(f"Failed serializing totals with error: {err}")
 

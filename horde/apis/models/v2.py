@@ -2072,6 +2072,31 @@ class Models:
             },
         )
 
+        self.response_model_horde_performance_observed_at = api.model(
+            "HordePerformanceObservedAt",
+            {
+                "queue": UTCDateTime(
+                    description=(
+                        "When the queued requests, queued work and queued forms were counted. A timed job counts "
+                        "them, so a time that keeps falling behind means the figures are no longer being refreshed."
+                    ),
+                ),
+                "image_workers": UTCDateTime(
+                    description="When worker_count and thread_count were counted. A count is reused for up to 5 minutes.",
+                ),
+                "interrogation_workers": UTCDateTime(
+                    description=(
+                        "When interrogator_count and interrogator_thread_count were counted. A count is reused for up to 5 minutes."
+                    ),
+                ),
+                "text_workers": UTCDateTime(
+                    description=("When text_worker_count and text_thread_count were counted. A count is reused for up to 5 minutes."),
+                ),
+                "throughput": UTCDateTime(
+                    description="When the past-minute figures were read. They are read for each response.",
+                ),
+            },
+        )
         self.response_model_horde_performance = api.model(
             "HordePerformance",
             {
@@ -2116,6 +2141,11 @@ class Models:
                 ),
                 "past_minute_tokens": fields.Float(
                     description=f"How many tokens this {horde_noun} generated in the last minute.",
+                ),
+                "observed_at": fields.Nested(
+                    self.response_model_horde_performance_observed_at,
+                    skip_none=True,
+                    description="The UTC time at which each group of figures was counted. The groups have different ages.",
                 ),
             },
         )

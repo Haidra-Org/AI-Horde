@@ -14,6 +14,8 @@ asserted.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 import pytest
 
 AGENT = "aihorde_ci_client:1.0:(test)ci"
@@ -122,6 +124,34 @@ class TestHordePerformance:
         _expire_caches()
         body = client.get("/api/v2/status/performance").get_json()
         assert body["text_worker_count"] >= 1
+
+    def test_each_group_of_figures_reports_when_it_was_counted(self, client, make_api_user):
+        """The response gives a time for each group, and a reused worker count keeps the time of its count."""
+        worker_user = make_api_user(trusted=True, kudos=100)
+        pop = client.post(
+            "/api/v2/generate/text/pop",
+            json={
+                "name": "Stats Timekeeper",
+                "models": [TEXT_MODEL],
+                "bridge_agent": AGENT,
+                "amount": 10,
+                "max_context_length": 4096,
+                "max_length": 512,
+            },
+            headers=_headers(worker_user.api_key),
+        )
+        assert pop.status_code == 200, pop.get_data(as_text=True)
+        _expire_caches()
+
+        first = client.get("/api/v2/status/performance").get_json()["observed_at"]
+        second = client.get("/api/v2/status/performance").get_json()["observed_at"]
+
+        assert set(first) == {"queue", "image_workers", "interrogation_workers", "text_workers", "throughput"}
+        for observed_at in first.values():
+            assert datetime.fromisoformat(observed_at).utcoffset() == timedelta(0)
+        assert second["queue"] == first["queue"]
+        assert second["text_workers"] == first["text_workers"]
+        assert datetime.fromisoformat(second["throughput"]) >= datetime.fromisoformat(first["throughput"])
 
 
 class TestHordeModes:
