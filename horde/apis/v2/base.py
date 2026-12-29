@@ -5361,6 +5361,32 @@ class DocsSponsors(Resource):
             return {"markdown": markdownify(html_template).strip("\n")}, 200
         return {"html": html_template}, 200
 
+
+class Sponsors(Resource):
+    get_parser = reqparse.RequestParser()
+    get_parser.add_argument(
+        "Client-Agent",
+        default="unknown:0:unknown",
+        type=str,
+        required=False,
+        help="The client name and version",
+        location="headers",
+    )
+
+    @api.expect(get_parser)
+    @api.marshal_with(
+        models.response_model_custom_sponsor,
+        code=200,
+        description="All sponsors listed on this Horde, including custom and subscription sponsors.",
+        as_list=True,
+        skip_none=True,
+    )
+    def get(self) -> tuple[list[dict[str, Any]], int]:
+        """Return the public sponsor list as JSON."""
+        self.get_parser.parse_args()
+        supporter_credits = get_supporter_credits()
+        return [*get_custom_sponsors(), *supporter_credits.sponsors], 200
+
     post_parser = reqparse.RequestParser()
     post_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
     post_parser.add_argument(
@@ -5383,7 +5409,7 @@ class DocsSponsors(Resource):
     def post(self) -> tuple[CustomSponsor, int]:
         """Create a custom sponsor. Admin-only."""
         self.args = self.post_parser.parse_args()
-        admin = check_for_admin(api_key=self.args.apikey, operation="POST DocsSponsors")
+        admin = check_for_admin(api_key=self.args.apikey, operation="POST Sponsors")
 
         name = self.args.name.strip()
         if not name or len(name) > 255:
@@ -5453,7 +5479,7 @@ class DocsSponsors(Resource):
     def delete(self) -> tuple[dict[str, str], int]:
         """Delete a custom sponsor by sponsor_id. Admin-only."""
         self.args = self.delete_parser.parse_args()
-        admin = check_for_admin(api_key=self.args.apikey, operation="DELETE DocsSponsors")
+        admin = check_for_admin(api_key=self.args.apikey, operation="DELETE Sponsors")
         sponsor = CustomSponsor.query.filter_by(id=self.args.sponsor_id).first()
         if sponsor is None:
             raise e.ThingNotFound("Sponsor", self.args.sponsor_id)

@@ -3047,6 +3047,7 @@ class Models:
                 ),
                 "expires": fields.String(
                     required=False,
+                    allow_null=True,
                     description="Optional ISO 8601 timestamp with an explicit timezone.",
                 ),
             },
@@ -3055,28 +3056,32 @@ class Models:
         self.response_model_custom_sponsor = api.model(
             "ResponseModelCustomSponsor",
             {
-                "id": fields.String(
-                    description="The UUID of the sponsor. Use this to use this sponsor or retrieve its information in the future.",
+                "id": fields.Integer(
+                    description="Custom sponsor ID, provided only for sponsors stored by this Horde.",
                 ),
                 "name": fields.String(
-                    required=False,
-                    description="The name for the collection. Case-sensitive and unique per user.",
+                    required=True,
+                    description="The public sponsor name.",
                     min_length=1,
                     max_length=255,
                 ),
                 "url": fields.String(
                     required=False,
+                    allow_null=True,
                     description="The URL for the sponsor.",
                     min_length=1,
                     max_length=2048,
                 ),
                 "description": fields.String(
                     required=False,
+                    allow_null=True,
                     description="The description for the sponsor.",
                     min_length=1,
                     max_length=2048,
                 ),
                 "expires": UTCDateTime(
+                    required=False,
+                    allow_null=True,
                     description="The UTC time the sponsor expires, or null if it does not expire.",
                 ),
             },

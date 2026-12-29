@@ -320,6 +320,38 @@ def test_custom_sponsor_description_is_displayed(read_credits: ReadCredits) -> N
     assert name_index < description_index
 
 
+def test_sponsors_api_returns_json_records_with_custom_sponsor_details(
+    client: FlaskClient,
+    custom_sponsors: None,
+) -> None:
+    response = client.get("/api/v2/sponsors")
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    sponsors = response.get_json()
+    custom_sponsor = next(sponsor for sponsor in sponsors if sponsor["name"] == "GetIPIntel.net - Free Proxy/VPN Detection")
+    assert isinstance(custom_sponsor["id"], int)
+    assert custom_sponsor["description"] == "Sponsor description for rendering tests."
+    assert all(sponsor["name"] != "Expired custom sponsor" for sponsor in sponsors)
+
+
+def test_sponsors_api_includes_subscription_sponsors(
+    fill_caches: Callable[..., None],
+    client: FlaskClient,
+    custom_sponsors: None,
+) -> None:
+    fill_caches(
+        patreon=[_patreon_member("Patreon Sponsor", 100, sponsor_link="https://example.com/patreon")],
+        stripe=[_stripe_subscriber("Stripe Sponsor", "Sponsor", sponsor_link="https://example.com/stripe")],
+    )
+
+    response = client.get("/api/v2/sponsors")
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    sponsors = response.get_json()
+    assert any(sponsor["name"] == "Patreon Sponsor" for sponsor in sponsors)
+    assert any(sponsor["name"] == "Stripe Sponsor" for sponsor in sponsors)
+
+
 def test_markdown_document_credits_both_services(
     fill_caches: Callable[..., None],
     client: FlaskClient,
