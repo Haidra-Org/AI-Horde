@@ -300,6 +300,9 @@ worker serves, shown here with one entry. The `chat` object is specified in
     "queued": 0.0,
     "jobs": 0.0,
     "eta": 0,
+    "worker_count": 1,
+    "queued_exclusive": 0.0,
+    "no_capacity": false,
     "type": "text",
     "name": "<model-name>",
     "count": 1

@@ -17,7 +17,7 @@ from typing import Any
 
 import logfire
 from horde_sdk.generation_parameters.text.chat_policy import ChatLimitField, ChatServiceGapKind
-from sqlalchemy import Boolean, ColumnElement, Text, and_, case, cast, delete, func, literal, not_, null, or_, select
+from sqlalchemy import Boolean, ColumnElement, Text, and_, case, cast, delete, distinct, func, literal, not_, null, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased, contains_eager, joinedload, noload, selectinload, subqueryload, with_expression
@@ -1258,14 +1258,48 @@ def compute_model_eta(
     horde-wide average for that model's type stands in. Both rates are raw things per
     second per thread, so they are directly interchangeable here.
     """
-    if worker_count <= 0:
+    if model_queue_cannot_clear(
+        things_queued=things_queued,
+        jobs_queued=jobs_queued,
+        worker_count=worker_count,
+        model_avg_perf=model_avg_perf,
+        global_avg_perf=global_avg_perf,
+    ):
         return MODEL_ETA_NO_CAPACITY
     if things_queued <= 0 or jobs_queued <= 0:
         return 0
     perf = model_avg_perf if model_avg_perf > 0 else global_avg_perf
-    if perf <= 0:
-        return MODEL_ETA_NO_CAPACITY
     return int(things_queued / (min(worker_count, jobs_queued) * perf))
+
+
+def model_queue_cannot_clear(
+    *,
+    things_queued: float,
+    jobs_queued: int,
+    worker_count: int,
+    model_avg_perf: float,
+    global_avg_perf: float,
+) -> bool:
+    """Return whether one model's queue cannot be cleared.
+
+    The eta reports this case as ``MODEL_ETA_NO_CAPACITY``, a number that a long queue can also reach, so the models
+    list reports it as a separate flag as well.
+
+    Args:
+        things_queued: The work queued for the model.
+        jobs_queued: The jobs queued for the model.
+        worker_count: The threads that serve the model.
+        model_avg_perf: The model's recorded average speed, or 0 without one.
+        global_avg_perf: The average speed of the model's type, or 0 without one.
+
+    Returns:
+        True when the model is not served by any thread, or when work is queued and a speed is not known for it.
+    """
+    if worker_count <= 0:
+        return True
+    has_queued_work = things_queued > 0 and jobs_queued > 0
+    has_known_speed = model_avg_perf > 0 or global_avg_perf > 0
+    return has_queued_work and not has_known_speed
 
 
 def get_available_models(filter_model_name: str = None):
@@ -1293,19 +1327,25 @@ def get_available_models(filter_model_name: str = None):
             and "horde_special" not in filter_model_name
         ):
             continue
-        # If we're doing a filter, and we've already found the model type, we don't want to look in other worker versions
-        if filter_model_name and available_worker_models and len(available_worker_models) > 0:
+        # If we're doing a filter, and we've already found the model type, we don't want to look in other worker versions.
+        # The row exists once a worker serves the model or a request of the earlier type queues it, and a later type
+        # would overwrite that row's queue with an empty one.
+        if filter_model_name and filter_model_name in models_dict:
             continue
         counted_threads = worker_class.threads
+        counted_worker_id = worker_class.id
         if worker_class is TextWorker:
             # A chat-only worker cannot serve a text request, so its threads are left out of the text count. Its model
             # still gets a row, with count 0 when no other worker serves it, because the chat listing is filtered
             # from these rows and reports the chat workers itself.
             counted_threads = case((TextWorker.accepts_prompt_jobs.is_(True), TextWorker.threads), else_=0)
+            # count() skips the NULL of a chat-only worker, so the worker count leaves those workers out as well.
+            counted_worker_id = case((TextWorker.accepts_prompt_jobs.is_(True), TextWorker.id), else_=None)
         available_worker_models = (
             db.session.query(
                 WorkerModel.model,
                 func.sum(counted_threads).label("total_threads"),
+                func.count(distinct(counted_worker_id)).label("total_workers"),
                 # worker_class.id.label('worker_id') # TODO: make the query return a list or workers serving this model?
             )
             .join(
@@ -1328,49 +1368,55 @@ def get_available_models(filter_model_name: str = None):
             models_dict[model_name] = {}
             models_dict[model_name]["name"] = model_name
             models_dict[model_name]["count"] = model_row.total_threads
+            models_dict[model_name]["worker_count"] = model_row.total_workers
             models_dict[model_name]["type"] = model_type
 
             models_dict[model_name]["queued"] = 0
+            models_dict[model_name]["queued_exclusive"] = 0
             models_dict[model_name]["jobs"] = 0
             models_dict[model_name]["eta"] = 0
+            models_dict[model_name]["no_capacity"] = model_row.total_threads <= 0
             models_dict[model_name]["performance"] = model_avg_performances.get(model_name, 0)
             models_dict[model_name]["workers"] = []
 
-        known_models = [filter_model_name] if filter_model_name else list(model_reference.stable_diffusion_names)
-        ophan_models = (
-            db.session.query(
-                WPModels.model,
-            )
-            .join(
-                wp_class,
-            )
-            .filter(
-                WPModels.model.not_in(list(models_dict.keys())),
-                WPModels.model.in_(known_models),
-                wp_class.n > 0,
-            )
-            .group_by(WPModels.model)
-            .all()
-        )
-        for model_row in ophan_models:
-            model_name = model_row.model
+        # A queued model without a worker gets a row only when it is listed in the reference of its type, so a
+        # request for an invented model name cannot add a row.
+        known_model_names_by_type = {
+            "image": model_reference.stable_diffusion_names,
+            "text": model_reference.text_model_names,
+        }
+        known_models = {filter_model_name} if filter_model_name else known_model_names_by_type[model_type]
+        queued_models_query = db.session.query(WPModels.model).join(wp_class).filter(wp_class.n > 0)
+        if filter_model_name:
+            queued_models_query = queued_models_query.filter(WPModels.model == filter_model_name)
+        # The reference and the served models can each hold thousands of names, and the queue lists few distinct
+        # models. The names are therefore matched here and not in SQL.
+        ophan_model_names = [
+            queued_model_row.model
+            for queued_model_row in queued_models_query.group_by(WPModels.model).all()
+            if queued_model_row.model not in models_dict and queued_model_row.model in known_models
+        ]
+        for model_name in ophan_model_names:
             models_dict[model_name] = {}
             models_dict[model_name]["name"] = model_name
             models_dict[model_name]["count"] = 0
+            models_dict[model_name]["worker_count"] = 0
             models_dict[model_name]["queued"] = 0
+            models_dict[model_name]["queued_exclusive"] = 0
             models_dict[model_name]["jobs"] = 0
             models_dict[model_name]["type"] = model_type
             models_dict[model_name]["eta"] = 0
+            models_dict[model_name]["no_capacity"] = True
             models_dict[model_name]["performance"] = model_avg_performances.get(model_name, 0)
             models_dict[model_name]["workers"] = []
         if filter_model_name:
-            things_per_model, jobs_per_model = count_things_for_specific_model(
+            things_per_model, jobs_per_model, exclusive_things_per_model = count_things_for_specific_model(
                 wp_class,
                 procgen_class,
                 filter_model_name,
             )
         else:
-            things_per_model, jobs_per_model = count_things_per_model(wp_class)
+            things_per_model, jobs_per_model, exclusive_things_per_model = count_things_per_model(wp_class)
         # Fetched once per model type rather than per model: it is the same value for every
         # model of that type and each call can reach Redis.
         global_avg_perf = get_request_avg(model_type)
@@ -1381,8 +1427,16 @@ def get_available_models(filter_model_name: str = None):
                 # logger.debug(f"Tried to match non-existent wp model {model_name} to worker models. Skipping.")
                 continue
             models_dict[model_name]["queued"] = things_per_model[model_name]
+            models_dict[model_name]["queued_exclusive"] = exclusive_things_per_model.get(model_name, 0)
             models_dict[model_name]["jobs"] = jobs_per_model[model_name]
             models_dict[model_name]["eta"] = compute_model_eta(
+                things_queued=things_per_model[model_name],
+                jobs_queued=jobs_per_model[model_name],
+                worker_count=models_dict[model_name]["count"],
+                model_avg_perf=models_dict[model_name]["performance"],
+                global_avg_perf=global_avg_perf,
+            )
+            models_dict[model_name]["no_capacity"] = model_queue_cannot_clear(
                 things_queued=things_per_model[model_name],
                 jobs_queued=jobs_per_model[model_name],
                 worker_count=models_dict[model_name]["count"],
@@ -1896,8 +1950,22 @@ def get_organized_wps_by_model(wp_class):
 
 
 def count_things_per_model(wp_class):
+    """Return the queued work and jobs of every requested model.
+
+    A request that lists several models counts in full toward each of them, so the per-model figures add up to more
+    than the queue. The exclusive figures count only the requests that list a single model. Workers of other
+    models cannot take those requests.
+
+    Args:
+        wp_class: The request class of the type to count.
+
+    Returns:
+        The queued work per model, the queued jobs per model, and the queued work per model from the requests that
+        list only that model.
+    """
     things_per_model = {}
     jobs_per_model = {}
+    exclusive_things_per_model = {}
     org = get_organized_wps_by_model(wp_class)
     for model in org:
         for wp in org[model]:
@@ -1905,19 +1973,28 @@ def count_things_per_model(wp_class):
             if current_wp_queue > 0:
                 things_per_model[model] = things_per_model.get(model, 0) + wp.things
                 jobs_per_model[model] = jobs_per_model.get(model, 0) + current_wp_queue
+                if len(wp.models) == 1:
+                    exclusive_things_per_model[model] = exclusive_things_per_model.get(model, 0) + wp.things
         things_per_model[model] = round(things_per_model.get(model, 0), 2)
-    return things_per_model, jobs_per_model
+        exclusive_things_per_model[model] = round(exclusive_things_per_model.get(model, 0), 2)
+    return things_per_model, jobs_per_model, exclusive_things_per_model
 
 
 def count_things_for_specific_model(wp_class, procgen_class, model_name):
+    """Return the queued work and jobs of one model, in the shape of ``count_things_per_model``."""
     things = {model_name: 0}
     jobs = {model_name: 0}
+    exclusive_things = {model_name: 0}
+    # Every model row of the request, counted apart from the join that selects the requests listing this model.
+    listed_model = aliased(WPModels)
+    listed_model_count = select(func.count(listed_model.id)).where(listed_model.wp_id == wp_class.id).correlate(wp_class).scalar_subquery()
     all_wps_query = (
         db.session.query(
             wp_class.id.label("wp_id"),
             wp_class.n,
             wp_class.things,
             procgen_class.id.label("procgen_id"),
+            listed_model_count.label("listed_model_count"),
         )
         .join(
             WPModels,
@@ -1951,8 +2028,11 @@ def count_things_for_specific_model(wp_class, procgen_class, model_name):
             current_wp_queue += 1
         things[model_name] += wp.things * current_wp_queue
         jobs[model_name] += current_wp_queue
+        if wp.listed_model_count == 1:
+            exclusive_things[model_name] += wp.things * current_wp_queue
     things[model_name] = round(things[model_name], 2)
-    return things, jobs
+    exclusive_things[model_name] = round(exclusive_things[model_name], 2)
+    return things, jobs, exclusive_things
 
 
 @logger.catch(reraise=True)
