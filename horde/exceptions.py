@@ -275,6 +275,10 @@ KNOWN_RC = [
     "SharedKeyStatusForbidden",
     "SharedKeyModeratorSuspension",
     "InvalidAccountLinkFilter",
+    "InvalidSponsorName",
+    "InvalidSponsorDescription",
+    "InvalidSponsorExpiry",
+    "InvalidSponsorURL",
 ]
 
 

@@ -3036,3 +3036,48 @@ class Models:
                 "use_count": fields.Integer(description="The amount of times this collection has been used in generations."),
             },
         )
+
+        self.input_model_custom_sponsor = api.model(
+            "InputModelCustomSponsor",
+            {
+                "name": fields.String(required=True, description="Public sponsor name."),
+                "url": fields.String(required=False, allow_null=True, description="Optional HTTP or HTTPS link."),
+                "description": fields.String(
+                    required=False, allow_null=True, description="Optional public text displayed after the sponsor name."
+                ),
+                "expires": fields.String(
+                    required=False,
+                    description="Optional ISO 8601 timestamp with an explicit timezone.",
+                ),
+            },
+        )
+
+        self.response_model_custom_sponsor = api.model(
+            "ResponseModelCustomSponsor",
+            {
+                "id": fields.String(
+                    description="The UUID of the sponsor. Use this to use this sponsor or retrieve its information in the future.",
+                ),
+                "name": fields.String(
+                    required=False,
+                    description="The name for the collection. Case-sensitive and unique per user.",
+                    min_length=1,
+                    max_length=255,
+                ),
+                "url": fields.String(
+                    required=False,
+                    description="The URL for the sponsor.",
+                    min_length=1,
+                    max_length=2048,
+                ),
+                "description": fields.String(
+                    required=False,
+                    description="The description for the sponsor.",
+                    min_length=1,
+                    max_length=2048,
+                ),
+                "expires": UTCDateTime(
+                    description="The UTC time the sponsor expires, or null if it does not expire.",
+                ),
+            },
+        )

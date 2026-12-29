@@ -13,14 +13,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 from flask import Flask
 from flask.testing import FlaskClient
 
-STATIC_SPONSOR_COUNT = 2
-"""The sponsors written directly in the template, which are listed for every node."""
+CUSTOM_SPONSOR_COUNT = 2
+"""The custom sponsors populated in the test database."""
 
 ReadCredits = Callable[[], tuple[str, str]]
 """Fetches one output and returns its sponsors section and its patrons section."""
@@ -64,7 +65,26 @@ def fill_caches(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
 
 
 @pytest.fixture(params=["page", "html document"])
-def read_credits(request: pytest.FixtureRequest, app: Flask, client: FlaskClient) -> ReadCredits:
+def custom_sponsors(db_session: Any) -> None:
+    """Create the custom sponsors managed in the database."""
+    from horde.classes.base.custom_sponsors import DEFAULT_CUSTOM_SPONSORS, CustomSponsor
+
+    sponsors = [CustomSponsor(name=name, url=url) for name, url in DEFAULT_CUSTOM_SPONSORS]
+    sponsors[0].description = "Sponsor description for rendering tests."
+    sponsors.append(
+        CustomSponsor(name="Expired custom sponsor", url=None, expires=datetime.utcnow() - timedelta(days=1)),
+    )
+    db_session.add_all(sponsors)
+    db_session.commit()
+
+
+@pytest.fixture
+def read_credits(
+    request: pytest.FixtureRequest,
+    app: Flask,
+    client: FlaskClient,
+    custom_sponsors: None,
+) -> ReadCredits:
     """Read the credits from the web page or from the API's HTML document."""
     from horde.flask import cache
 
@@ -117,7 +137,7 @@ def test_patrons_of_both_services_are_listed_from_the_highest_tier(
         "Stripe Cherished",
         "Stripe Recognised",
     ]
-    assert sponsors_section.count("<li><a") - sponsors_section.count("<!-- <li><a") == STATIC_SPONSOR_COUNT
+    assert sponsors_section.count("<li><a") - sponsors_section.count("<!-- <li><a") == CUSTOM_SPONSOR_COUNT
 
 
 def test_sponsors_of_both_services_are_linked_and_not_repeated_as_patrons(
@@ -283,7 +303,28 @@ def test_empty_caches_leave_only_the_fixed_sponsors(
     assert _patron_names(patrons_section) == []
 
 
-def test_markdown_document_credits_both_services(fill_caches: Callable[..., None], client: FlaskClient) -> None:
+def test_expired_custom_sponsors_are_not_listed(
+    custom_sponsors: None,
+    read_credits: ReadCredits,
+) -> None:
+    sponsors_section, _ = read_credits()
+
+    assert "Expired custom sponsor" not in sponsors_section
+
+
+def test_custom_sponsor_description_is_displayed(read_credits: ReadCredits) -> None:
+    sponsors_section, _ = read_credits()
+
+    name_index = sponsors_section.index("GetIPIntel.net - Free Proxy/VPN Detection")
+    description_index = sponsors_section.index("Sponsor description for rendering tests.")
+    assert name_index < description_index
+
+
+def test_markdown_document_credits_both_services(
+    fill_caches: Callable[..., None],
+    client: FlaskClient,
+    custom_sponsors: None,
+) -> None:
     fill_caches(
         patreon=[_patreon_member("Patreon Patron", 10)],
         stripe=[
@@ -300,3 +341,4 @@ def test_markdown_document_credits_both_services(fill_caches: Callable[..., None
     assert "Patreon Patron, Stripe Patron" in markdown
     assert "[Linked Sponsor](https://example.com/stripe)" in markdown
     assert "* Plain Sponsor" in markdown
+    assert "[NLNet: NGI Zero Core Fund](https://nlnet.nl/project/AI-Horde/)" in markdown

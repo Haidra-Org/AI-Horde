@@ -19,6 +19,7 @@ from horde.account_links import evaluate_registration, record_account_link, repo
 from horde.apis.request_utils import get_remoteaddr
 from horde.argparser import maintenance
 from horde.classes.base import settings
+from horde.classes.base.custom_sponsors import get_custom_sponsors
 from horde.classes.base.news import News
 from horde.classes.base.user import User
 from horde.consts import HORDE_API_VERSION, HORDE_VERSION, PEER_INSTANCE_CONTRACT_VERSION
@@ -228,7 +229,7 @@ def patrons_route():
         doc="sponsors.html",
         page_title="Sponsors",
         all_patrons=", ".join(supporter_credits.patron_names),
-        all_sponsors=supporter_credits.sponsors,
+        all_sponsors=[*get_custom_sponsors(), *supporter_credits.sponsors],
     )
 
 

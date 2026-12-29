@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlsplit
 
 import logfire
 import redis
@@ -57,6 +58,7 @@ from horde.apis.models.v2 import Models, Parsers
 from horde.apis.request_utils import get_current_passkey_owner, get_remoteaddr
 from horde.argparser import args
 from horde.classes.base import settings
+from horde.classes.base.custom_sponsors import CustomSponsor, get_custom_sponsors
 from horde.classes.base.detection import Filter
 from horde.classes.base.kudos import StyleReward
 from horde.classes.base.news import News
@@ -5353,11 +5355,113 @@ class DocsSponsors(Resource):
             "sponsors.html",
             page_title="Sponsors",
             all_patrons=", ".join(supporter_credits.patron_names),
-            all_sponsors=supporter_credits.sponsors,
+            all_sponsors=[*get_custom_sponsors(), *supporter_credits.sponsors],
         )
         if self.args.format == "markdown":
             return {"markdown": markdownify(html_template).strip("\n")}, 200
         return {"html": html_template}, 200
+
+    post_parser = reqparse.RequestParser()
+    post_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
+    post_parser.add_argument(
+        "Client-Agent",
+        default="unknown:0:unknown",
+        type=str,
+        required=False,
+        location="headers",
+    )
+    post_parser.add_argument("name", type=str, required=True, location="json")
+    post_parser.add_argument("url", type=str, required=False, location="json")
+    post_parser.add_argument("description", type=str, required=False, location="json")
+    post_parser.add_argument("expires", type=str, required=False, location="json")
+
+    @api.expect(post_parser, models.input_model_custom_sponsor, validate=True)
+    @api.marshal_with(models.response_model_custom_sponsor, code=200, description="Created sponsor")
+    @api.response(400, "Validation Error", models.response_model_error)
+    @api.response(401, "Invalid API Key", models.response_model_error)
+    @api.response(403, "Access Denied", models.response_model_error)
+    def post(self) -> tuple[CustomSponsor, int]:
+        """Create a custom sponsor. Admin-only."""
+        self.args = self.post_parser.parse_args()
+        admin = check_for_admin(api_key=self.args.apikey, operation="POST DocsSponsors")
+
+        name = self.args.name.strip()
+        if not name or len(name) > 255:
+            raise e.BadRequest("name must contain 1 to 255 characters.", rc="InvalidSponsorName")
+
+        url = self.args.url.strip() if self.args.url is not None else None
+        if url == "":
+            url = None
+        if url is not None:
+            if len(url) > 2048:
+                raise e.BadRequest("url must not exceed 2048 characters.", rc="InvalidSponsorURL")
+            try:
+                parsed_url = urlsplit(url)
+            except ValueError as err:
+                raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL") from err
+            if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
+                raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL")
+
+        description = self.args.description.strip() if self.args.description is not None else None
+        if description == "":
+            description = None
+        if description is not None and len(description) > 2048:
+            raise e.BadRequest("description must not exceed 2048 characters.", rc="InvalidSponsorDescription")
+
+        expires = None
+        if self.args.expires is not None:
+            expires_value = self.args.expires
+            if expires_value.endswith("Z"):
+                expires_value = expires_value[:-1] + "+00:00"
+            try:
+                parsed_expires = datetime.fromisoformat(expires_value)
+            except ValueError as err:
+                raise e.BadRequest("expires must be an ISO 8601 timestamp.", rc="InvalidSponsorExpiry") from err
+            if parsed_expires.tzinfo is None:
+                raise e.BadRequest("expires must include an explicit timezone.", rc="InvalidSponsorExpiry")
+            expires = parsed_expires.astimezone(UTC).replace(tzinfo=None)
+
+        sponsor = CustomSponsor(name=name, url=url, description=description, expires=expires)
+        db.session.add(sponsor)
+        db.session.commit()
+        logger.info(f"Admin {admin.get_unique_alias()} added custom sponsor {sponsor.name} (ID {sponsor.id})")
+        return sponsor, 200
+
+    delete_parser = reqparse.RequestParser()
+    delete_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
+    delete_parser.add_argument(
+        "Client-Agent",
+        default="unknown:0:unknown",
+        type=str,
+        required=False,
+        location="headers",
+    )
+    delete_parser.add_argument(
+        "sponsor_id",
+        type=int,
+        required=True,
+        help="ID of the custom sponsor to delete.",
+        location="args",
+    )
+
+    @api.expect(delete_parser)
+    @api.marshal_with(models.response_model_simple_response, code=200, description="Deleted sponsor")
+    @api.response(400, "Validation Error", models.response_model_error)
+    @api.response(401, "Invalid API Key", models.response_model_error)
+    @api.response(403, "Access Denied", models.response_model_error)
+    @api.response(404, "Sponsor Not Found", models.response_model_error)
+    def delete(self) -> tuple[dict[str, str], int]:
+        """Delete a custom sponsor by sponsor_id. Admin-only."""
+        self.args = self.delete_parser.parse_args()
+        admin = check_for_admin(api_key=self.args.apikey, operation="DELETE DocsSponsors")
+        sponsor = CustomSponsor.query.filter_by(id=self.args.sponsor_id).first()
+        if sponsor is None:
+            raise e.ThingNotFound("Sponsor", self.args.sponsor_id)
+
+        db.session.delete(sponsor)
+        db.session.commit()
+        logger.info(f"Admin {admin.get_unique_alias()} deleted custom sponsor {self.args.sponsor_id}")
+        return {"message": "OK"}, 200
 
 
 class WorkerMessages(Resource):
