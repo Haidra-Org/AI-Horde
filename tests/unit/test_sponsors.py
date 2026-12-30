@@ -64,7 +64,7 @@ def fill_caches(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     return _fill
 
 
-@pytest.fixture(params=["page", "html document"])
+@pytest.fixture
 def custom_sponsors(db_session: Any) -> None:
     """Create the custom sponsors managed in the database."""
     from horde.classes.base.custom_sponsors import DEFAULT_CUSTOM_SPONSORS, CustomSponsor
@@ -78,7 +78,7 @@ def custom_sponsors(db_session: Any) -> None:
     db_session.commit()
 
 
-@pytest.fixture
+@pytest.fixture(params=["page", "html document"])
 def read_credits(
     request: pytest.FixtureRequest,
     app: Flask,

@@ -7,10 +7,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 <h1>Sponsors</h1>
 <ul>
     {% for sponsor in all_sponsors %}
-        <li>
-            {% if sponsor.url %}<a href="{{ sponsor.url }}">{{ sponsor.name }}</a>{% else %}{{ sponsor.name }}{% endif %}
-            {% if sponsor.description is defined and sponsor.description %} - {{ sponsor.description }}{% endif %}
-        </li>
+        <li>{% if sponsor.url %}<a href="{{ sponsor.url }}">{{ sponsor.name }}</a>{% else %}{{ sponsor.name }}{% endif %}{% if sponsor.description is defined and sponsor.description %} - {{ sponsor.description }}{% endif %}</li>
     {% endfor %}
 </ul>
 

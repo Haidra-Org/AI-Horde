@@ -279,6 +279,8 @@ KNOWN_RC = [
     "InvalidSponsorDescription",
     "InvalidSponsorExpiry",
     "InvalidSponsorURL",
+    "NoSponsorFields",
+    "InvalidSponsorFields",
 ]
 
 
