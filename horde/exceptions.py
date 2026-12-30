@@ -30,6 +30,7 @@ _THING_NOT_FOUND_CODES = {
     "Style": "StyleNotFound",
     "Collection": "CollectionNotFound",
     "WorkerMessage": "WorkermessageNotFound",
+    "Sponsor": "SponsorNotFound",
     "Style Example": "Style exampleNotFound",
     "image Style": "Image styleNotFound",
     "text Style": "Text styleNotFound",

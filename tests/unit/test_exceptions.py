@@ -102,6 +102,7 @@ class TestKnownRC:
             "Filter": "FilterNotFound",
             "Collection": "CollectionNotFound",
             "WorkerMessage": "WorkermessageNotFound",
+            "Sponsor": "SponsorNotFound",
             "image Style": "Image styleNotFound",
             "text Style": "Text styleNotFound",
             "Style Example": "Style exampleNotFound",

@@ -5363,17 +5363,56 @@ class DocsSponsors(Resource):
 
 
 class Sponsors(Resource):
+    """List the current sponsors, and let admins manage the custom sponsors stored by this Horde."""
+
+    _SPONSOR_FIELDS: frozenset[str] = frozenset({"name", "url", "description", "expires"})
+    """The body fields accepted when a custom sponsor is created or updated."""
+
+    @classmethod
+    def _read_sponsor_fields(cls) -> dict[str, Any]:
+        """Return the sponsor fields of the request body as they were sent.
+
+        The routes do not validate the body against the documented model, because that model cannot accept the null
+        that clears a field, and a request parser would turn a number into text.
+
+        Raises:
+            e.BadRequest: The body is not a JSON object with at least one field, or has a field that sponsors do not
+                have. A misspelled field is refused so that it is not ignored.
+        """
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or not payload:
+            raise e.BadRequest("Provide a JSON object with at least one sponsor field.", rc="NoSponsorFields")
+        unknown_fields = payload.keys() - cls._SPONSOR_FIELDS
+        if unknown_fields:
+            raise e.BadRequest(
+                f"Unsupported sponsor fields: {', '.join(sorted(map(ascii, unknown_fields)))}.",
+                rc="InvalidSponsorFields",
+            )
+        return payload
+
     @staticmethod
     def _parse_custom_sponsor_name(value: object) -> str:
+        """Return the trimmed sponsor name.
+
+        Raises:
+            e.BadRequest: The value is not text, is empty or too long, or cannot be stored.
+        """
         if not isinstance(value, str):
             raise e.BadRequest("name must be a string.", rc="InvalidSponsorName")
         name = value.strip()
         if not name or len(name) > 255:
             raise e.BadRequest("name must contain 1 to 255 characters.", rc="InvalidSponsorName")
+        if not _is_storable_text(name):
+            raise e.BadRequest("name contains characters that cannot be stored.", rc="InvalidSponsorName")
         return name
 
     @staticmethod
     def _parse_custom_sponsor_url(value: object) -> str | None:
+        """Return the trimmed sponsor link, or None when it is null or empty.
+
+        Raises:
+            e.BadRequest: The value is not an absolute HTTP or HTTPS URL with a valid host and port, or is too long.
+        """
         if value is None:
             return None
         if not isinstance(value, str):
@@ -5383,16 +5422,27 @@ class Sponsors(Resource):
             return None
         if len(url) > 2048:
             raise e.BadRequest("url must not exceed 2048 characters.", rc="InvalidSponsorURL")
+        invalid_url = e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL")
+        # Browsers and urlsplit drop or rewrite whitespace and control characters, so a link containing them is refused.
+        if not _is_storable_text(url) or any(character.isspace() or not character.isprintable() for character in url):
+            raise invalid_url
         try:
             parsed_url = urlsplit(url)
+            # Reading the port raises ValueError when it is not a number in the valid range.
+            _ = parsed_url.port
         except ValueError as err:
-            raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL") from err
-        if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
-            raise e.BadRequest("url must be an absolute HTTP or HTTPS URL.", rc="InvalidSponsorURL")
+            raise invalid_url from err
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+            raise invalid_url
         return url
 
     @staticmethod
     def _parse_custom_sponsor_description(value: object) -> str | None:
+        """Return the trimmed sponsor description, or None when it is null or empty.
+
+        Raises:
+            e.BadRequest: The value is not text, is too long, or cannot be stored.
+        """
         if value is None:
             return None
         if not isinstance(value, str):
@@ -5402,10 +5452,17 @@ class Sponsors(Resource):
             return None
         if len(description) > 2048:
             raise e.BadRequest("description must not exceed 2048 characters.", rc="InvalidSponsorDescription")
+        if not _is_storable_text(description):
+            raise e.BadRequest("description contains characters that cannot be stored.", rc="InvalidSponsorDescription")
         return description
 
     @staticmethod
     def _parse_custom_sponsor_expiry(value: object) -> datetime | None:
+        """Return the expiry in UTC without a timezone, as the database stores times, or None when it is null.
+
+        Raises:
+            e.BadRequest: The value is not an ISO 8601 timestamp with a timezone, or is out of range in UTC.
+        """
         if value is None:
             return None
         if not isinstance(value, str):
@@ -5417,19 +5474,12 @@ class Sponsors(Resource):
             raise e.BadRequest("expires must be an ISO 8601 timestamp.", rc="InvalidSponsorExpiry") from err
         if parsed_expires.tzinfo is None:
             raise e.BadRequest("expires must include an explicit timezone.", rc="InvalidSponsorExpiry")
-        return parsed_expires.astimezone(UTC).replace(tzinfo=None)
+        try:
+            return parsed_expires.astimezone(UTC).replace(tzinfo=None)
+        except OverflowError as err:
+            raise e.BadRequest("expires is out of range.", rc="InvalidSponsorExpiry") from err
 
-    get_parser = reqparse.RequestParser()
-    get_parser.add_argument(
-        "Client-Agent",
-        default="unknown:0:unknown",
-        type=str,
-        required=False,
-        help="The client name and version",
-        location="headers",
-    )
-
-    @api.expect(get_parser)
+    @api.expect(parsers.basic_parser)
     @api.marshal_with(
         models.response_model_custom_sponsor,
         code=200,
@@ -5439,37 +5489,46 @@ class Sponsors(Resource):
     )
     def get(self) -> tuple[list[dict[str, Any]], int]:
         """Return the public sponsor list as JSON."""
-        self.get_parser.parse_args()
+        parsers.basic_parser.parse_args()
         supporter_credits = get_supporter_credits()
         return [*get_custom_sponsors(), *supporter_credits.sponsors], 200
 
-    post_parser = reqparse.RequestParser()
-    post_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
-    post_parser.add_argument(
+    admin_parser: reqparse.RequestParser = reqparse.RequestParser()
+    """The headers of every request that changes a custom sponsor."""
+    admin_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
+    admin_parser.add_argument(
         "Client-Agent",
         default="unknown:0:unknown",
         type=str,
         required=False,
+        help="The client name and version",
         location="headers",
     )
-    post_parser.add_argument("name", type=str, required=True, location="json")
-    post_parser.add_argument("url", type=str, required=False, location="json")
-    post_parser.add_argument("description", type=str, required=False, location="json")
-    post_parser.add_argument("expires", type=str, required=False, location="json")
 
-    @api.expect(post_parser, models.input_model_custom_sponsor, validate=True)
-    @api.marshal_with(models.response_model_custom_sponsor, code=200, description="Created sponsor")
+    existing_sponsor_parser: reqparse.RequestParser = admin_parser.copy()
+    """The admin headers and the ID of the custom sponsor to change."""
+    existing_sponsor_parser.add_argument(
+        "sponsor_id",
+        type=int,
+        required=True,
+        help="ID of the custom sponsor to update or delete.",
+        location="args",
+    )
+
+    @api.expect(admin_parser, models.input_model_custom_sponsor)
+    @api.marshal_with(models.response_model_custom_sponsor, code=200, description="Created sponsor", skip_none=True)
     @api.response(400, "Validation Error", models.response_model_error)
     @api.response(401, "Invalid API Key", models.response_model_error)
     @api.response(403, "Access Denied", models.response_model_error)
     def post(self) -> tuple[CustomSponsor, int]:
         """Create a custom sponsor. Admin-only."""
-        self.args = self.post_parser.parse_args()
+        self.args = self.admin_parser.parse_args()
         admin = check_for_admin(api_key=self.args.apikey, operation="POST Sponsors")
-        name = self._parse_custom_sponsor_name(self.args.name)
-        url = self._parse_custom_sponsor_url(self.args.url)
-        description = self._parse_custom_sponsor_description(self.args.description)
-        expires = self._parse_custom_sponsor_expiry(self.args.expires)
+        payload = self._read_sponsor_fields()
+        name = self._parse_custom_sponsor_name(payload.get("name"))
+        url = self._parse_custom_sponsor_url(payload.get("url"))
+        description = self._parse_custom_sponsor_description(payload.get("description"))
+        expires = self._parse_custom_sponsor_expiry(payload.get("expires"))
 
         sponsor = CustomSponsor(name=name, url=url, description=description, expires=expires)
         db.session.add(sponsor)
@@ -5477,47 +5536,21 @@ class Sponsors(Resource):
         logger.info(f"Admin {admin.get_unique_alias()} added custom sponsor {sponsor.name} (ID {sponsor.id})")
         return sponsor, 200
 
-    patch_parser = reqparse.RequestParser()
-    patch_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
-    patch_parser.add_argument(
-        "Client-Agent",
-        default="unknown:0:unknown",
-        type=str,
-        required=False,
-        location="headers",
-    )
-    patch_parser.add_argument(
-        "sponsor_id",
-        type=int,
-        required=True,
-        help="ID of the custom sponsor to update.",
-        location="args",
-    )
-
-    @api.expect(patch_parser, models.input_model_custom_sponsor_patch, validate=True)
-    @api.marshal_with(models.response_model_custom_sponsor, code=200, description="Updated sponsor")
+    @api.expect(existing_sponsor_parser, models.input_model_custom_sponsor_patch)
+    @api.marshal_with(models.response_model_custom_sponsor, code=200, description="Updated sponsor", skip_none=True)
     @api.response(400, "Validation Error", models.response_model_error)
     @api.response(401, "Invalid API Key", models.response_model_error)
     @api.response(403, "Access Denied", models.response_model_error)
     @api.response(404, "Sponsor Not Found", models.response_model_error)
     def patch(self) -> tuple[CustomSponsor, int]:
         """Update supplied custom sponsor fields. Admin-only."""
-        self.args = self.patch_parser.parse_args()
+        self.args = self.existing_sponsor_parser.parse_args()
         admin = check_for_admin(api_key=self.args.apikey, operation="PATCH Sponsors")
         sponsor = CustomSponsor.query.filter_by(id=self.args.sponsor_id).first()
         if sponsor is None:
             raise e.ThingNotFound("Sponsor", self.args.sponsor_id)
 
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict) or not payload:
-            raise e.BadRequest("Provide at least one sponsor field to update.", rc="NoSponsorFields")
-        allowed_fields = {"name", "url", "description", "expires"}
-        unknown_fields = payload.keys() - allowed_fields
-        if unknown_fields:
-            raise e.BadRequest(
-                f"Unsupported sponsor fields: {', '.join(sorted(unknown_fields))}.",
-                rc="InvalidSponsorFields",
-            )
+        payload = self._read_sponsor_fields()
 
         if "name" in payload:
             sponsor.name = self._parse_custom_sponsor_name(payload["name"])
@@ -5532,24 +5565,7 @@ class Sponsors(Resource):
         logger.info(f"Admin {admin.get_unique_alias()} updated custom sponsor {sponsor.name} (ID {sponsor.id})")
         return sponsor, 200
 
-    delete_parser = reqparse.RequestParser()
-    delete_parser.add_argument("apikey", type=str, required=True, help="An admin API key.", location="headers")
-    delete_parser.add_argument(
-        "Client-Agent",
-        default="unknown:0:unknown",
-        type=str,
-        required=False,
-        location="headers",
-    )
-    delete_parser.add_argument(
-        "sponsor_id",
-        type=int,
-        required=True,
-        help="ID of the custom sponsor to delete.",
-        location="args",
-    )
-
-    @api.expect(delete_parser)
+    @api.expect(existing_sponsor_parser)
     @api.marshal_with(models.response_model_simple_response, code=200, description="Deleted sponsor")
     @api.response(400, "Validation Error", models.response_model_error)
     @api.response(401, "Invalid API Key", models.response_model_error)
@@ -5557,7 +5573,7 @@ class Sponsors(Resource):
     @api.response(404, "Sponsor Not Found", models.response_model_error)
     def delete(self) -> tuple[dict[str, str], int]:
         """Delete a custom sponsor by sponsor_id. Admin-only."""
-        self.args = self.delete_parser.parse_args()
+        self.args = self.existing_sponsor_parser.parse_args()
         admin = check_for_admin(api_key=self.args.apikey, operation="DELETE Sponsors")
         sponsor = CustomSponsor.query.filter_by(id=self.args.sponsor_id).first()
         if sponsor is None:

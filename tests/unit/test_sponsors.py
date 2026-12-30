@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from flask import Flask
 from flask.testing import FlaskClient
+
+from horde.utils import naive_utcnow
 
 CUSTOM_SPONSOR_COUNT = 2
 """The custom sponsors populated in the test database."""
@@ -72,7 +74,7 @@ def custom_sponsors(db_session: Any) -> None:
     sponsors = [CustomSponsor(name=name, url=url) for name, url in DEFAULT_CUSTOM_SPONSORS]
     sponsors[0].description = "Sponsor description for rendering tests."
     sponsors.append(
-        CustomSponsor(name="Expired custom sponsor", url=None, expires=datetime.utcnow() - timedelta(days=1)),
+        CustomSponsor(name="Expired custom sponsor", url=None, expires=naive_utcnow() - timedelta(days=1)),
     )
     db_session.add_all(sponsors)
     db_session.commit()

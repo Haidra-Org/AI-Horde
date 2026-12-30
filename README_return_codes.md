@@ -30,6 +30,12 @@ An error with a return code looks like this
 | RC | Explanation |
 | -- | ----------- |
 | InvalidAccountLinkFilter | Specify exactly one account link filter, `user_id` or `ip_subject_key` |
+| InvalidSponsorName | The sponsor name must be a string of 1 to 255 characters |
+| InvalidSponsorURL | The sponsor URL must be null or an absolute HTTP or HTTPS URL of at most 2048 characters |
+| InvalidSponsorDescription | The sponsor description must be null or a string of at most 2048 characters |
+| InvalidSponsorExpiry | The sponsor expiry must be null or an ISO 8601 timestamp with an explicit timezone |
+| InvalidSponsorFields | The request contains fields that a sponsor does not have |
+| NoSponsorFields | The request body must be a JSON object with at least one sponsor field |
 | InvalidSharedKeyPolicy | A shared key's scopes, roles, models, networks, workers, limits or status are malformed or out of range |
 | MissingPrompt | The generation prompt was not given |
 | CorruptPrompt | The prompts was rejected as unethical |
@@ -247,6 +253,7 @@ An error with a return code looks like this
 | Text styleNotFound | No text style matches the requested ID. |
 | Style exampleNotFound | No style example matches the requested ID. |
 | WorkermessageNotFound | No worker message matches the requested ID. |
+| SponsorNotFound | No custom sponsor matches the requested ID. |
 | TokenOverflow | More tokens were requested than the context length allows |
 | TooManyExtraSourceImages | At most 5 extra source images, or 20 images on a chat request, can be sent |
 | TooManyStopSequences | Too many stop sequences were specified |

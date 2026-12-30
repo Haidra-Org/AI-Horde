@@ -1,0 +1,23 @@
+-- Run with psql -v ON_ERROR_STOP=1. Every statement can be run again.
+--
+-- Apply BEFORE deploying the application that includes this file. That application reads the table for the sponsors page
+-- and no longer lists these two sponsors in its template. An older application does not use the table.
+CREATE TABLE IF NOT EXISTS custom_sponsors (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  url VARCHAR(2048),
+  description VARCHAR(2048),
+  created TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+  expires TIMESTAMP WITHOUT TIME ZONE
+);
+
+-- Only an empty table is filled, so running the file again does not restore a sponsor an admin deleted while others remain.
+INSERT INTO custom_sponsors (name, url, created)
+SELECT sponsor.name, sponsor.url, timezone('utc', now())
+FROM (
+  VALUES
+    (1, 'GetIPIntel.net - Free Proxy/VPN Detection', 'https://getipintel.net'),
+    (2, 'NLNet: NGI Zero Core Fund', 'https://nlnet.nl/project/AI-Horde/')
+) AS sponsor (sort_order, name, url)
+WHERE NOT EXISTS (SELECT 1 FROM custom_sponsors)
+ORDER BY sponsor.sort_order;

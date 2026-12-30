@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from flask import Flask
 from flask.testing import FlaskClient
 
 from horde.utils import naive_utcnow
+from tests.dependency_runtime import create_schema, drop_schema, new_test_schema_name
 from tests.fixture_types import ApiUser, MakeApiUser
 from tests.integration._stripe_api_stub import (
     RECOGNISED_MONTHLY_KUDOS,
@@ -717,6 +719,7 @@ def test_admin_can_patch_custom_sponsor_fields(
         assert updated["name"] == "Sponsor before"
         assert updated["url"] == "https://example.com/before"
         assert updated["description"] == "New description"
+        assert updated["expires"] == "2030-01-01T00:00:00+00:00"
 
         response = client.patch(
             "/api/v2/sponsors",
@@ -727,12 +730,198 @@ def test_admin_can_patch_custom_sponsor_fields(
 
         assert response.status_code == 200, response.get_json()
         updated = response.get_json()
-        assert updated["url"] is None
-        assert updated["expires"] is None
+        assert "url" not in updated
+        assert "expires" not in updated
+        assert updated["description"] == "New description"
     finally:
         with app.app_context():
             db.session.query(CustomSponsor).filter_by(id=sponsor_id).delete()
             db.session.commit()
+
+
+@pytest.fixture
+def remove_custom_sponsors(app: Flask) -> Iterator[None]:
+    """Delete the custom sponsors a test created."""
+    from horde.classes.base.custom_sponsors import CustomSponsor
+    from horde.flask import db
+
+    with app.app_context():
+        existing_ids = [sponsor_id for (sponsor_id,) in db.session.query(CustomSponsor.id)]
+    yield
+    with app.app_context():
+        db.session.query(CustomSponsor).filter(CustomSponsor.id.not_in(existing_ids)).delete()
+        db.session.commit()
+
+
+@pytest.mark.usefixtures("remove_custom_sponsors")
+def test_admin_can_create_a_custom_sponsor_with_null_optional_fields(client: FlaskClient, admin: ApiUser) -> None:
+    response = client.post(
+        "/api/v2/sponsors",
+        headers=_headers(admin.api_key),
+        json={"name": "Plain sponsor", "url": None, "description": None, "expires": None},
+    )
+
+    assert response.status_code == 200, response.get_json()
+    created = response.get_json()
+    assert created["name"] == "Plain sponsor"
+    assert created.keys() == {"id", "name"}
+
+
+@pytest.mark.usefixtures("remove_custom_sponsors")
+@pytest.mark.parametrize(
+    ("field", "value", "expected_code"),
+    [
+        ("name", "", "InvalidSponsorName"),
+        ("name", " ", "InvalidSponsorName"),
+        ("name", 5, "InvalidSponsorName"),
+        ("name", None, "InvalidSponsorName"),
+        ("name", "\ud800", "InvalidSponsorName"),
+        ("url", 5, "InvalidSponsorURL"),
+        ("url", "ftp://example.org", "InvalidSponsorURL"),
+        ("url", "https://:443", "InvalidSponsorURL"),
+        ("url", "https://example.org:invalid", "InvalidSponsorURL"),
+        ("url", "https://a b", "InvalidSponsorURL"),
+        ("url", "https://example.org/\ud800", "InvalidSponsorURL"),
+        ("description", 5, "InvalidSponsorDescription"),
+        ("description", "\ud800", "InvalidSponsorDescription"),
+        ("expires", 5, "InvalidSponsorExpiry"),
+        ("expires", "2030-01-01T00:00:00", "InvalidSponsorExpiry"),
+        ("expires", "9999-12-31T23:59:59-05:00", "InvalidSponsorExpiry"),
+        ("expire", "2030-01-01T00:00:00Z", "InvalidSponsorFields"),
+    ],
+)
+def test_unusable_sponsor_field_is_refused(
+    client: FlaskClient,
+    admin: ApiUser,
+    field: str,
+    value: object,
+    expected_code: str,
+) -> None:
+    response = client.post("/api/v2/sponsors", headers=_headers(admin.api_key), json={"name": "Sponsor", field: value})
+
+    assert response.status_code == 400
+    assert response.get_json()["rc"] == expected_code
+
+
+@pytest.mark.usefixtures("remove_custom_sponsors")
+@pytest.mark.parametrize(
+    ("body", "expected_code"),
+    [
+        ({}, "NoSponsorFields"),
+        (["Sponsor"], "NoSponsorFields"),
+        ({"url": "https://example.org"}, "InvalidSponsorName"),
+    ],
+)
+def test_sponsor_body_without_a_name_is_refused(client: FlaskClient, admin: ApiUser, body: object, expected_code: str) -> None:
+    response = client.post("/api/v2/sponsors", headers=_headers(admin.api_key), json=body)
+
+    assert response.status_code == 400
+    assert response.get_json()["rc"] == expected_code
+
+
+@pytest.mark.usefixtures("remove_custom_sponsors")
+@pytest.mark.parametrize(
+    ("body", "expected_code"),
+    [
+        ({}, "NoSponsorFields"),
+        ({"name": None}, "InvalidSponsorName"),
+        ({"url": 5}, "InvalidSponsorURL"),
+        ({"description": {"text": "x"}}, "InvalidSponsorDescription"),
+        ({"expire": None}, "InvalidSponsorFields"),
+    ],
+)
+def test_unusable_sponsor_update_is_refused(client: FlaskClient, admin: ApiUser, body: object, expected_code: str) -> None:
+    created = client.post(
+        "/api/v2/sponsors",
+        headers=_headers(admin.api_key),
+        json={"name": "Sponsor", "url": "https://example.org"},
+    ).get_json()
+
+    response = client.patch("/api/v2/sponsors", headers=_headers(admin.api_key), query_string={"sponsor_id": created["id"]}, json=body)
+
+    assert response.status_code == 400
+    assert response.get_json()["rc"] == expected_code
+    listed = [sponsor for sponsor in client.get("/api/v2/sponsors").get_json() if sponsor.get("id") == created["id"]]
+    assert listed == [created]
+
+
+@pytest.mark.usefixtures("remove_custom_sponsors")
+def test_deleted_custom_sponsor_is_no_longer_listed(client: FlaskClient, admin: ApiUser) -> None:
+    created = client.post(
+        "/api/v2/sponsors",
+        headers=_headers(admin.api_key),
+        json={"name": "Short-lived sponsor", "url": "https://example.org:8443/path", "expires": "2999-01-01T02:00:00+02:00"},
+    ).get_json()
+    assert created["expires"] == "2999-01-01T00:00:00+00:00"
+    assert created["id"] in [sponsor.get("id") for sponsor in client.get("/api/v2/sponsors").get_json()]
+
+    response = client.delete("/api/v2/sponsors", headers=_headers(admin.api_key), query_string={"sponsor_id": created["id"]})
+
+    assert response.status_code == 200, response.get_json()
+    assert created["id"] not in [sponsor.get("id") for sponsor in client.get("/api/v2/sponsors").get_json()]
+
+
+@pytest.mark.usefixtures("admin", "remove_custom_sponsors")
+@pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE"])
+def test_only_admins_can_change_custom_sponsors(client: FlaskClient, make_api_user: MakeApiUser, method: str) -> None:
+    for api_key, status, return_code in (
+        (make_api_user(moderator=True).api_key, 403, "NotAdmin"),
+        ("a-key-of-nobody", 401, "InvalidAPIKey"),
+    ):
+        response = client.open(
+            "/api/v2/sponsors",
+            method=method,
+            headers=_headers(api_key),
+            query_string={"sponsor_id": 1},
+            json={"name": "Sponsor"},
+        )
+
+        assert response.status_code == status
+        assert response.get_json()["rc"] == return_code
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_unknown_custom_sponsor_is_not_found(client: FlaskClient, admin: ApiUser, method: str) -> None:
+    response = client.open(
+        "/api/v2/sponsors",
+        method=method,
+        headers=_headers(admin.api_key),
+        query_string={"sponsor_id": 2_000_000_000},
+        json={"name": "Renamed"},
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["rc"] == "SponsorNotFound"
+
+
+def test_sponsor_migration_builds_the_model_table_and_adds_the_default_sponsors_once(pg_dsn: str) -> None:
+    import sqlalchemy
+    import sqlparse
+
+    from horde.classes.base.custom_sponsors import DEFAULT_CUSTOM_SPONSORS, CustomSponsor
+
+    migration = (Path(__file__).resolve().parents[2] / "sql_statements" / "6.1.5.txt").read_text()
+    described = []
+    for uses_migration in (True, False):
+        schema_name = new_test_schema_name("horde_sponsor_migration")
+        create_schema(pg_dsn, schema_name)
+        engine = sqlalchemy.create_engine(pg_dsn, isolation_level="AUTOCOMMIT", connect_args={"options": f"-c search_path={schema_name}"})
+        try:
+            with engine.connect() as connection:
+                if not uses_migration:
+                    CustomSponsor.__table__.create(connection)
+                # The model's table is migrated too: the application creates it when it starts before the file is applied.
+                for _ in range(2):
+                    for statement in sqlparse.split(migration):
+                        connection.execute(sqlalchemy.text(statement))
+                rows = connection.execute(sqlalchemy.text("SELECT name, url FROM custom_sponsors ORDER BY id")).all()
+                assert [tuple(row) for row in rows] == list(DEFAULT_CUSTOM_SPONSORS)
+                columns = sqlalchemy.inspect(connection).get_columns("custom_sponsors")
+                described.append([(column["name"], str(column["type"]), column["nullable"]) for column in columns])
+        finally:
+            engine.dispose()
+            drop_schema(pg_dsn, schema_name)
+    assert described[0] == described[1]
 
 
 def test_users_are_read_with_the_same_number_of_queries_for_any_number_of_supporters(

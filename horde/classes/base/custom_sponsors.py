@@ -12,6 +12,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Mapped
 
 from horde.flask import db
+from horde.utils import naive_utcnow
 
 __all__ = ["CustomSponsor", "DEFAULT_CUSTOM_SPONSORS", "get_custom_sponsors"]
 
@@ -19,7 +20,7 @@ DEFAULT_CUSTOM_SPONSORS: tuple[tuple[str, str], ...] = (
     ("GetIPIntel.net - Free Proxy/VPN Detection", "https://getipintel.net"),
     ("NLNet: NGI Zero Core Fund", "https://nlnet.nl/project/AI-Horde/"),
 )
-"""Sponsors formerly hardcoded in the sponsors template."""
+"""The name and link of each sponsor the database migration adds to an empty table."""
 
 
 class CustomSponsor(db.Model):
@@ -31,8 +32,8 @@ class CustomSponsor(db.Model):
     name: Mapped[str] = db.Column(db.String(255), nullable=False)
     url: Mapped[str | None] = db.Column(db.String(2048), nullable=True)
     description: Mapped[str | None] = db.Column(db.String(2048), nullable=True)
-    created: Mapped[datetime] = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-    expires: Mapped[datetime] = db.Column(db.DateTime, nullable=True)
+    created: Mapped[datetime] = db.Column(db.DateTime, default=naive_utcnow, nullable=False)
+    expires: Mapped[datetime | None] = db.Column(db.DateTime, nullable=True)
 
 
 def get_custom_sponsors() -> list[dict[str, int | str | datetime | None]]:
@@ -46,7 +47,7 @@ def get_custom_sponsors() -> list[dict[str, int | str | datetime | None]]:
             "expires": sponsor.expires,
         }
         for sponsor in CustomSponsor.query.filter(
-            or_(CustomSponsor.expires.is_(None), CustomSponsor.expires > datetime.utcnow()),
+            or_(CustomSponsor.expires.is_(None), CustomSponsor.expires > naive_utcnow()),
         )
         .order_by(CustomSponsor.id)
         .all()

@@ -3040,14 +3040,15 @@ class Models:
         self.input_model_custom_sponsor = api.model(
             "InputModelCustomSponsor",
             {
-                "name": fields.String(required=True, description="Public sponsor name."),
-                "url": fields.String(required=False, allow_null=True, description="Optional HTTP or HTTPS link."),
+                "name": fields.String(required=True, min_length=1, max_length=255, description="Public sponsor name."),
+                "url": fields.String(required=False, max_length=2048, description="Optional HTTP or HTTPS link."),
                 "description": fields.String(
-                    required=False, allow_null=True, description="Optional public text displayed after the sponsor name."
+                    required=False,
+                    max_length=2048,
+                    description="Optional public text displayed after the sponsor name.",
                 ),
                 "expires": fields.String(
                     required=False,
-                    allow_null=True,
                     description="Optional ISO 8601 timestamp with an explicit timezone.",
                 ),
             },
@@ -3063,19 +3064,16 @@ class Models:
                 ),
                 "url": fields.String(
                     required=False,
-                    allow_null=True,
                     max_length=2048,
                     description="Optional HTTP or HTTPS link. Set to null to remove it.",
                 ),
                 "description": fields.String(
                     required=False,
-                    allow_null=True,
                     max_length=2048,
                     description="Optional public text displayed after the sponsor name. Set to null to remove it.",
                 ),
                 "expires": fields.String(
                     required=False,
-                    allow_null=True,
                     description="Optional ISO 8601 timestamp with an explicit timezone. Set to null to remove the expiry.",
                 ),
             },
@@ -3095,22 +3093,19 @@ class Models:
                 ),
                 "url": fields.String(
                     required=False,
-                    allow_null=True,
-                    description="The URL for the sponsor.",
+                    description="The URL for the sponsor. Omitted when there is none.",
                     min_length=1,
                     max_length=2048,
                 ),
                 "description": fields.String(
                     required=False,
-                    allow_null=True,
-                    description="The description for the sponsor.",
+                    description="The description for the sponsor. Omitted when there is none.",
                     min_length=1,
                     max_length=2048,
                 ),
                 "expires": UTCDateTime(
                     required=False,
-                    allow_null=True,
-                    description="The UTC time the sponsor expires, or null if it does not expire.",
+                    description="The UTC time the sponsor expires. Omitted when it does not expire.",
                 ),
             },
         )
