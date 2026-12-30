@@ -52,6 +52,7 @@ procedure for one subject sit together.
 - How-to: [Add a sampler, scheduler, solver control, or annotator](how-to/add_sampler_or_annotator.md)
 - How-to: [Send text generation requests through the native API](how-to/send_text_generation_requests.md)
 - How-to: [Use a style](how-to/use_a_style.md)
+- How-to: [Generation statistics operations](how-to/generation_statistics.md)
 - How-to: [Add an image baseline](how-to/add_image_baseline.md)
 - How-to: [Create and manage a style](how-to/create_and_manage_a_style.md)
 - How-to: [Use the style endpoints](how-to/use_style_endpoints.md)
@@ -96,6 +97,7 @@ procedure for one subject sit together.
 ### operations
 
 - How-to: [Run the OpenAI-compatible chat front](how-to/run_openai_chat_front.md)
+- How-to: [Generation statistics operations](how-to/generation_statistics.md)
 - How-to: [Kudos ledger operations](how-to/kudos_ledger_operations.md)
 - How-to: [Review linked accounts and registration signals](how-to/review_linked_accounts.md)
 - How-to: [Grant and revoke service accounts](how-to/manage_service_accounts.md)

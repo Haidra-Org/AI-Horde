@@ -1,0 +1,26 @@
+-- Run with psql -v ON_ERROR_STOP=1 -f sql_statements/6.1.6.txt before deployment.
+-- Existing writers continue during bootstrap. See docs/how-to/generation_statistics.md.
+\ir stored_procedures/gen_stat_buckets.sql
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+CALL bootstrap_gen_stats('text');
+COMMIT;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+CALL bootstrap_gen_stats('image');
+COMMIT;
+
+ALTER TABLE compiled_text_gen_stats_models ALTER COLUMN total_requests TYPE BIGINT;
+ALTER TABLE compiled_image_gen_stats_models ALTER COLUMN total_images TYPE BIGINT;
+
+-- Unused raw indexes. Production may already have removed these.
+DROP INDEX CONCURRENTLY IF EXISTS ix_text_gen_stats_model;
+DROP INDEX CONCURRENTLY IF EXISTS ix_text_gen_stats_client_agent;
+DROP INDEX CONCURRENTLY IF EXISTS ix_text_gen_stats_bridge_agent;
+DROP INDEX CONCURRENTLY IF EXISTS ix_text_gen_stats_state;
+DROP INDEX CONCURRENTLY IF EXISTS ix_image_gen_stats_model;
+DROP INDEX CONCURRENTLY IF EXISTS ix_image_gen_stats_sampler;
+DROP INDEX CONCURRENTLY IF EXISTS ix_image_gen_stats_img2img;
+DROP INDEX CONCURRENTLY IF EXISTS ix_image_gen_stats_state;
+DROP INDEX CONCURRENTLY IF EXISTS ix_image_gen_stats_client_agent;
+DROP INDEX CONCURRENTLY IF EXISTS ix_image_gen_stats_bridge_agent;
+DROP INDEX CONCURRENTLY IF EXISTS idx_image_gen_stats_client_agent;
+DROP INDEX CONCURRENTLY IF EXISTS idx_image_gen_stats_bridge_agent;

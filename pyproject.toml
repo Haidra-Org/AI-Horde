@@ -5,7 +5,7 @@
 
 [project]
 name = "AI-Horde"
-version = "6.1.5"
+version = "6.1.6"
 description = "A Crowdsourced Generative AI cluster for everyone."
 authors = [
     {name = "db0", email = "mail@dbzer0.com"},
@@ -120,6 +120,7 @@ dev = [
     "openai>=1.109,<2",
     # Issues a throwaway CA and server certificate for the loopback HTTPS outbound tests.
     "trustme",
+    "pyarrow>=19",
 ]
 # Optional runtime group used by the Dockerfile's AI_HORDE_DEPENDENCY_GROUPS
 # build arg. Keep profiler wheels out of the default image; publish/use the

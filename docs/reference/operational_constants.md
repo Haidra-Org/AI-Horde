@@ -189,15 +189,27 @@ The following controls determine how fast a backlog is processed. Definitions ar
 | Webhook queue/senders | 256 waiting deliveries; 4 threads/process | `horde/classes/base/processing_generation.py`: `WEBHOOK_QUEUE_MAXSIZE`, `WEBHOOK_SENDER_THREADS`, `enqueue_webhook` | Keeps slow subscribers off submit paths and limits accumulated work; queue overflow drops delivery, not the generation |
 | Interrogation result cache | Image-output forms 90 minutes; other forms 5 days, when the source is not R2-stored | `horde/classes/stable/interrogation.py`: `InterrogationForms.deliver` | Image-output cache expires before the recorded 120-minute object lifetime; exact non-image duration rationale unrecorded |
 | Model-reference publication | 3,600 s between fleet publications; poll every 60 s | `horde/model_reference.py`: `FLEET_PUBLISH_INTERVAL_SECONDS`; `horde/database/threads.py`: `publish_model_reference_snapshot`; `start_background_threads` | One elected publisher refreshes the shared image-reference snapshot |
-| Compiled statistics snapshots | Retain 7 days, prune hourly, always keep the latest snapshot | `horde/database/threads.py`: `COMPILED_STATS_RETENTION`, `prune_compiled_stats`; `start_background_threads` | Read paths use the latest snapshot, so older compiled snapshots can be removed. This leaves raw generation statistics untouched |
 | Snapshot staleness | Warning after 10,800 s, warnings at most hourly | `horde/model_reference.py`: `STALE_SNAPSHOT_SECONDS`, `STALE_WARNING_INTERVAL_SECONDS` | Three publication intervals expose a stale snapshot without log flooding |
 | Snapshot publication lock/retries | 180 s lock, at most 10 transaction retries | `horde/model_reference_snapshot.py`: `DEFAULT_PUBLISH_LOCK_SECONDS`, `MAX_TRANSACTION_RETRIES` | Bounds concurrent publication and contention recovery; exact values unrecorded |
 | Replica reference refresh | Every 5 s from Redis; text-reference refresh hourly | `horde/flask.py`: `create_app`, `PrimaryTimedFunction` registrations | Replicas consume the published image snapshot without independently polling the upstream service |
+
+## Generation statistics
+
+[ADR 50](../decisions/0050-compile-generation-statistics-from-sealed-hourly-buckets.md) describes the counters.
+See [Generation statistics operations](../how-to/generation_statistics.md) for deployment and recovery.
+
+| Property | Value and scope | Definition and consumers | Purpose and rationale |
+| --- | --- | --- | --- |
+| Refresh | Totals every minute, models every five minutes | `cron_stats.sql`, `compile_*gen_stats_*.sql` | Replace the current snapshot. Job time, failures and endpoint caches affect observed freshness |
+| Rolling detail | From UTC midnight at the start of the day containing the 30-day edge | `gen_stat_buckets.sql`, `process_gen_stats` | Exact partial hours using narrow events. Earlier hours merge into daily counts |
+| Rotation | Operator scheduled, one detached batch at a time | `tools/rotate_gen_stats.sql` | Transaction boundary independent of event timestamps. Rotation defaults to a 3-second lock timeout and 30-second statement timeout |
+| File batches | 32,768 rows per read | `tools/gen_stats_archive.py` | Bound memory during export and verification |
 
 ## Verification map
 
 | Mechanism | Tests |
 | --- | --- |
+| Generation statistics and archive | `tests/integration/test_gen_stat_buckets.py`, `tests/integration/test_gen_stats_archive.py` |
 | Queue scan reachability, pages and claims | `tests/unit/test_pop_queue_scan.py`, `tests/unit/test_job_pop_priority_users.py` |
 | Cached eligibility and speed | `tests/unit/test_text_worker_eligibility.py`, `tests/unit/test_worker_speed_materialization.py` |
 | Pressure, forecast storage and failure isolation | `tests/unit/test_request_scheduling.py` |

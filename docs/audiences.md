@@ -50,6 +50,7 @@ Choose a task to find tutorials and instructions. For background and API details
 ## Operate the Horde
 
 - How-to: [Run the OpenAI-compatible chat front](how-to/run_openai_chat_front.md)
+- How-to: [Generation statistics operations](how-to/generation_statistics.md)
 - How-to: [Kudos ledger operations](how-to/kudos_ledger_operations.md)
 - How-to: [Review linked accounts and registration signals](how-to/review_linked_accounts.md)
 - How-to: [Grant and revoke service accounts](how-to/manage_service_accounts.md)

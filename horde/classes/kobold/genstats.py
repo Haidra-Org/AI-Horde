@@ -75,14 +75,14 @@ class TextGenerationStatistic(db.Model):
     finished = db.Column(db.DateTime(timezone=False), default=datetime.utcnow, index=True)
     # Created comes from the procgen
     created = db.Column(db.DateTime(timezone=False), nullable=True)
-    model = db.Column(db.String(255), nullable=False, index=True)
+    model = db.Column(db.String(255), nullable=False)
     max_length = db.Column(db.Integer, nullable=False)
     max_context_length = db.Column(db.Integer, nullable=False)
     softprompt = db.Column(db.Integer, nullable=True)
     prompt_length = db.Column(db.Integer, nullable=False)
-    client_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False, index=True)
-    bridge_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False, index=True)
-    state = db.Column(Enum(ImageGenState), default=ImageGenState.OK, nullable=False, index=True)
+    client_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False)
+    bridge_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False)
+    state = db.Column(Enum(ImageGenState), default=ImageGenState.OK, nullable=False)
     # The style the generation ran under, drawn from a collection when the request specified one. No foreign
     # key: the statistic outlives a deleted style, and an id is what per-style analysis groups by.
     style_id = db.Column(uuid_column_type(), nullable=True)
@@ -105,9 +105,7 @@ class CompiledTextGensStatsTotals(db.Model):
     month_tokens = db.Column(db.BigInteger, nullable=False)
     total_requests = db.Column(db.BigInteger, nullable=False)
     total_tokens = db.Column(db.BigInteger, nullable=False)
-    # Highest text_gen_stats.id folded into the all-time figures above. The
-    # compile procedure extends those figures from this watermark instead of
-    # rescanning the whole table.
+    # Left by an earlier form of the compile procedure. Nothing reads or writes it.
     last_stat_id = db.Column(db.BigInteger, nullable=True)
 
 
@@ -141,10 +139,8 @@ class CompiledTextGenStatsModels(db.Model):
     model = db.Column(db.String(255), nullable=False, index=True)
     day_requests = db.Column(db.Integer, nullable=False)
     month_requests = db.Column(db.Integer, nullable=False)
-    total_requests = db.Column(db.Integer, nullable=False)
-    # Highest text_gen_stats.id folded into the per-model all-time counts above.
-    # The compile procedure extends those counts from this watermark instead of
-    # rescanning the whole table. Every row of a snapshot carries the same value.
+    total_requests = db.Column(db.BigInteger, nullable=False)
+    # Left by an earlier form of the compile procedure. Nothing reads or writes it.
     last_stat_id = db.Column(db.BigInteger, nullable=True)
 
 
@@ -155,16 +151,9 @@ def get_compiled_textgen_stats_models() -> dict[str, dict[str, int]]:
         dict[str, dict[str, int]]: A dictionary with the model as the key and the requests as the values.
     """
 
-    latest_date = db.session.query(db.func.max(CompiledTextGenStatsModels.created)).scalar()
+    latest_date = db.session.query(db.func.max(CompiledTextGenStatsModels.created)).scalar_subquery()
 
     periods = ["day", "month", "total"]
-
-    if latest_date is None:
-        logger.warning(
-            "No compiled text generation model stats found; returning empty stats. "
-            "Has the 'compile_textgen_stats_models' pg_cron job run yet?",
-        )
-        return {period: {} for period in periods}
 
     models: tuple[CompiledTextGenStatsModels] = (
         db.session.query(CompiledTextGenStatsModels).filter(CompiledTextGenStatsModels.created == latest_date).all()

@@ -45,6 +45,7 @@ Find steps for a specific task, from using a style to running a Horde deployment
 | Document | Summary |
 | --- | --- |
 | [Run the OpenAI-compatible chat front](run_openai_chat_front.md) | Configure and run horde.oai, verify its model list and completions, and diagnose availability errors and lost submissions. |
+| [Generation statistics operations](generation_statistics.md) | Seed the statistics counters, verify API figures, rotate raw tables, preserve Parquet archives and recover history. |
 | [Kudos ledger operations](kudos_ledger_operations.md) | Operator procedures for the kudos ledger: deployment checks, monitoring, recovery, partition conversion, and event retention. |
 | [Review linked accounts and registration signals](review_linked_accounts.md) | Turn on reCAPTCHA for the register page, tune its scores from the metrics, and read the linked-transfer, generation and registration events. |
 | [Grant and revoke service accounts](manage_service_accounts.md) | For moderators: grant the service role, raise the generation limit, flag or block one user of a service, and revoke a service's access. |

@@ -7,7 +7,7 @@ from horde_sdk.generation_parameters.image.constraints import (
     KNOWN_SAMPLER_SOLVER_TYPES,
 )
 
-HORDE_VERSION = "6.1.5"
+HORDE_VERSION = "6.1.6"
 
 # The key an anonymous request carries. Generated clients send it whenever no key is configured, so
 # its presence on a request says nothing about who is asking.
@@ -15,7 +15,7 @@ ANONYMOUS_API_KEY = "0000000000"
 
 HORDE_API_VERSION = "2.6"
 
-PEER_INSTANCE_CONTRACT_VERSION = "1.0"
+PEER_INSTANCE_CONTRACT_VERSION = "1.1"
 """Instances of two AI-Horde versions can serve together only when this value matches.
 
 Bump it when the new version and the previous one must not serve at the same time, for example when the previous version

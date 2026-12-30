@@ -68,21 +68,21 @@ class ImageGenerationStatistic(db.Model):
     finished = db.Column(db.DateTime(timezone=False), default=datetime.utcnow, index=True)
     # Created comes from the procgen
     created = db.Column(db.DateTime(timezone=False), nullable=True)
-    model = db.Column(db.String(255), index=True, nullable=False)
+    model = db.Column(db.String(255), nullable=False)
     width = db.Column(db.Integer, nullable=False)
     height = db.Column(db.Integer, nullable=False)
     steps = db.Column(db.Integer, nullable=False)
     cfg = db.Column(db.Integer, nullable=False)
-    sampler = db.Column(db.String(30), nullable=False, index=True)
+    sampler = db.Column(db.String(30), nullable=False)
     prompt_length = db.Column(db.Integer, nullable=False)
     negprompt = db.Column(db.Boolean, nullable=False)
-    img2img = db.Column(db.Boolean, nullable=False, index=True)
+    img2img = db.Column(db.Boolean, nullable=False)
     hires_fix = db.Column(db.Boolean, nullable=False)
     tiling = db.Column(db.Boolean, nullable=False)
     nsfw = db.Column(db.Boolean, nullable=False)
-    state = db.Column(Enum(ImageGenState), default=ImageGenState.OK, nullable=False, index=True)
-    client_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False, index=True)
-    bridge_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False, index=True)
+    state = db.Column(Enum(ImageGenState), default=ImageGenState.OK, nullable=False)
+    client_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False)
+    bridge_agent = db.Column(db.Text, default="unknown:0:unknown", nullable=False)
     # The style the generation ran under, drawn from a collection when the request specified one. No foreign
     # key: the statistic outlives a deleted style, and an id is what per-style analysis groups by.
     style_id = db.Column(uuid_column_type(), nullable=True)
@@ -199,9 +199,7 @@ class CompiledImageGenStatsTotals(db.Model):
     month_pixels = db.Column(db.BigInteger, nullable=False)
     total_images = db.Column(db.BigInteger, nullable=False)
     total_pixels = db.Column(db.BigInteger, nullable=False)
-    # Highest image_gen_stats.id folded into the all-time figures above. The
-    # compile procedure extends those figures from this watermark instead of
-    # rescanning the whole table.
+    # Left by an earlier form of the compile procedure. Nothing reads or writes it.
     last_stat_id = db.Column(db.BigInteger, nullable=True)
 
 
@@ -241,10 +239,8 @@ class CompiledImageGenStatsModels(db.Model):
     model_state = db.Column(db.String(16), nullable=False)
     day_images = db.Column(db.Integer, nullable=False)
     month_images = db.Column(db.Integer, nullable=False)
-    total_images = db.Column(db.Integer, nullable=False)
-    # Highest image_gen_stats.id folded into the per-model all-time counts above.
-    # The compile procedure extends those counts from this watermark instead of
-    # rescanning the whole table. Every row of a snapshot carries the same value.
+    total_images = db.Column(db.BigInteger, nullable=False)
+    # Left by an earlier form of the compile procedure. Nothing reads or writes it.
     last_stat_id = db.Column(db.BigInteger, nullable=True)
 
 
@@ -254,21 +250,10 @@ def get_compiled_imagegen_stats_models(model_state: str = "all") -> dict[str, di
     if model_state not in ("all", "known", "custom"):
         raise ValueError("Invalid model_state. Expected 'all', 'known', or 'custom'.")
 
-    latest_date = db.session.query(db.func.max(CompiledImageGenStatsModels.created)).scalar()
+    latest_date = db.session.query(db.func.max(CompiledImageGenStatsModels.created)).scalar_subquery()
 
     periods = ["day", "month", "total"]
 
-    if latest_date is None:
-        logger.warning(
-            "No compiled image generation model stats found; returning empty stats. "
-            "Has the 'compile_imagegen_stats_models' pg_cron job run yet?",
-        )
-        return {period: {} for period in periods}
-
-    # All rows of a single compile run share the same `created` timestamp, so the latest snapshot is
-    # `created == latest_date`. `model_state` is decided per-row at compile time, so filtering the
-    # compiled rows by it is equivalent to the previous per-state DISTINCT queries. A single query
-    # over the (indexed) `created` column replaces the previous N+1 per-model lookups.
     query = db.session.query(CompiledImageGenStatsModels).filter(CompiledImageGenStatsModels.created == latest_date)
     if model_state != "all":
         query = query.filter(CompiledImageGenStatsModels.model_state == model_state)
