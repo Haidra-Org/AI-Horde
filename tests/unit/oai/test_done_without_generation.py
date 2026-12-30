@@ -38,9 +38,10 @@ from tests.unit.oai.test_observability import CapturedLogs, captured_logs  # noq
 
 pytestmark = pytest.mark.asyncio
 
-POLL_SETTINGS: FrontSettings = FAST_TEST_SETTINGS.model_copy(update={"fallback_poll_seconds": 0.3})
+POLL_SETTINGS: FrontSettings = FAST_TEST_SETTINGS.model_copy(update={"fallback_poll_seconds": 0.8})
 """Settings whose fallback poll wakes the wait well before the deadline, for a front without a signal listener; the poll
-is longer than the recheck delay, so the read after a poll is the recheck."""
+is longer than the recheck delay, so the read after a poll is the recheck. The poll is timed from the start of a read
+and the recheck from its end, so the gap between them also has to cover a read slowed by a busy machine."""
 
 DEADLINE_SETTINGS: FrontSettings = POLL_SETTINGS.model_copy(
     update={"nonstream_timeout_seconds": 0.3, "stream_timeout_seconds": 0.3, "signal_recheck_seconds": 1.0},
