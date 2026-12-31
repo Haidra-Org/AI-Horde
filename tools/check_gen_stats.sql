@@ -11,6 +11,9 @@ DECLARE
     ds text;
     mismatches bigint;
 BEGIN
+    IF EXISTS (SELECT FROM gen_stat_capture_failures) THEN
+        RAISE EXCEPTION 'Unresolved generation statistic capture failures';
+    END IF;
     IF to_regclass('gen_stat_archives') IS NOT NULL THEN
         RAISE EXCEPTION 'Raw rows span archive batches. Run this before the first rotation.';
     END IF;

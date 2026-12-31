@@ -30,14 +30,14 @@ Use a trusted search path and the table owner. Keep credentials out of command l
 outside the database host. Restrict archive access like a database backup. Each batch contains identifiers,
 client metadata and all image attachments.
 
-Rehearse against a restored copy with representative writes. Verify backup recovery and inventory any other
+Exercise the workflow on dev with representative writes. Verify backup recovery and inventory any other
 consumers of raw tables. Views stay bound to the old heap on rename. Move dependent consumers to the archive
 or rebind their views before release. Check for custom triggers, access grants, policies, non-serial keys and
 writers attaching image children after the parent transaction. The rotation supports the stock serial schema
 with image children in their parent's transaction. Adapt custom layouts before using it.
 
 Record baseline and peak filesystem usage, WAL positions, standby lag, write latency and command times during
-the rehearsal. Budget for counters, recent event rows, indexes, temporary files, WAL and the external copy.
+migration and release. Budget for counters, recent event rows, indexes, temporary files, WAL and the external copy.
 The first rotation reuses the old heaps. Space returns after release commits. A full rollback needs space for
 all raw tables and their indexes again.
 
@@ -56,6 +56,9 @@ sizes for the external footprint and include any replicas or separately retained
 1. With the old application running, execute the following command. It installs capture before reading the
    old data. Each dataset seeds in one repeatable-read transaction. A failed dataset can be retried by rerunning
    the command. Large transactions can delay vacuum. Monitor disk and replica lag.
+
+   The file sets a lock timeout of 3 seconds. An open insert transaction can make the capture install wait, and every
+   new statistics insert would queue behind it. After a lock timeout, run the command again.
 
    ```sh
    psql -v ON_ERROR_STOP=1 -f sql_statements/6.1.6.txt
@@ -85,6 +88,27 @@ sizes for the external footprint and include any replicas or separately retained
    Investigate mismatches before rotating. The check excludes pending events from its snapshot. Monitor that
    the pending queue drains. There is no waiting period between successful validation and rotation.
 
+For an existing `65d73398` installation, rerun the migration before updating the compilers. It initializes
+`last_source_id` on existing progress rows. A database with past releases also needs matching
+`gen_stat_archive_counts` entries. If it predates those receipts, reconstruct them from the original
+verified archives before another rotation. Never infer them from the counters they are intended to check.
+
+## Investigate a capture failure
+
+A projection error such as a duplicate event ID leaves the raw row and its children intact when PostgreSQL
+can still record the failure. Inspect the warning and the queue:
+
+```sql
+SELECT dataset, source_id, error_code, failed_at FROM gen_stat_capture_failures ORDER BY failed_at;
+```
+
+The next refresh retries from the raw row. A persistent conflict rolls back the refresh and retains the
+diagnostic. Inspect the raw record and event by dataset and ID and establish whether it has already been
+counted before correcting the underlying cause. Never clear the queue to bypass a failed check. Rerun
+the compile jobs and confirm recovery. Rotation refuses outstanding failures. Continue alerting on
+`Submit statistics insert failed` and `Text generation statistic insert failed`. A failure of the whole
+statistics transaction after settlement can still leave no raw record.
+
 ## Rotate and release
 
 Pick a new directory for each batch. The path below is an example. Schedule this sequence from the ops host
@@ -103,35 +127,71 @@ One outstanding batch is allowed. Check `SELECT * FROM gen_stat_archives WHERE r
 an interrupted run. Resume with export to a new directory or verify an already completed export.
 
 The manifest identifies the batch and records counts, byte sizes and SHA-256 digests. Each Parquet file
-preserves column order, PostgreSQL type metadata and nulls. UUIDs and enum labels use strings. Verify reads
-every value back in primary key order. Keep an independent backup and protect completed files from changes.
+preserves column order, PostgreSQL type metadata and nulls. UUIDs and enum labels use strings. An infinite timestamp
+stops the export because the driver would convert it to a finite date. Keep the original frozen rows and
+investigate before proceeding. Verify reads every value back in primary key order. Keep an independent backup
+and protect completed files from changes.
 Test the restore command on a recovery database with the matching application schema.
 
 ```sh
 uv run --script tools/gen_stats_archive.py restore /mnt/archive/gen-0001 --schema archive_check
 ```
 
-Once the files are durable, release the detached tables. This command repeats verification against the
-source under a write lock on the frozen tables. A mismatch or dependency failure rolls back the entire release.
+Copy the batch to a second location with separate deletion authority and independent failure modes.
+The tool checks distinct files and their contents. It cannot verify storage independence. Run the four
+compile jobs again if needed to cover the detached rows, then release the detached tables. The release is the only step that removes raw rows
+from the database. It repeats verification against the source under a write lock on the frozen tables, and it stops when
+any of these does not hold:
+
+- The second copy is separate from the first, and every file read back from it matches the manifest.
+- All four no-argument procedures have the `horde.gen_stat_compiler=2` setting. Installing 6.1.5 clears it.
+- Both snapshots for each dataset include the detached batch. The lifetime totals and model counts agree with
+  released batches, the detached batch and live rows through their respective source IDs. There is no age cutoff.
+- For each model, the raw rows of all batches and the live tables equal the lifetime counters and pending events, in rows
+  and in quantity.
+
+A failed check rolls back the entire release and leaves the detached tables in place.
 Keep the files and the receipt in `gen_stat_archives`. Compare relation sizes, API figures and new inserts again.
 
 ```sh
-uv run --script tools/gen_stats_archive.py release /mnt/archive/gen-0001
+uv run --script tools/gen_stats_archive.py release /mnt/archive/gen-0001 /mnt/second-copy/gen-0001
 ```
 
 The latest raw batch remains on the database until the next rotation. Continue normal database backups for
 that interval. The API never opens the archive.
 
-## Restore or roll back
+Keep the schema of the raw tables with the archive, including the `imagegenstate` enum. `pg_dump -t` leaves the enum out.
+
+## Return to the previous version
+
+For a planned return to 6.1.5, keep the 6.1.6 compilers installed while you pause submitters, other
+statistics writers and compile jobs. Keep all instances and helpers stopped through the handoff.
+
+```sh
+uv run --script tools/gen_stats_archive.py prepare-downgrade
+```
+
+This waits for writers under table locks, drains committed events, republishes the four snapshots and checks
+their lifetime figures and source IDs. A lock timeout or mismatch aborts the transaction. Resolve the cause
+and retry before starting the older version. No raw reload is needed. A release check alone cannot protect
+against an ID allocated before a later refresh but committed after it. An unplanned restart of the older
+version can therefore miss rows. Return to 6.1.6 and republish before attempting a controlled downgrade.
+
+Start 6.1.5 together across the fleet. Its compiler resumes its normal 1,000-ID lag. All rolling windows see
+only rows since the last rotation. Keep capture installed and monitor pending event growth while 6.1.5 runs.
+Suspend rotations and releases. On return to 6.1.6, publish again and confirm the queue drains and exact
+windows return.
+
+## Restore or roll back the raw rows
 
 For analysis or recovery, pass one or more batch directories to `restore`. It creates a new schema, checks
 files and recreates keys and relationships. Use a fresh schema name for each attempt. Restore never changes
 live counters.
 
-Before any rotation, the old version can read the intact tables. Stop the new instances and compile jobs and
-clear the four compiled tables before restarting the old version so it rebuilds its snapshots. After rotation,
-stop writes and compile jobs, ensure enough space, then supply **every released batch** to the offline command.
-Omit any still-detached batch. If nothing has been released, pass no directories.
+The rollback command is for one case: the raw rows themselves have to be in the live tables again. Returning to the
+previous version does not need it. Stop writes and compile jobs, ensure enough space, then supply **every released
+batch** to the offline command. Omit any still-detached batch. If nothing has been released, pass no directories.
+Detached rows are copied back, so the command needs free space for a second copy of them even before a release.
 
 ```sh
 uv run --script tools/gen_stats_archive.py rollback /mnt/archive/gen-0001 /mnt/archive/gen-0002
@@ -142,5 +202,5 @@ reloads released rows with capture disabled and copies any outstanding frozen ba
 reenables capture, clears snapshots and renames the receipt table and outstanding source tables with a
 `_rollback` suffix. A failure rolls back the transaction. Confirm restored counts before starting the old
 version. Publish with the old jobs and verify the endpoints. The old compiler resumes its ID lag. Keep the
-archive chain for recovery. A later conversion starts a new full chain. Review retained rollback tables before
-another rollback or schema migration.
+archive chain for recovery. A later conversion starts a new full chain. Review and drop the retained rollback tables
+before another rollback, which refuses to run while they exist, and before a schema migration.

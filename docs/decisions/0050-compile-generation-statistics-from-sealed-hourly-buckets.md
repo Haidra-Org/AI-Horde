@@ -32,8 +32,9 @@ looking at yesterday's figures. Lifetime counts depended on a surviving snapshot
 
 ## Decision Outcome
 
-Use transactional capture. Each parent insert adds a narrow event with its source ID, dataset, finish time,
-model and quantity. Under a per-dataset lock, a refresh marks visible pending events processed and adds their
+Use transactional capture. Each parent insert normally adds a narrow event with its source ID, dataset,
+finish time, model and quantity. A failed projection records a retry against the raw source in the same
+transaction. Outstanding failures block rotation. Under a per-dataset lock, a refresh marks visible pending events processed and adds their
 contributions to hourly counts and lifetime totals. A transaction committing later remains pending. All states
 count. A missing finish time contributes only to lifetime totals. Future times count toward lifetime totals
 and enter rolling windows when their timestamp falls inside the window.
@@ -55,8 +56,10 @@ detached tables. See [Generation statistics operations](../how-to/generation_sta
   replace snapshots. Model refreshes still write one row per historical model.
 - PostgreSQL stores recent projections, daily history, lifetime counts, pending work and raw data since rotation.
   Raw growth depends on the operator's archive schedule. Daily history grows with distinct model-days.
-- A separate archive needs durable storage and backups. Rolling back the compiler after rotation requires
-  reconstructing raw history. A version mismatch requires a coordinated deployment.
+- A separate archive needs durable storage and backups. A release requires a second copy, snapshots covering the
+  batch and a comparison of lifetime counters plus pending events with archived and live data per model.
+- A coordinated downgrade drains writers and republishes a complete ID watermark for 6.1.5. This avoids
+  restoring the raw archive. The old compiler sees only rows since the last rotation for rolling windows.
 
 ## Pros and Cons of the Options
 
@@ -68,7 +71,7 @@ the exact edges and allowing independent archival.
 
 The PostgreSQL tests compare snapshots to direct counts, exercise a writer committing across a refresh and
 check compaction. Archive tests migrate twice, rotate multiple times, reject altered files with matching counts,
-restore the six tables and exercise rollback. Production cost and recovery time require a rehearsal on a copy.
+restore the six tables and exercise rollback. Measure production cost during the monitored migration.
 
 ## More Information
 

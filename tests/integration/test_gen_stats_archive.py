@@ -5,6 +5,7 @@
 """Exercise the actual PostgreSQL and Parquet cutover in a disposable integration schema."""
 
 import json
+import shutil
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,7 +19,7 @@ SQL = Path(__file__).resolve().parents[2] / "sql_statements"
 PROCS = SQL / "stored_procedures"
 TEXT = """INSERT INTO text_gen_stats(finished, model, max_length, max_context_length, prompt_length,
           client_agent, bridge_agent, state, style_id)
-          VALUES (%s, 'text-model', 123, 2048, 17, 'test,ä', 'worker', 'OK', gen_random_uuid())"""
+          VALUES (%s, 'text-model', 123, 2048, 17, 'test,Ã¤', 'worker', 'OK', gen_random_uuid())"""
 IMAGE = """INSERT INTO image_gen_stats(finished, model, width, height, steps, cfg, sampler, prompt_length, negprompt,
            img2img, hires_fix, tiling, nsfw, state, client_agent, bridge_agent)
            VALUES (now() AT TIME ZONE 'UTC', 'image-model', 8192, 8192, 100, 7, 'sample', 1,
@@ -26,14 +27,22 @@ IMAGE = """INSERT INTO image_gen_stats(finished, model, width, height, steps, cf
 
 
 def _migrate(conn) -> None:
-    script = (SQL / "6.1.6.txt").read_text().split(r"\ir stored_procedures/gen_stat_buckets.sql")[1]
+    before, script = (SQL / "6.1.6.txt").read_text().split(r"\ir stored_procedures/gen_stat_buckets.sql")
+    assert "SET lock_timeout = '3s';" in before
     conn.autocommit = True
     with conn.cursor() as cur:
+        cur.execute(before)
         cur.execute((PROCS / "gen_stat_buckets.sql").read_text())
         for statement in script.split(";"):
             if statement.strip():
                 cur.execute(statement)
     conn.autocommit = False
+
+
+def _publish(conn) -> None:
+    with conn, conn.cursor() as cur:
+        for name in archive.COMPILERS:
+            cur.execute(f"CALL {name}()")
 
 
 def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
@@ -56,6 +65,8 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
         with conn, conn.cursor() as cur:
             cur.execute((PROCS / "gen_stat_buckets.sql").read_text())
             cur.execute(TEXT, ("2000-01-01",))
+            # Simulate a 65d73398 schema. CREATE TABLE IF NOT EXISTS alone cannot upgrade it.
+            cur.execute("ALTER TABLE gen_stat_progress DROP COLUMN last_source_id")
         _migrate(conn)
         _migrate(conn)
         with conn, conn.cursor() as cur:
@@ -85,6 +96,9 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
         with pytest.raises(psycopg2.Error, match="read only"), conn, conn.cursor() as cur:
             cur.execute("DELETE FROM text_gen_stats_frozen")
         archive.run(conn, "export", [first])
+        copy = tmp_path / "one-copy"
+        shutil.copytree(first, copy)
+        _publish(conn)
         with conn, conn.cursor() as cur:
             cur.execute(TEXT, ("2001-01-01",))
             cur.execute(IMAGE)
@@ -100,20 +114,63 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
         info["files"]["image_gen_stats_loras"].update(bytes=side.stat().st_size, sha256=archive.digest(side))
         manifest.write_text(json.dumps(info))
         with pytest.raises(ValueError, match="differs"):
-            archive.run(conn, "release", [first])
+            archive.run(conn, "release", [first, copy])
         side.write_bytes(saved[0])
         manifest.write_bytes(saved[1])
         archive.run(conn, "verify", [first])
-        archive.run(conn, "release", [first])
+
+        # Each refusal leaves the detached tables in place, so the release below still succeeds.
+        with pytest.raises(ValueError, match="second copy"):
+            archive.run(conn, "release", [first])
+        with pytest.raises(ValueError, match="separate files"):
+            archive.run(conn, "release", [first, first])
+        damaged = bytearray((copy / "text_gen_stats.parquet").read_bytes())
+        damaged[len(damaged) // 2] ^= 1
+        intact = (copy / "text_gen_stats.parquet").read_bytes()
+        (copy / "text_gen_stats.parquet").write_bytes(damaged)
+        with pytest.raises(ValueError, match="Damaged second copy"):
+            archive.run(conn, "release", [first, copy])
+        (copy / "text_gen_stats.parquet").write_bytes(intact)
+        for statement, message in (
+            ("UPDATE compiled_text_gen_stats_models SET total_requests = total_requests - 1", "do not cover"),
+            ("UPDATE compiled_image_gen_stats_totals SET last_stat_id = NULL", "do not cover"),
+            ("UPDATE compiled_image_gen_stats_models SET last_stat_id = 99999999999", "do not cover"),
+            (
+                "CREATE OR REPLACE PROCEDURE compile_textgen_stats_totals() LANGUAGE sql AS 'SELECT 1 /* process_gen_stats */'",
+                "previous version",
+            ),
+            ("UPDATE gen_stat_model_totals SET quantity = quantity + 1 WHERE dataset = 'text'", "differ from the raw rows"),
+        ):
+            with conn, conn.cursor() as cur:
+                cur.execute(statement)
+            with pytest.raises(ValueError, match=message):
+                archive.run(conn, "release", [first, copy])
+            with conn, conn.cursor() as cur:
+                cur.execute((PROCS / "compile_textgen_stats_totals.sql").read_text())
+                if "gen_stat_model_totals" in statement:
+                    cur.execute("UPDATE gen_stat_model_totals SET quantity = quantity - 1 WHERE dataset = 'text'")
+            _publish(conn)
+        # Old snapshots are valid when they cover the complete batch.
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE compiled_text_gen_stats_models SET created = created - interval '1 hour'")
+        archive.run(conn, "release", [first, copy])
+        with conn, conn.cursor() as cur:
+            cur.execute(TEXT, ("2002-01-01",))
         archive.run(conn, "rotate", [])
         with pytest.raises(ValueError, match="batch"):
-            archive.run(conn, "release", [first])
+            archive.run(conn, "release", [first, copy])
         archive.run(conn, "export", [second])
-        archive.run(conn, "release", [second])
+        shutil.copytree(second, tmp_path / "two-copy")
+        # Reconciliation includes pending events. Even seconds-old snapshots can omit them.
+        with pytest.raises(ValueError, match="do not cover"):
+            archive.run(conn, "release", [second, tmp_path / "two-copy"])
+        _publish(conn)
+        archive.run(conn, "release", [second, tmp_path / "two-copy"])
+        archive.run(conn, "prepare-downgrade", [])
         with conn, conn.cursor() as cur:
             cur.execute("CALL compile_textgen_stats_totals()")
             cur.execute("SELECT total_requests, total_tokens, month_requests FROM compiled_text_gen_stats_totals")
-            assert cur.fetchall() == [(6, 738, 1)]
+            assert cur.fetchall() == [(7, 861, 1)]
             cur.execute("CALL compile_imagegen_stats_totals()")
             cur.execute("SELECT total_images, total_pixels, month_images FROM compiled_image_gen_stats_totals")
             assert cur.fetchall() == [(2, 8192 * 8192 * 200, 2)]
@@ -126,7 +183,7 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
                     cur.execute(f"SELECT * FROM {recovery}.{table} ORDER BY id")
                     restored = cur.fetchall()
                     assert restored[: len(original[table])] == original[table]
-                    assert len(restored) == len(original[table]) + int(table in archive.TABLES[:2])
+                    assert len(restored) == len(original[table]) + int(table in archive.TABLES[:2]) + int(table == "text_gen_stats")
         finally:
             with conn, conn.cursor() as cur:
                 cur.execute(f"DROP SCHEMA {recovery} CASCADE")
@@ -139,7 +196,28 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
         archive.run(conn, "rollback", [first, second])
         with conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM text_gen_stats")
-            assert cur.fetchone() == (7,)
+            assert cur.fetchone() == (8,)
             cur.execute("CALL compile_textgen_stats_totals()")
             cur.execute("SELECT total_requests FROM compiled_text_gen_stats_totals")
-            assert cur.fetchone() == (7,)
+            assert cur.fetchone() == (8,)
+
+
+def test_an_infinite_timestamp_stops_the_export(app, tmp_path):
+    """Export and verification read the same driver value, so the change to a finite date has to stop the export."""
+    from horde.flask import db
+
+    with app.app_context(), db.engine.connect() as connection:
+        conn = connection.connection.driver_connection
+        with conn, conn.cursor() as cur:
+            cur.execute("CREATE TEMP TABLE infinite(id int, finished timestamp)")
+            cur.execute("INSERT INTO infinite VALUES (1, now()), (2, NULL), (3, 'infinity')")
+        with pytest.raises(ValueError, match="infinite timestamp"), conn, conn.cursor() as cur:
+            list(archive.read_rows(cur, "infinite", archive.schema(cur, "infinite")))
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE infinite SET finished = '-infinity' WHERE id = 3")
+        with pytest.raises(ValueError, match="infinite timestamp"), conn, conn.cursor() as cur:
+            list(archive.read_rows(cur, "infinite", archive.schema(cur, "infinite")))
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE infinite SET finished = '9999-12-31 23:59:59.999999' WHERE id = 3")
+            assert sum(block.num_rows for block in archive.read_rows(cur, "infinite", archive.schema(cur, "infinite"))) == 3
+            cur.execute("DROP TABLE infinite")

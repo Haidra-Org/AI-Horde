@@ -20,9 +20,25 @@ CREATE TABLE IF NOT EXISTS gen_stat_model_totals (
     requests bigint NOT NULL, quantity bigint NOT NULL,
     PRIMARY KEY (dataset, model)
 );
+-- last_source_id is the highest raw id in the counters. Snapshots publish it for the previous compiler.
 CREATE TABLE IF NOT EXISTS gen_stat_progress (
     dataset text PRIMARY KEY, ready boolean NOT NULL, compacted_before timestamp
 );
+-- Initialize existing 65d73398 installations once. Never reset a cursor on startup after archival.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'gen_stat_progress'::regclass
+                   AND attname = 'last_source_id' AND NOT attisdropped) THEN
+        ALTER TABLE gen_stat_progress ADD COLUMN last_source_id bigint;
+        UPDATE gen_stat_progress SET last_source_id = COALESCE(
+            CASE dataset WHEN 'text' THEN (SELECT max(id) FROM text_gen_stats)
+                         WHEN 'image' THEN (SELECT max(id) FROM image_gen_stats) END, 0
+        );
+        ALTER TABLE gen_stat_progress ALTER COLUMN last_source_id SET DEFAULT 0,
+                                      ALTER COLUMN last_source_id SET NOT NULL;
+    END IF;
+END;
+$$;
 
 -- Thin projection for the two partial hours of each window. An insert is pending until its
 -- contribution to the hourly and lifetime counters commits in the same transaction.
@@ -34,6 +50,14 @@ CREATE TABLE IF NOT EXISTS gen_stat_events (
 CREATE INDEX IF NOT EXISTS gen_stat_pending ON gen_stat_events(dataset, source_id) WHERE pending;
 CREATE INDEX IF NOT EXISTS gen_stat_edges ON gen_stat_events(dataset, finished);
 
+-- Keep the raw generation (including image children) if projection fails. Rotation
+-- must leave its source online until a subsequent refresh can replay it.
+CREATE TABLE IF NOT EXISTS gen_stat_capture_failures (
+    dataset text NOT NULL, source_id bigint NOT NULL, error_code text NOT NULL,
+    failed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (dataset, source_id)
+);
+
 CREATE OR REPLACE FUNCTION capture_gen_stat() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     amount bigint;
@@ -44,6 +68,10 @@ BEGIN
         amount := NEW.max_length;
     END IF;
     INSERT INTO gen_stat_events VALUES (TG_ARGV[0], NEW.id, NEW.finished, NEW.model, amount, true);
+    RETURN NEW;
+EXCEPTION WHEN OTHERS THEN
+    INSERT INTO gen_stat_capture_failures(dataset, source_id, error_code) VALUES (TG_ARGV[0], NEW.id, SQLSTATE);
+    RAISE WARNING 'Generation statistic capture deferred for % id % (SQLSTATE %)', TG_ARGV[0], NEW.id, SQLSTATE;
     RETURN NEW;
 END;
 $$;
@@ -57,7 +85,7 @@ BEGIN
         IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = (ds || '_gen_stats')::regclass AND tgname = 'capture_gen_stat') THEN
             EXECUTE format('CREATE TRIGGER capture_gen_stat AFTER INSERT ON %I FOR EACH ROW EXECUTE FUNCTION capture_gen_stat(%L)',
                            ds || '_gen_stats', ds);
-            EXECUTE format('INSERT INTO gen_stat_progress VALUES (%L, NOT EXISTS (SELECT FROM %I), NULL)
+            EXECUTE format('INSERT INTO gen_stat_progress(dataset, ready) VALUES (%L, NOT EXISTS (SELECT FROM %I))
                             ON CONFLICT (dataset) DO NOTHING', ds, ds || '_gen_stats');
         END IF;
     END LOOP;
@@ -69,6 +97,32 @@ SELECT 'text'::text AS dataset, finished, model, max_length::bigint AS quantity,
 UNION ALL
 SELECT 'image', finished, model, width::bigint * height * steps, id FROM image_gen_stats;
 
+-- Taking the failure rows and rebuilding events is atomic. Never discard a duplicate
+-- or a missing source: the failed replay rolls back and leaves the diagnostic intact.
+CREATE OR REPLACE PROCEDURE retry_gen_stat_capture(ds text) LANGUAGE plpgsql AS $$
+DECLARE
+    failures bigint;
+    recovered bigint;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('gen_stats:' || ds));
+    IF NOT EXISTS (SELECT FROM gen_stat_capture_failures WHERE dataset = ds) THEN
+        RETURN;
+    END IF;
+    WITH failed AS (
+        DELETE FROM gen_stat_capture_failures WHERE dataset = ds RETURNING source_id
+    ), replayed AS (
+        INSERT INTO gen_stat_events
+        SELECT ds, r.source_id, r.finished, r.model, r.quantity, true
+        FROM failed f JOIN gen_stat_rows r ON r.source_id = f.source_id AND r.dataset = ds
+        RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM failed), (SELECT count(*) FROM replayed) INTO failures, recovered;
+    IF failures <> recovered THEN
+        RAISE EXCEPTION 'Cannot recover missing raw % statistics', ds;
+    END IF;
+END;
+$$;
+
 -- One snapshot separates pre-trigger rows from the exact set captured by the trigger.
 -- Existing cron jobs can continue publishing from raw data throughout this operation.
 CREATE OR REPLACE PROCEDURE bootstrap_gen_stats(ds text) LANGUAGE plpgsql AS $$
@@ -78,6 +132,7 @@ BEGIN
     IF current_setting('transaction_isolation') <> 'repeatable read' THEN
         RAISE EXCEPTION 'Run bootstrap in REPEATABLE READ';
     END IF;
+    CALL retry_gen_stat_capture(ds);
     IF (SELECT ready FROM gen_stat_progress WHERE dataset = ds FOR UPDATE) IS DISTINCT FROM false THEN
         RETURN;
     END IF;
@@ -109,7 +164,10 @@ BEGIN
     WHERE r.dataset = ds AND finished >= oldest
       AND NOT EXISTS (SELECT FROM gen_stat_events e WHERE e.dataset = ds AND e.pending AND e.source_id = r.source_id);
 
-    UPDATE gen_stat_progress SET ready = true, compacted_before = oldest WHERE dataset = ds;
+    -- Rows captured during the bootstrap can have lower ids. Every refresh counts them before it publishes this value.
+    UPDATE gen_stat_progress SET ready = true, compacted_before = oldest,
+        last_source_id = COALESCE((SELECT max(source_id) FROM gen_stat_rows WHERE dataset = ds), 0)
+    WHERE dataset = ds;
 END;
 $$;
 
@@ -119,7 +177,7 @@ DECLARE
     oldest timestamp;
     previous_day timestamp;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtext('gen_stats:' || ds));
+    CALL retry_gen_stat_capture(ds);
     SELECT compacted_before INTO previous_day FROM gen_stat_progress WHERE dataset = ds AND ready;
     IF NOT FOUND THEN
         RAISE WARNING 'Run bootstrap_gen_stats for % before publishing', ds;
@@ -154,6 +212,9 @@ BEGIN
                model, count(*), sum(quantity) FROM batch WHERE finished IS NOT NULL GROUP BY 2, model
         ON CONFLICT (dataset, bucket_start, model) DO UPDATE
         SET requests = b.requests + EXCLUDED.requests, quantity = b.quantity + EXCLUDED.quantity
+    ), progress AS (
+        UPDATE gen_stat_progress SET last_source_id = GREATEST(last_source_id, (SELECT max(source_id) FROM batch))
+        WHERE dataset = ds AND EXISTS (SELECT FROM batch)
     )
     INSERT INTO gen_stat_model_totals AS t
     SELECT ds, model, count(*), sum(quantity) FROM batch GROUP BY model

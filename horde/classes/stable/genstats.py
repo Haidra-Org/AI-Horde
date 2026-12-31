@@ -199,7 +199,7 @@ class CompiledImageGenStatsTotals(db.Model):
     month_pixels = db.Column(db.BigInteger, nullable=False)
     total_images = db.Column(db.BigInteger, nullable=False)
     total_pixels = db.Column(db.BigInteger, nullable=False)
-    # Left by an earlier form of the compile procedure. Nothing reads or writes it.
+    # 6.1.5 extends the lifetime figures from this ID after prepare-downgrade drains in-flight inserts.
     last_stat_id = db.Column(db.BigInteger, nullable=True)
 
 
@@ -240,7 +240,7 @@ class CompiledImageGenStatsModels(db.Model):
     day_images = db.Column(db.Integer, nullable=False)
     month_images = db.Column(db.Integer, nullable=False)
     total_images = db.Column(db.BigInteger, nullable=False)
-    # Left by an earlier form of the compile procedure. Nothing reads or writes it.
+    # 6.1.5 extends the lifetime figures from this ID after prepare-downgrade drains in-flight inserts.
     last_stat_id = db.Column(db.BigInteger, nullable=True)
 
 

@@ -1,5 +1,8 @@
 -- Run with psql -v ON_ERROR_STOP=1 -f sql_statements/6.1.6.txt before deployment.
 -- Existing writers continue during bootstrap. See docs/how-to/generation_statistics.md.
+-- Every insert queues behind the capture install while that waits for an open insert, so it gives up after 3 seconds.
+-- Run the file again after a lock timeout. Finished steps are skipped.
+SET lock_timeout = '3s';
 \ir stored_procedures/gen_stat_buckets.sql
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 CALL bootstrap_gen_stats('text');

@@ -9,6 +9,12 @@ CREATE TABLE IF NOT EXISTS gen_stat_archives (
     batch uuid PRIMARY KEY DEFAULT gen_random_uuid(), rotated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     manifest_sha256 text, released_at timestamptz
 );
+-- What each released batch contributed to the lifetime counters. A release compares them without reading old archives.
+CREATE TABLE IF NOT EXISTS gen_stat_archive_counts (
+    batch uuid NOT NULL REFERENCES gen_stat_archives, dataset text NOT NULL, model varchar(255) NOT NULL,
+    requests bigint NOT NULL, quantity bigint NOT NULL,
+    PRIMARY KEY (batch, dataset, model)
+);
 CREATE OR REPLACE FUNCTION frozen_stat_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'Detached statistics are read only';
@@ -29,8 +35,14 @@ BEGIN
         RAISE EXCEPTION 'Bootstrap both datasets before rotation';
     END IF;
 
+    -- Serialize with capture replay before taking the raw table locks.
+    PERFORM pg_advisory_xact_lock(hashtext('gen_stats:text'));
+    PERFORM pg_advisory_xact_lock(hashtext('gen_stats:image'));
     LOCK TABLE text_gen_stats, image_gen_stats, image_gen_stats_post_processors,
                image_gen_stats_loras, image_gen_stats_tis, image_gen_stats_controlnet IN ACCESS EXCLUSIVE MODE;
+    IF EXISTS (SELECT FROM gen_stat_capture_failures) THEN
+        RAISE EXCEPTION 'Unresolved generation statistic capture failures. Repair and refresh before rotating.';
+    END IF;
     FOREACH t IN ARRAY ARRAY['text_gen_stats', 'image_gen_stats', 'image_gen_stats_post_processors',
                              'image_gen_stats_loras', 'image_gen_stats_tis', 'image_gen_stats_controlnet'] LOOP
         ds := split_part(t, '_', 1);

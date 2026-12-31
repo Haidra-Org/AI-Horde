@@ -53,6 +53,7 @@ TABLES_TO_EMPTY: tuple[str, ...] = (
     "gen_stat_buckets",
     "gen_stat_model_totals",
     "gen_stat_events",
+    "gen_stat_capture_failures",
     "compiled_text_gen_stats_totals",
     "compiled_text_gen_stats_models",
     "compiled_image_gen_stats_totals",
@@ -79,6 +80,7 @@ def _empty_statistics(app: Flask) -> Iterator[None]:
 
     with app.app_context():
         db.session.execute(sqlalchemy.text(f"TRUNCATE {', '.join(TABLES_TO_EMPTY)} CASCADE"))
+        db.session.execute(sqlalchemy.text("UPDATE gen_stat_progress SET last_source_id = 0"))
         db.session.commit()
         yield
         db.session.rollback()
@@ -361,3 +363,89 @@ def test_daily_compaction_preserves_totals():
     assert db.session.execute(
         sqlalchemy.text("SELECT requests, quantity FROM gen_stat_buckets WHERE bucket_start = '2000-01-02'")
     ).one() == (2, 3)
+
+
+@pytest.mark.parametrize("dataset", ["text", "image"])
+def test_the_previous_compiler_can_extend_a_snapshot_without_the_older_raw_rows(dataset: str) -> None:
+    """The previous compiler adds the raw rows above ``last_stat_id`` to the newest snapshot's lifetime figures."""
+    from horde.flask import db
+
+    store = _store_text_generation if dataset == "text" else _store_image_generation
+    count = "total_requests" if dataset == "text" else "total_images"
+    for age in (timedelta(days=45), timedelta(days=3), timedelta(seconds=5)):
+        store(model="kept", age=age)
+    for figures in ("totals", "models"):
+        _call(f"compile_{dataset}gen_stats_{figures}")
+    # The rows of a released batch are only in the archive.
+    db.session.execute(sqlalchemy.text(f"DELETE FROM {dataset}_gen_stats"))
+    store(model="kept", age=timedelta(seconds=1))
+    for figures in ("totals", "models"):
+        extended = db.session.execute(
+            sqlalchemy.text(
+                f"SELECT {count} + (SELECT count(*) FROM {dataset}_gen_stats WHERE id > last_stat_id) "
+                f"FROM compiled_{dataset}_gen_stats_{figures}",
+            ),
+        ).scalar_one()
+        assert extended == 4
+
+
+def test_event_key_collision_keeps_image_and_children_and_blocks_rotation():
+    import psycopg2
+
+    from horde.flask import db
+    from tests.integration.test_gen_stats_archive import IMAGE
+    from tools import gen_stats_archive as archive
+
+    with db.engine.connect() as connection:
+        conn = connection.connection.driver_connection
+        with conn, conn.cursor() as cur:
+            # Reproduce the duplicate projection key from the ops review, without racing a sequence.
+            cur.execute("INSERT INTO gen_stat_events VALUES ('image', -42, now(), 'orphan', 1, true)")
+            cur.execute(IMAGE.replace("stats(finished", "stats(id, finished").replace("VALUES (now()", "VALUES (-42, now()"))
+            cur.execute("INSERT INTO image_gen_stats_loras(imgstat_id,lora) VALUES (-42, 'attached')")
+        with pytest.raises(psycopg2.Error, match="capture failures"):
+            archive.run(conn, "rotate", [])
+        with pytest.raises(psycopg2.errors.UniqueViolation), conn, conn.cursor() as cur:
+            cur.execute("CALL compile_imagegen_stats_totals()")
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT dataset,source_id,error_code FROM gen_stat_capture_failures")
+            assert cur.fetchall() == [("image", -42, "23505")]
+            cur.execute("SELECT lora FROM image_gen_stats_loras JOIN image_gen_stats ON imgstat_id=image_gen_stats.id")
+            assert cur.fetchall() == [("attached",)]
+            # Only the synthetic orphan can be discarded. The real event must be replayed once.
+            cur.execute("DELETE FROM gen_stat_events WHERE model='orphan'")
+            cur.execute("CALL compile_imagegen_stats_totals()")
+            cur.execute("CALL compile_imagegen_stats_totals()")
+            cur.execute("SELECT total_images,total_pixels FROM compiled_image_gen_stats_totals")
+            assert cur.fetchall() == [(1, 8192 * 8192 * 100)]
+            cur.execute("SELECT count(*) FROM gen_stat_capture_failures")
+            assert cur.fetchone() == (0,)
+
+
+def test_downgrade_drains_out_of_order_commits():
+    import psycopg2
+
+    from horde.flask import db
+    from tests.integration.test_gen_stats_archive import TEXT
+    from tools import gen_stats_archive as archive
+
+    with db.engine.connect() as writer, db.engine.connect() as operator:
+        conn = operator.connection.driver_connection
+        late = writer.connection.driver_connection
+        with late, late.cursor() as cur:
+            cur.execute(TEXT, ("now",))
+            with conn, conn.cursor() as other:
+                other.execute(TEXT + " RETURNING id", ("now",))
+                higher = other.fetchone()[0]
+                other.execute("CALL compile_textgen_stats_totals()")
+                other.execute("SELECT total_requests, last_stat_id FROM compiled_text_gen_stats_totals")
+                assert other.fetchone() == (1, higher)
+            with pytest.raises(psycopg2.errors.LockNotAvailable):
+                archive.run(conn, "prepare-downgrade", [])
+        archive.run(conn, "prepare-downgrade", [])
+        with conn, conn.cursor() as cur:
+            for kind in ("models", "totals"):
+                cur.execute(f"SELECT total_requests, last_stat_id FROM compiled_text_gen_stats_{kind}")
+                assert cur.fetchall() == [(2, higher)]
+            cur.execute("SELECT total_images,last_stat_id FROM compiled_image_gen_stats_totals")
+            assert cur.fetchall() == [(0, 0)]

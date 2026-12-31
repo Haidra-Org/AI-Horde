@@ -31,6 +31,7 @@ TABLES = (
     "image_gen_stats_tis",
     "image_gen_stats_controlnet",
 )
+COMPILERS = tuple(f"compile_{dataset}gen_stats_{figures}" for dataset in ("text", "image") for figures in ("totals", "models"))
 ROWS = 32768
 TYPES = {
     "int2": pa.int16(),
@@ -79,9 +80,16 @@ def read_rows(cur, table: str, columns: pa.Schema):
         fields = sql.SQL(", ").join(
             sql.Identifier(field.name) + (sql.SQL("::text") if field.metadata[b"postgres"] == b"uuid" else sql.SQL("")) for field in columns
         )
+        # Test finiteness in PostgreSQL. psycopg2 maps infinity to a valid datetime extremum.
+        checks = [sql.SQL("isfinite({}) IS FALSE").format(sql.Identifier(f.name)) for f in columns if pa.types.is_timestamp(f.type)]
+        if checks:
+            fields += sql.SQL(", ") + sql.SQL(" OR ").join(checks)
         scan.execute(sql.SQL("SELECT {} FROM {} ORDER BY id").format(fields, sql.Identifier(table)))
         while rows := scan.fetchmany(ROWS):
-            arrays = [pa.array(values, type=field.type) for field, values in zip(columns, zip(*rows, strict=True), strict=True)]
+            values = list(zip(*rows, strict=True))
+            if checks and any(values.pop()):
+                raise ValueError(f"{table} has an infinite timestamp, which Parquet cannot store")
+            arrays = [pa.array(items, type=field.type) for field, items in zip(columns, values, strict=True)]
             yield pa.RecordBatch.from_arrays(arrays, schema=columns)
 
 
@@ -138,6 +146,142 @@ def check_files(cur, directory: Path, batch: str | None, *, restore: str | None 
     return hashlib.sha256(raw).hexdigest()
 
 
+def check_copy(directory: Path, copy: Path, checksum: str) -> None:
+    """Verify independent files against the same manifest used for source comparison."""
+    files = ["manifest.json", *(f"{table}.parquet" for table in TABLES)]
+    if any(os.path.samefile(directory / name, copy / name) for name in files):
+        raise ValueError("The second copy must be separate files")
+    raw = (copy / "manifest.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != checksum:
+        raise ValueError("The second copy has another manifest")
+    for table, info in json.loads(raw)["files"].items():
+        if digest(copy / f"{table}.parquet") != info["sha256"]:
+            raise ValueError(f"Damaged second copy of {table}")
+
+
+def check_compilers(cur) -> None:
+    """CREATE OR REPLACE by an old instance clears the procedure's version setting."""
+    cur.execute(
+        """SELECT proname FROM pg_proc WHERE pronamespace = current_schema()::regnamespace
+           AND proname = ANY(%s) AND prokind = 'p' AND pronargs = 0
+           AND 'horde.gen_stat_compiler=2' = ANY(proconfig)""",
+        (list(COMPILERS),),
+    )
+    if {row[0] for row in cur.fetchall()} != set(COMPILERS):
+        raise ValueError("Missing or previous version of the generation statistics compilers")
+
+
+def prepare_downgrade(cur) -> None:
+    """With the fleet paused, drain in-flight writes before switching back to ID-based counting."""
+    check_compilers(cur)
+    cur.execute("SET LOCAL lock_timeout = '3s'")
+    for ds in ("text", "image"):
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('gen_stats:' || %s))", (ds,))
+    cur.execute("LOCK TABLE text_gen_stats, image_gen_stats IN SHARE MODE")
+    cur.execute("SELECT count(*) FROM gen_stat_progress WHERE ready AND dataset IN ('text', 'image')")
+    if cur.fetchone()[0] != 2:
+        raise ValueError("Both datasets must be ready before downgrade")
+    for name in COMPILERS:
+        cur.execute(f"CALL {name}()")
+    cur.execute("SELECT EXISTS (SELECT FROM gen_stat_events WHERE pending) OR EXISTS (SELECT FROM gen_stat_capture_failures)")
+    if cur.fetchone()[0]:
+        raise ValueError("Outstanding generation statistics prevent downgrade")
+    for ds in ("text", "image"):
+        check_publication(cur, ds, downgrade=True)
+
+
+def check_publication(cur, ds: str, *, downgrade: bool = False) -> None:
+    """Verify both legacy baselines, even if the two snapshots were compiled at different times."""
+    count, quantity, model = (
+        ("total_images", "total_pixels", "model_name") if ds == "image" else ("total_requests", "total_tokens", "model")
+    )
+    # On release the independent archive ledger includes the detached batch. Rebuild the exact
+    # prefix each snapshot claims, including live rows that committed out of ID order.
+    expected = (
+        """
+        SELECT model, sum(requests) AS n, sum(quantity) AS q, sum(requests) AS model_n
+        FROM gen_stat_model_totals WHERE dataset = %(ds)s GROUP BY model
+    """
+        if downgrade
+        else """
+        SELECT model, sum(n) AS n, sum(q) AS q, sum(model_n) AS model_n FROM (
+            SELECT model, requests, quantity, requests FROM gen_stat_archive_counts WHERE dataset = %(ds)s
+            UNION ALL
+            SELECT model, count(*) FILTER (WHERE source_id <= t.cursor_id),
+                   coalesce(sum(quantity) FILTER (WHERE source_id <= t.cursor_id), 0),
+                   count(*) FILTER (WHERE source_id <= m.cursor_id)
+            FROM gen_stat_rows CROSS JOIN t CROSS JOIN m WHERE dataset = %(ds)s GROUP BY model
+        ) contributions(model, n, q, model_n) GROUP BY model
+    """
+    )
+    boundary = (
+        "SELECT last_source_id FROM gen_stat_progress WHERE dataset = %(ds)s"
+        if downgrade
+        else f"SELECT coalesce(max(id), 0) FROM {ds}_gen_stats_frozen"
+    )
+    cur.execute(
+        f"""
+        WITH t AS (
+            SELECT last_stat_id AS cursor_id, {count} AS n, {quantity} AS q
+            FROM compiled_{ds}_gen_stats_totals
+        ), models AS (
+            SELECT {model} AS model, last_stat_id, {count} AS n FROM compiled_{ds}_gen_stats_models
+        ), m AS (
+            SELECT min(last_stat_id) AS cursor_id FROM models
+        ), expected AS ({expected}), boundary AS ({boundary}),
+        processed AS (SELECT last_source_id FROM gen_stat_progress WHERE dataset = %(ds)s AND ready)
+        SELECT (SELECT count(*) FROM t) = 1
+           AND (SELECT cursor_id FROM t) BETWEEN (TABLE boundary) AND (TABLE processed)
+           AND (SELECT n FROM t) = (SELECT coalesce(sum(n), 0) FROM expected)
+           AND (SELECT q FROM t) = (SELECT coalesce(sum(q), 0) FROM expected)
+           AND NOT EXISTS (SELECT FROM models WHERE last_stat_id IS DISTINCT FROM (SELECT cursor_id FROM m)
+                           OR last_stat_id IS NULL OR last_stat_id NOT BETWEEN (TABLE boundary) AND (TABLE processed))
+           AND NOT EXISTS (
+               (SELECT model, model_n FROM expected WHERE model_n > 0 EXCEPT ALL SELECT model, n FROM models)
+               UNION ALL
+               (SELECT model, n FROM models EXCEPT ALL SELECT model, model_n FROM expected WHERE model_n > 0)
+           )
+    """,
+        {"ds": ds},
+    )
+    if not cur.fetchone()[0]:
+        raise ValueError(f"Published {ds} figures do not cover the batch. Refresh both snapshots and retry")
+
+
+def check_counters(cur, batch: str) -> None:
+    """Record what the batch contributed, then compare all raw rows ever stored with the lifetime counters."""
+    cur.execute(
+        """INSERT INTO gen_stat_archive_counts
+           SELECT %(batch)s::uuid, 'text', model, count(*), sum(max_length::bigint) FROM text_gen_stats_frozen GROUP BY model
+           UNION ALL
+           SELECT %(batch)s::uuid, 'image', model, count(*), sum(width::bigint * height * steps)
+           FROM image_gen_stats_frozen GROUP BY model""",
+        {"batch": batch},
+    )
+    cur.execute("SELECT EXISTS (SELECT FROM gen_stat_capture_failures)")
+    if cur.fetchone()[0]:
+        raise ValueError("Unresolved generation statistic capture failures")
+    # One statement, so the live rows, the pending events and the counters come from one snapshot.
+    cur.execute(
+        """WITH raw AS (
+               SELECT dataset, model, sum(requests) AS requests, sum(quantity) AS quantity FROM (
+                   SELECT dataset, model, requests, quantity FROM gen_stat_archive_counts
+                   UNION ALL SELECT dataset, model, count(*), sum(quantity) FROM gen_stat_rows GROUP BY dataset, model
+               ) stored GROUP BY dataset, model
+           ), counted AS (
+               SELECT dataset, model, sum(requests) AS requests, sum(quantity) AS quantity FROM (
+                   SELECT dataset, model, requests, quantity FROM gen_stat_model_totals
+                   UNION ALL SELECT dataset, model, count(*), sum(quantity) FROM gen_stat_events WHERE pending GROUP BY dataset, model
+               ) contributions GROUP BY dataset, model
+           )
+           SELECT count(*) FROM raw FULL JOIN counted USING (dataset, model)
+           WHERE (raw.requests, raw.quantity) IS DISTINCT FROM (counted.requests, counted.quantity)"""
+    )
+    differences = cur.fetchone()[0]
+    if differences:
+        raise ValueError(f"The lifetime counters differ from the raw rows for {differences} models")
+
+
 def restore_archives(cur, directories: list[Path], target: str) -> None:
     cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(target)))
     for table in TABLES:
@@ -159,6 +303,9 @@ def rollback_archives(cur, directories: list[Path]) -> None:
     required = sorted(row[0] for row in cur.fetchall())
     if sorted(digest(path / "manifest.json") for path in directories) != required:
         raise ValueError("Supply exactly the released archives for this database")
+    cur.execute("SELECT to_regclass('gen_stat_archives_rollback')")
+    if cur.fetchone()[0]:
+        raise ValueError("Review and drop the _rollback tables of the earlier rollback first")
     cur.execute("SET LOCAL lock_timeout = '3s'")
     cur.execute("LOCK TABLE " + ", ".join(TABLES) + " IN ACCESS EXCLUSIVE MODE")
     cur.execute("SELECT current_schema(), EXISTS (SELECT FROM gen_stat_archives WHERE released_at IS NULL)")
@@ -178,14 +325,20 @@ def rollback_archives(cur, directories: list[Path]) -> None:
             cur.execute(f"DELETE FROM compiled_{table}_{suffix}")
     # Preserve release receipts. A future migration starts a new full archive chain.
     cur.execute("ALTER TABLE gen_stat_archives RENAME TO gen_stat_archives_rollback")
+    cur.execute("ALTER TABLE gen_stat_archive_counts RENAME TO gen_stat_archive_counts_rollback")
 
 
 def run(conn, action: str, directories: list[Path], target: str = "gen_stat_recovery") -> None:
     """One transaction per command. A failed verification leaves the detached tables in place."""
     with conn, conn.cursor() as cur:
+        # A snapshot taken before waiting for a writer could omit its committed row.
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         cur.execute("SELECT pg_try_advisory_xact_lock(hashtext('gen_stats_archive'))")
         if not cur.fetchone()[0]:
             raise RuntimeError("Another archive operation is running")
+        if action == "prepare-downgrade" and not directories:
+            prepare_downgrade(cur)
+            return
         if action == "rollback":
             rollback_archives(cur, directories)
             return
@@ -193,9 +346,12 @@ def run(conn, action: str, directories: list[Path], target: str = "gen_stat_reco
             restore_archives(cur, directories, target)
             return
         if action == "rotate" and not directories:
+            check_compilers(cur)
             cur.execute(Path(__file__).with_name("rotate_gen_stats.sql").read_text(encoding="utf-8"))
-        elif action not in ("export", "verify", "release") or len(directories) != 1:
-            raise ValueError("rotate takes no path, restore takes one or more, other commands take one")
+        elif action not in ("export", "verify", "release") or len(directories) != (2 if action == "release" else 1):
+            raise ValueError(
+                "rotate and prepare-downgrade take no path, export and verify take one, release needs the batch and its second copy"
+            )
         cur.execute("SELECT batch::text FROM gen_stat_archives WHERE released_at IS NULL FOR UPDATE")
         pending = cur.fetchall()
         if len(pending) != 1:
@@ -213,6 +369,11 @@ def run(conn, action: str, directories: list[Path], target: str = "gen_stat_reco
             return
         checksum = check_files(cur, directory, batch)
         if action == "release":
+            check_copy(directory, directories[1], checksum)
+            check_counters(cur, batch)
+            check_compilers(cur)
+            for ds in ("text", "image"):
+                check_publication(cur, ds)
             for table in reversed(TABLES):
                 cur.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(table + "_frozen")))
             cur.execute(
@@ -223,7 +384,7 @@ def run(conn, action: str, directories: list[Path], target: str = "gen_stat_reco
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("rotate", "export", "verify", "release", "restore", "rollback"))
+    parser.add_argument("action", choices=("rotate", "export", "verify", "release", "restore", "prepare-downgrade", "rollback"))
     parser.add_argument("directories", type=Path, nargs="*")
     parser.add_argument("--schema", default="gen_stat_recovery", help="New schema for restore")
     args = parser.parse_args()
