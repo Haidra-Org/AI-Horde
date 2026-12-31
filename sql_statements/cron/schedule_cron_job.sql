@@ -11,29 +11,21 @@ CREATE OR REPLACE PROCEDURE schedule_cron_job(
 LANGUAGE plpgsql
 AS $$
 DECLARE
+  job_command TEXT := format(' CALL %s(); ', p_stored_procedure);
   existing_schedule TEXT;
-  existing_jobid INT;
+  target_id BIGINT;
 BEGIN
-  SET search_path TO cron, public;
+  SELECT schedule, jobid INTO existing_schedule, target_id FROM cron.job
+  WHERE database = current_database() AND username = current_user
+    AND btrim(command) = btrim(job_command);
 
-  -- Get the existing schedule and jobid for the stored procedure
-  SELECT schedule, jobid
-  INTO existing_schedule, existing_jobid
-  FROM cron.job
-  WHERE command = format($CRON$ CALL %s(); $CRON$, p_stored_procedure);
-
-  -- If the job exists and the schedules don't match, update it
-  IF FOUND AND existing_schedule <> p_schedule THEN
-    PERFORM cron.unschedule(existing_jobid);
-    PERFORM cron.schedule(p_schedule, format($CRON$ CALL %s(); $CRON$, p_stored_procedure));
-    RAISE NOTICE 'Cron job schedule updated successfully for stored procedure: %', p_stored_procedure;
-  -- If the job doesn't exist, schedule it
-  ELSIF NOT FOUND THEN
-    PERFORM cron.schedule(p_schedule, format($CRON$ CALL %s(); $CRON$, p_stored_procedure));
-    RAISE NOTICE 'Cron job scheduled successfully for stored procedure: %', p_stored_procedure;
-  ELSE
-    RAISE NOTICE 'Cron job already exists with the same schedule for stored procedure: %. Skipping scheduling.', p_stored_procedure;
+  IF NOT FOUND THEN
+    target_id := cron.schedule(p_schedule, job_command);
+  ELSIF existing_schedule <> p_schedule THEN
+    -- Replacing a paused job would publish a new snapshot during cutover.
+    PERFORM cron.alter_job(target_id, schedule := p_schedule);
   END IF;
-END $$;
 
-UPDATE cron.job SET nodename = '';
+  -- Use the local socket on the first startup, including for newly created jobs.
+  UPDATE cron.job SET nodename = '' WHERE jobid = target_id AND nodename <> '';
+END $$;

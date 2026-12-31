@@ -65,10 +65,13 @@ sizes for the external footprint and include any replicas or separately retained
    psql -v ON_ERROR_STOP=1 -f sql_statements/6.1.6.txt
    ```
 
-2. Confirm both rows of `SELECT * FROM gen_stat_progress;` are ready. Deploy 6.1.6 together across instances.
-   The peer contract changes to 1.1 because an older startup reinstalls the previous compiler. Confirm the
-   four pg_cron jobs use the new schedules. If they were paused, [resume and verify all four jobs](#resume-the-four-statistics-jobs).
-   Run the jobs directly to publish immediately.
+2. Confirm both rows of `SELECT * FROM gen_stat_progress;` are ready. Pause the four statistics jobs
+   and let running calls finish before switching versions. Deploy 6.1.6 together across instances.
+   The peer contract changes to 1.1 because an older startup reinstalls the previous compiler.
+   Startup updates existing schedules in place and preserves pauses. A missing job is created active.
+   Keep snapshots unchanged until the cutover succeeds or the previous version has been restored.
+   After either outcome, [resume and verify all four jobs](#resume-the-four-statistics-jobs).
+   On 6.1.6 run the jobs directly to publish immediately.
 
    ```sql
    CALL compile_textgen_stats_totals();
@@ -176,13 +179,15 @@ unchanged schedules inactive. Run this only once the target version has installe
 psql -v ON_ERROR_STOP=1 -f tools/resume_gen_stats.sql
 ```
 
-The command activates and checks exactly one job per compiler. Missing or duplicate jobs abort the transaction.
-Correct the schedules with the target version and retry on failure. Verify four active jobs and inspect
+The command activates and checks exactly one job per compiler. It repairs the `localhost` default that
+6.1.5 can leave on newly created jobs. An empty `nodename` selects the local socket. Missing or duplicate
+jobs and unexpected hosts abort the transaction. Correct the configuration and retry on failure.
+Verify four active jobs with empty host names and inspect
 the next scheduled runs for success. Totals run every minute on both versions. Models run daily on 6.1.5
 and every five minutes on 6.1.6. A manual compile alone does not verify that cron is running.
 
 ```sql
-SELECT jobid, command, schedule, active FROM cron.job
+SELECT jobid, command, schedule, active, nodename FROM cron.job
 WHERE database = current_database() AND username = current_user
   AND btrim(command) ~ '^CALL compile_(text|image)gen_stats_(models|totals)\(\);$'
 ORDER BY command;

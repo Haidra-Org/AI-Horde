@@ -25,7 +25,7 @@ their ongoing maintenance.
 
 - `cron/`
     - `schedule_cron_job.sql`
-      - Creates a stored procedure which schedules a new pg_cron job to execute a specified stored procedure at intervals defined by a cron schedule string, **if a job with the same command doesn't already exist**.
+      - Schedules a local job for the current database and user. Changes to an existing schedule preserve the job ID and any operator pause.
       - e.g., `CALL schedule_cron_job('0-59 * * * *', 'compile_imagegen_stats_totals');`
 - `stored_procedures`
   - `compile_*gen_stats_*.sql`

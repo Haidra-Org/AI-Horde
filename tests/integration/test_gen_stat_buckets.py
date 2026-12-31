@@ -474,6 +474,55 @@ def test_capture_writes_share_the_raw_transaction_id():
         ).scalar_one()
 
 
+def test_cron_startup_preserves_pauses_and_repairs_local_connections():
+    """Exercise the real scheduler in a transaction that rolls back before any job can run."""
+    from horde.flask import db
+
+    scheduler = STORED_PROCEDURES.parent / "cron" / "schedule_cron_job.sql"
+    schedules = STORED_PROCEDURES / "cron_jobs" / "cron_stats.sql"
+    resume = STORED_PROCEDURES.parents[1] / "tools" / "resume_gen_stats.sql"
+    with db.engine.connect() as conn:
+        if not conn.scalar(sqlalchemy.text("SELECT current_setting('cron.database_name', true) = current_database()")):
+            pytest.skip("Requires the pg_cron database")
+        conn.execute(sqlalchemy.text(scheduler.read_text(encoding="utf-8")))
+        unrelated = conn.scalar(sqlalchemy.text("SELECT cron.schedule('0 0 * * *', 'SELECT 1')"))
+        conn.execute(sqlalchemy.text("UPDATE cron.job SET nodename = 'other-host' WHERE jobid = :id"), {"id": unrelated})
+        jobs = sqlalchemy.text(
+            "SELECT jobid, command, schedule, active, nodename FROM cron.job "
+            "WHERE database = current_database() AND username = current_user AND command LIKE '%gen_stats_%' ORDER BY jobid",
+        )
+        install = sqlalchemy.text(schedules.read_text(encoding="utf-8"))
+        conn.execute(install)
+        initial = conn.execute(jobs).all()
+        assert len(initial) == 4
+        assert all(row.active and row.nodename == "" for row in initial)
+
+        # Reproduce the daily 6.1.5 model schedule with all four jobs paused.
+        for row in initial:
+            schedule = "0 1 1-31 * *" if "models" in row.command else row.schedule
+            conn.execute(
+                sqlalchemy.text("SELECT cron.alter_job(:id, schedule := :schedule, active := false)"),
+                {"id": row.jobid, "schedule": schedule},
+            )
+        conn.execute(install)
+        assert conn.execute(jobs).all() == [(r.jobid, r.command, r.schedule, False, "") for r in initial]
+
+        # An unexpected host aborts the entire resume, including earlier activations.
+        reactivate = sqlalchemy.text(resume.read_text(encoding="utf-8"))
+        with pytest.raises(sqlalchemy.exc.DBAPIError, match="Expected an active local socket job"), conn.begin_nested():
+            conn.execute(sqlalchemy.text("UPDATE cron.job SET nodename = 'other-host' WHERE jobid = :id"), {"id": initial[-1].jobid})
+            conn.execute(reactivate)
+        assert all(not row.active for row in conn.execute(jobs))
+
+        # A single legacy startup can also leave an already active job on localhost.
+        conn.execute(
+            sqlalchemy.text("UPDATE cron.job SET nodename = 'localhost', active = true WHERE jobid = :id"), {"id": initial[0].jobid}
+        )
+        conn.execute(reactivate)
+        assert conn.execute(jobs).all() == initial
+        assert conn.scalar(sqlalchemy.text("SELECT nodename FROM cron.job WHERE jobid = :id"), {"id": unrelated}) == "other-host"
+
+
 def test_image_quantity_overflow_retains_the_source_and_records_failure():
     from horde.flask import db
 

@@ -18,11 +18,13 @@ BEGIN
         SELECT jobid, active INTO STRICT target_id, enabled FROM cron.job
         WHERE database = current_database() AND username = current_user
           AND btrim(command) = format('CALL %s();', compiler);
+        -- A 6.1.5 startup can recreate the model jobs with pg_cron's localhost default.
+        UPDATE cron.job SET nodename = '' WHERE jobid = target_id AND nodename = 'localhost';
         IF NOT enabled THEN
             PERFORM cron.alter_job(target_id, active := true);
         END IF;
-        IF NOT EXISTS (SELECT FROM cron.job WHERE jobid = target_id AND active) THEN
-            RAISE EXCEPTION 'Failed to resume % (job %)', compiler, target_id;
+        IF NOT EXISTS (SELECT FROM cron.job WHERE jobid = target_id AND active AND nodename = '') THEN
+            RAISE EXCEPTION 'Expected an active local socket job for % (job %)', compiler, target_id;
         END IF;
         RAISE NOTICE '% (job %) active', compiler, target_id;
     END LOOP;
