@@ -27,6 +27,7 @@ DECLARE
     ds text;
     seq regclass;
     is_partitioned boolean;
+    replacement regclass;
 BEGIN
     IF EXISTS (SELECT FROM gen_stat_archives WHERE released_at IS NULL) THEN
         RAISE EXCEPTION 'Export and release the outstanding batch first';
@@ -59,8 +60,8 @@ BEGIN
             -- Preserve serial sequences, including their current values. No copy or validation
             -- of the legacy heap. Refuse layouts whose ownership or privileges would change.
             IF EXISTS (SELECT FROM pg_class WHERE oid = t::regclass AND
-                (relowner <> current_user::regrole OR relacl IS NOT NULL OR relrowsecurity)) THEN
-                RAISE EXCEPTION 'Check owner, grants or row security on % before conversion', t;
+                (relowner <> current_user::regrole OR relrowsecurity)) THEN
+                RAISE EXCEPTION 'Check owner or row security on % before conversion', t;
             END IF;
             seq := pg_get_serial_sequence(t, 'id');
             IF seq IS NULL THEN
@@ -77,6 +78,22 @@ BEGIN
         EXECUTE format('CREATE TRIGGER frozen_stat_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I
                         FOR EACH STATEMENT EXECUTE FUNCTION frozen_stat_guard()', t || '_frozen');
         EXECUTE format('CREATE TABLE %I PARTITION OF %I DEFAULT', t || '_active', t);
+        -- LIKE and PARTITION OF apply the creator's defaults. Compare the replacement
+        -- parent on conversion and the new active partition on subsequent rotations.
+        replacement := (CASE WHEN is_partitioned THEN t || '_active' ELSE t END)::regclass;
+        IF EXISTS (
+            SELECT FROM pg_class c
+            CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+            WHERE c.oid IN (replacement, (t || '_frozen')::regclass)
+            GROUP BY a.grantor, a.grantee, a.privilege_type, a.is_grantable
+            HAVING count(DISTINCT c.oid) <> 2
+        ) THEN
+            RAISE EXCEPTION 'Grants on % would change. Review the existing grants and default privileges before rotating.', t;
+        END IF;
+        -- Column grants are separate from relacl and cannot come from table defaults.
+        IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = (t || '_frozen')::regclass AND cardinality(attacl) > 0) THEN
+            RAISE EXCEPTION 'Column grants on % would be lost during rotation.', t;
+        END IF;
         IF t NOT IN ('text_gen_stats', 'image_gen_stats') THEN
             -- Parent and children are always inserted in one transaction and rotate together.
             EXECUTE format('ALTER TABLE %I ADD FOREIGN KEY (imgstat_id) REFERENCES image_gen_stats_active(id) ON DELETE CASCADE',

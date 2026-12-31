@@ -36,6 +36,13 @@ or rebind their views before release. Check for custom triggers, access grants, 
 writers attaching image children after the parent transaction. The rotation supports the stock serial schema
 with image children in their parent's transaction. Adapt custom layouts before using it.
 
+The first rotation creates new parent tables. Later rotations replace the active partitions. PostgreSQL
+applies the creating role's default privileges to each new table. Rotation rolls back if the replacement
+would gain or lose a grant, change a grant option or drop a column grant. For example, a reader with
+`SELECT` on all six tables keeps access if the owner's defaults give it the same grant. On a mismatch,
+review the grants with `\dp` and defaults with `\ddp` in psql. Changing default privileges can affect
+other future tables in the schema. Resolve differences with the database owner before retrying.
+
 Record baseline and peak filesystem usage, WAL positions, standby lag, write latency and command times during
 migration and release. Budget for counters, recent event rows, indexes, temporary files, WAL and the external copy.
 The first rotation reuses the old heaps. Space returns after release commits. A full rollback needs space for

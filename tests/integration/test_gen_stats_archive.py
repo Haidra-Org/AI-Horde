@@ -6,6 +6,7 @@
 
 import json
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
@@ -45,7 +46,47 @@ def _publish(conn) -> None:
             cur.execute(f"CALL {name}()")
 
 
-def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
+@pytest.fixture
+def reader_role(app) -> Iterator[str]:
+    """A role without privileges. Its grants and default privileges are removed with it."""
+    from horde.flask import db
+
+    role = "reader_" + uuid4().hex
+    with app.app_context(), db.engine.begin() as connection:
+        connection.exec_driver_sql(f"CREATE ROLE {role}")
+    yield role
+    with app.app_context(), db.engine.begin() as connection:
+        connection.exec_driver_sql(f"DROP OWNED BY {role}")
+        connection.exec_driver_sql(f"DROP ROLE {role}")
+
+
+def _check_rotation_grants(conn, reader_role: str) -> None:
+    """Refuse both missing and additional privileges before accepting production-style defaults."""
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT current_schema()")
+        schema = cur.fetchone()[0]
+        cur.execute(f"GRANT SELECT (model) ON text_gen_stats TO {reader_role}")
+    with pytest.raises(psycopg2.errors.RaiseException, match="Column grants on text_gen_stats"):
+        archive.run(conn, "rotate", [])
+
+    with conn, conn.cursor() as cur:
+        cur.execute(f"REVOKE SELECT (model) ON text_gen_stats FROM {reader_role}")
+        cur.execute(f"GRANT SELECT ON text_gen_stats TO {reader_role}")
+    with pytest.raises(psycopg2.errors.RaiseException, match="Grants on text_gen_stats would change"):
+        archive.run(conn, "rotate", [])
+
+    with conn, conn.cursor() as cur:
+        cur.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT SELECT ON TABLES TO {reader_role}")
+    # Text now matches, but the new image parent would acquire an extra grant.
+    with pytest.raises(psycopg2.errors.RaiseException, match="Grants on image_gen_stats would change"):
+        archive.run(conn, "rotate", [])
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('text_gen_stats_frozen'), to_regclass('gen_stat_archives')")
+        assert cur.fetchone() == (None, None)
+        cur.execute(f"GRANT SELECT ON {', '.join(archive.TABLES)} TO {reader_role}")
+
+
+def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch, reader_role):
     from horde.flask import db
 
     recovery = "recovery_" + uuid4().hex
@@ -95,7 +136,14 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
             cur.execute((SQL.parent / "tools/check_gen_stats.sql").read_text())
         conn.autocommit = False
         first, second = tmp_path / "one", tmp_path / "two"
+        _check_rotation_grants(conn, reader_role)
         archive.run(conn, "rotate", [])
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT bool_and(has_table_privilege(%s, name, 'SELECT')) FROM unnest(%s) AS name",
+                (reader_role, list(archive.TABLES)),
+            )
+            assert cur.fetchone() == (True,)
         with pytest.raises(psycopg2.Error, match="outstanding batch"):
             archive.run(conn, "rotate", [])
         with pytest.raises(psycopg2.Error, match="read only"), conn, conn.cursor() as cur:
@@ -161,6 +209,11 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
         archive.run(conn, "release", [first, copy])
         with conn, conn.cursor() as cur:
             cur.execute(TEXT, ("2002-01-01",))
+            cur.execute(f"GRANT SELECT ON text_gen_stats_active TO {reader_role} WITH GRANT OPTION")
+        with pytest.raises(psycopg2.errors.RaiseException, match="Grants on text_gen_stats would change"):
+            archive.run(conn, "rotate", [])
+        with conn, conn.cursor() as cur:
+            cur.execute(f"REVOKE GRANT OPTION FOR SELECT ON text_gen_stats_active FROM {reader_role}")
         archive.run(conn, "rotate", [])
         with pytest.raises(ValueError, match="batch"):
             archive.run(conn, "release", [first, copy])
