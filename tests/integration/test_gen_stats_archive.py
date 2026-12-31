@@ -67,6 +67,9 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
             cur.execute(TEXT, ("2000-01-01",))
             # Simulate a 65d73398 schema. CREATE TABLE IF NOT EXISTS alone cannot upgrade it.
             cur.execute("ALTER TABLE gen_stat_progress DROP COLUMN last_source_id")
+            cur.execute(
+                "ALTER TABLE compiled_image_gen_stats_totals ALTER COLUMN month_pixels TYPE integer, ALTER COLUMN total_images TYPE integer"
+            )
         _migrate(conn)
         _migrate(conn)
         with conn, conn.cursor() as cur:
@@ -78,8 +81,10 @@ def test_migrate_rotate_release_restore(app, tmp_path, monkeypatch):
             cur.execute("SELECT count(*) FROM gen_stat_buckets WHERE dataset = 'text'")
             assert cur.fetchone() == (3,)
             cur.execute("CALL compile_imagegen_stats_totals()")
-            cur.execute("SELECT total_images, total_pixels FROM compiled_image_gen_stats_totals")
-            assert cur.fetchone() == (1, 8192 * 8192 * 100)
+            cur.execute(
+                "SELECT total_images, total_pixels, month_pixels, pg_typeof(total_images)::text FROM compiled_image_gen_stats_totals"
+            )
+            assert cur.fetchone() == (1, 8192 * 8192 * 100, 8192 * 8192 * 100, "bigint")
             original = {}
             for table in archive.TABLES:
                 cur.execute(f"SELECT * FROM {table} ORDER BY id")

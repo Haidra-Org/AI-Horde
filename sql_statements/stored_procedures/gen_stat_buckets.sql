@@ -61,18 +61,48 @@ CREATE TABLE IF NOT EXISTS gen_stat_capture_failures (
 CREATE OR REPLACE FUNCTION capture_gen_stat() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     amount bigint;
+    failure text;
 BEGIN
     IF TG_ARGV[0] = 'image' THEN
-        amount := NEW.width::bigint * NEW.height * NEW.steps;
+        -- Keep writes outside the exception block. A writing subtransaction would
+        -- consume another transaction ID for every successful generation.
+        BEGIN
+            amount := NEW.width::bigint * NEW.height * NEW.steps;
+        EXCEPTION WHEN numeric_value_out_of_range THEN
+            failure := SQLSTATE;
+        END;
     ELSE
         amount := NEW.max_length;
     END IF;
-    INSERT INTO gen_stat_events VALUES (TG_ARGV[0], NEW.id, NEW.finished, NEW.model, amount, true);
+
+    IF failure IS NULL THEN
+        INSERT INTO gen_stat_events VALUES (TG_ARGV[0], NEW.id, NEW.finished, NEW.model, amount, true)
+        ON CONFLICT (dataset, source_id) DO NOTHING;
+        IF FOUND THEN
+            RETURN NEW;
+        END IF;
+        -- Preserve the existing projection until the conflict has been investigated.
+        failure := '23505';
+    END IF;
+    INSERT INTO gen_stat_capture_failures(dataset, source_id, error_code) VALUES (TG_ARGV[0], NEW.id, failure);
+    RAISE WARNING 'Generation statistic capture deferred for % id % (SQLSTATE %)', TG_ARGV[0], NEW.id, failure;
     RETURN NEW;
-EXCEPTION WHEN OTHERS THEN
-    INSERT INTO gen_stat_capture_failures(dataset, source_id, error_code) VALUES (TG_ARGV[0], NEW.id, SQLSTATE);
-    RAISE WARNING 'Generation statistic capture deferred for % id % (SQLSTATE %)', TG_ARGV[0], NEW.id, SQLSTATE;
-    RETURN NEW;
+END;
+$$;
+
+-- The new compiler replaces its entire snapshot before inserting. The old one
+-- appends to it and could skip late commits below the published cursor. Only
+-- prepare-downgrade converts a verified snapshot to legacy sequence IDs.
+CREATE OR REPLACE FUNCTION guard_gen_stat_handoff() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    needs_handoff boolean;
+BEGIN
+    EXECUTE format('SELECT EXISTS (SELECT FROM %I.%I WHERE id < 0)', TG_TABLE_SCHEMA, TG_TABLE_NAME)
+        INTO needs_handoff;
+    IF needs_handoff THEN
+        RAISE EXCEPTION 'Unsafe legacy statistics handoff for %. Restore the new compilers and run prepare-downgrade.', TG_TABLE_NAME;
+    END IF;
+    RETURN NULL;
 END;
 $$;
 
@@ -80,6 +110,7 @@ $$;
 DO $$
 DECLARE
     ds text;
+    snapshot text;
 BEGIN
     FOREACH ds IN ARRAY ARRAY['text', 'image'] LOOP
         IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = (ds || '_gen_stats')::regclass AND tgname = 'capture_gen_stat') THEN
@@ -88,6 +119,12 @@ BEGIN
             EXECUTE format('INSERT INTO gen_stat_progress(dataset, ready) VALUES (%L, NOT EXISTS (SELECT FROM %I))
                             ON CONFLICT (dataset) DO NOTHING', ds, ds || '_gen_stats');
         END IF;
+        FOREACH snapshot IN ARRAY ARRAY['compiled_' || ds || '_gen_stats_totals', 'compiled_' || ds || '_gen_stats_models'] LOOP
+            IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = snapshot::regclass AND tgname = 'guard_gen_stat_handoff') THEN
+                EXECUTE format('CREATE TRIGGER guard_gen_stat_handoff BEFORE INSERT ON %I
+                                FOR EACH STATEMENT EXECUTE FUNCTION guard_gen_stat_handoff()', snapshot);
+            END IF;
+        END LOOP;
     END LOOP;
 END;
 $$;

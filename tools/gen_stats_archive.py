@@ -188,6 +188,9 @@ def prepare_downgrade(cur) -> None:
         raise ValueError("Outstanding generation statistics prevent downgrade")
     for ds in ("text", "image"):
         check_publication(cur, ds, downgrade=True)
+        # Let 6.1.5 append only to snapshots verified under the writer locks.
+        for kind in ("totals", "models"):
+            cur.execute(f"UPDATE compiled_{ds}_gen_stats_{kind} SET id = DEFAULT WHERE id < 0")
 
 
 def check_publication(cur, ds: str, *, downgrade: bool = False) -> None:

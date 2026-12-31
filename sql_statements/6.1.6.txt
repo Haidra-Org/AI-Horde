@@ -13,6 +13,9 @@ COMMIT;
 
 ALTER TABLE compiled_text_gen_stats_models ALTER COLUMN total_requests TYPE BIGINT;
 ALTER TABLE compiled_image_gen_stats_models ALTER COLUMN total_images TYPE BIGINT;
+ALTER TABLE compiled_image_gen_stats_totals
+    ALTER COLUMN month_pixels TYPE BIGINT,
+    ALTER COLUMN total_images TYPE BIGINT;
 
 -- Unused raw indexes. Production may already have removed these.
 DROP INDEX CONCURRENTLY IF EXISTS ix_text_gen_stats_model;

@@ -33,8 +33,9 @@ looking at yesterday's figures. Lifetime counts depended on a surviving snapshot
 ## Decision Outcome
 
 Use transactional capture. Each parent insert normally adds a narrow event with its source ID, dataset,
-finish time, model and quantity. A failed projection records a retry against the raw source in the same
-transaction. Outstanding failures block rotation. Under a per-dataset lock, a refresh marks visible pending events processed and adds their
+finish time, model and quantity. A duplicate event ID or overflowing pixel-step calculation records a retry
+against the raw source in the same transaction. Outstanding failures block rotation. The normal insert shares
+the raw row's transaction ID. Under a per-dataset lock, a refresh marks visible pending events processed and adds their
 contributions to hourly counts and lifetime totals. A transaction committing later remains pending. All states
 count. A missing finish time contributes only to lifetime totals. Future times count toward lifetime totals
 and enter rolling windows when their timestamp falls inside the window.
@@ -59,7 +60,8 @@ detached tables. See [Generation statistics operations](../how-to/generation_sta
 - A separate archive needs durable storage and backups. A release requires a second copy, snapshots covering the
   batch and a comparison of lifetime counters plus pending events with archived and live data per model.
 - A coordinated downgrade drains writers and republishes a complete ID watermark for 6.1.5. This avoids
-  restoring the raw archive. The old compiler sees only rows since the last rotation for rolling windows.
+  restoring the raw archive. The old compiler can append only after preparation converts negative snapshot
+  IDs to positive sequence IDs. It sees only rows since the last rotation for rolling windows.
 
 ## Pros and Cons of the Options
 

@@ -438,14 +438,49 @@ def test_downgrade_drains_out_of_order_commits():
                 other.execute(TEXT + " RETURNING id", ("now",))
                 higher = other.fetchone()[0]
                 other.execute("CALL compile_textgen_stats_totals()")
+                other.execute("CALL compile_textgen_stats_models()")
                 other.execute("SELECT total_requests, last_stat_id FROM compiled_text_gen_stats_totals")
                 assert other.fetchone() == (1, higher)
             with pytest.raises(psycopg2.errors.LockNotAvailable):
                 archive.run(conn, "prepare-downgrade", [])
+            # A legacy append must fail even before the lower ID is visible.
+            with pytest.raises(psycopg2.errors.RaiseException, match="Unsafe legacy statistics handoff"), conn, conn.cursor() as cur:
+                cur.execute("INSERT INTO compiled_text_gen_stats_totals SELECT * FROM compiled_text_gen_stats_totals WHERE false")
+        # Totals can drain the queue while the model snapshot still lacks the lower ID.
+        with conn, conn.cursor() as cur:
+            cur.execute("CALL compile_textgen_stats_totals()")
+        with pytest.raises(psycopg2.errors.RaiseException, match="Unsafe legacy statistics handoff"), conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO compiled_text_gen_stats_models SELECT * FROM compiled_text_gen_stats_models WHERE false")
         archive.run(conn, "prepare-downgrade", [])
         with conn, conn.cursor() as cur:
             for kind in ("models", "totals"):
-                cur.execute(f"SELECT total_requests, last_stat_id FROM compiled_text_gen_stats_{kind}")
+                cur.execute(f"SELECT total_requests, last_stat_id FROM compiled_text_gen_stats_{kind} WHERE id > 0")
                 assert cur.fetchall() == [(2, higher)]
             cur.execute("SELECT total_images,last_stat_id FROM compiled_image_gen_stats_totals")
             assert cur.fetchall() == [(0, 0)]
+
+
+def test_capture_writes_share_the_raw_transaction_id():
+    from horde.flask import db
+
+    _store_text_generation(model="text", age=timedelta(seconds=1))
+    _store_image_generation(model="image", age=timedelta(seconds=1))
+    for dataset in ("text", "image"):
+        assert db.session.execute(
+            sqlalchemy.text(
+                f"SELECT r.xmin = e.xmin FROM {dataset}_gen_stats r JOIN gen_stat_events e ON e.source_id = r.id AND e.dataset = :dataset"
+            ),
+            {"dataset": dataset},
+        ).scalar_one()
+
+
+def test_image_quantity_overflow_retains_the_source_and_records_failure():
+    from horde.flask import db
+
+    _store_image_generation(model="overflow", age=timedelta(seconds=1), width=2**30, height=2**30, steps=10)
+    assert db.session.execute(
+        sqlalchemy.text(
+            "SELECT r.model, f.error_code FROM image_gen_stats r JOIN gen_stat_capture_failures f ON f.dataset='image' AND f.source_id=r.id"
+        )
+    ).one() == ("overflow", "22003")
+    assert db.session.execute(sqlalchemy.text("SELECT count(*) FROM gen_stat_events")).scalar_one() == 0

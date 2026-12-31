@@ -57,6 +57,7 @@ sizes for the external footprint and include any replicas or separately retained
    old data. Each dataset seeds in one repeatable-read transaction. A failed dataset can be retried by rerunning
    the command. Large transactions can delay vacuum. Monitor disk and replica lag.
 
+   The migration widens legacy 32-bit image monthly pixel-step and lifetime image counts.
    The file sets a lock timeout of 3 seconds. An open insert transaction can make the capture install wait, and every
    new statistics insert would queue behind it. After a lock timeout, run the command again.
 
@@ -66,7 +67,8 @@ sizes for the external footprint and include any replicas or separately retained
 
 2. Confirm both rows of `SELECT * FROM gen_stat_progress;` are ready. Deploy 6.1.6 together across instances.
    The peer contract changes to 1.1 because an older startup reinstalls the previous compiler. Confirm the
-   four pg_cron jobs use the new schedules. Run the jobs directly to publish immediately.
+   four pg_cron jobs use the new schedules. If they were paused, [resume and verify all four jobs](#resume-the-four-statistics-jobs).
+   Run the jobs directly to publish immediately.
 
    ```sql
    CALL compile_textgen_stats_totals();
@@ -89,14 +91,16 @@ sizes for the external footprint and include any replicas or separately retained
    the pending queue drains. There is no waiting period between successful validation and rotation.
 
 For an existing `65d73398` installation, rerun the migration before updating the compilers. It initializes
-`last_source_id` on existing progress rows. A database with past releases also needs matching
-`gen_stat_archive_counts` entries. If it predates those receipts, reconstruct them from the original
-verified archives before another rotation. Never infer them from the counters they are intended to check.
+`last_source_id` on existing progress rows. After an earlier release with no live rows, zero is valid.
+Check that lifetime figures survive and the first subsequent insert advances the cursor exactly once.
+A database with past releases also needs matching `gen_stat_archive_counts` entries. If it predates those
+receipts, reconstruct them from the original verified archives before another rotation. Never infer them
+from the counters they are intended to check.
 
 ## Investigate a capture failure
 
-A projection error such as a duplicate event ID leaves the raw row and its children intact when PostgreSQL
-can still record the failure. Inspect the warning and the queue:
+A duplicate event ID or a pixel-step overflow leaves the raw row and its children intact when PostgreSQL
+can record the failure. Inspect the warning and the queue with the following query.
 
 ```sql
 SELECT dataset, source_id, error_code, failed_at FROM gen_stat_capture_failures ORDER BY failed_at;
@@ -106,8 +110,8 @@ The next refresh retries from the raw row. A persistent conflict rolls back the 
 diagnostic. Inspect the raw record and event by dataset and ID and establish whether it has already been
 counted before correcting the underlying cause. Never clear the queue to bypass a failed check. Rerun
 the compile jobs and confirm recovery. Rotation refuses outstanding failures. Continue alerting on
-`Submit statistics insert failed` and `Text generation statistic insert failed`. A failure of the whole
-statistics transaction after settlement can still leave no raw record.
+`Submit statistics insert failed` and `Text generation statistic insert failed`. Other database errors, including a
+failure to write the event table, can abort the statistics transaction after settlement and leave no raw record.
 
 ## Rotate and release
 
@@ -162,6 +166,28 @@ that interval. The API never opens the archive.
 
 Keep the schema of the raw tables with the archive, including the `imagegenstate` enum. `pg_dump -t` leaves the enum out.
 
+## Resume the four statistics jobs
+
+After **either version** starts with jobs paused, run this as the job owner against the application database.
+Keep the 6.1.6 tools available for this step even when deploying 6.1.5. Startup can leave jobs with
+unchanged schedules inactive. Run this only once the target version has installed all four procedures.
+
+```sh
+psql -v ON_ERROR_STOP=1 -f tools/resume_gen_stats.sql
+```
+
+The command activates and checks exactly one job per compiler. Missing or duplicate jobs abort the transaction.
+Correct the schedules with the target version and retry on failure. Verify four active jobs and inspect
+the next scheduled runs for success. Totals run every minute on both versions. Models run daily on 6.1.5
+and every five minutes on 6.1.6. A manual compile alone does not verify that cron is running.
+
+```sql
+SELECT jobid, command, schedule, active FROM cron.job
+WHERE database = current_database() AND username = current_user
+  AND btrim(command) ~ '^CALL compile_(text|image)gen_stats_(models|totals)\(\);$'
+ORDER BY command;
+```
+
 ## Return to the previous version
 
 For a planned return to 6.1.5, keep the 6.1.6 compilers installed while you pause submitters, other
@@ -172,15 +198,20 @@ uv run --script tools/gen_stats_archive.py prepare-downgrade
 ```
 
 This waits for writers under table locks, drains committed events, republishes the four snapshots and checks
-their lifetime figures and source IDs. A lock timeout or mismatch aborts the transaction. Resolve the cause
-and retry before starting the older version. No raw reload is needed. A release check alone cannot protect
-against an ID allocated before a later refresh but committed after it. An unplanned restart of the older
-version can therefore miss rows. Return to 6.1.6 and republish before attempting a controlled downgrade.
+their lifetime figures and source IDs. It gives the verified snapshots positive sequence IDs so 6.1.5 can
+extend them. A lock timeout or mismatch aborts the transaction. Resolve the cause and retry before starting
+the older version. No raw reload is needed.
 
-Start 6.1.5 together across the fleet. Its compiler resumes its normal 1,000-ID lag. All rolling windows see
+An ID can be allocated before a refresh and committed after it. Even an empty queue cannot prove a safe
+handoff. PostgreSQL refuses to append to any snapshot that still has negative 6.1.6 IDs. A 6.1.6 refresh
+after preparation reinstates that protection. Alert on `Unsafe legacy statistics handoff`. The previous
+snapshot remains visible and can become stale. Restore 6.1.6 and repeat the coordinated downgrade.
+
+Start 6.1.5 together across the fleet, then [resume and verify all four jobs](#resume-the-four-statistics-jobs)
+before resuming traffic. Its compiler resumes its normal 1,000-ID lag. All rolling windows see
 only rows since the last rotation. Keep capture installed and monitor pending event growth while 6.1.5 runs.
-Suspend rotations and releases. On return to 6.1.6, publish again and confirm the queue drains and exact
-windows return.
+Suspend rotations and releases. On return to 6.1.6, [resume and verify all four jobs](#resume-the-four-statistics-jobs)
+again, publish and confirm the queue drains and exact windows return.
 
 ## Restore or roll back the raw rows
 
@@ -201,6 +232,7 @@ The command checks the complete manifest list against database receipts, holds t
 reloads released rows with capture disabled and copies any outstanding frozen batch. It preserves current rows,
 reenables capture, clears snapshots and renames the receipt table and outstanding source tables with a
 `_rollback` suffix. A failure rolls back the transaction. Confirm restored counts before starting the old
-version. Publish with the old jobs and verify the endpoints. The old compiler resumes its ID lag. Keep the
-archive chain for recovery. A later conversion starts a new full chain. Review and drop the retained rollback tables
-before another rollback, which refuses to run while they exist, and before a schema migration.
+version. [Resume and verify all four jobs](#resume-the-four-statistics-jobs), then verify the endpoints.
+The old compiler resumes its ID lag. Keep the archive chain for recovery. A later conversion starts a new
+full chain. Review and drop the retained rollback tables before another rollback, which refuses to run
+while they exist, and before a schema migration.
